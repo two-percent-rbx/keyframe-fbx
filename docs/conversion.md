@@ -3,7 +3,8 @@
 What `rbx-fbx to-keyframes` does to an `.fbx`: a skeleton and its motion in, a binary `.rbxm` (or an XML `.rbxmx`)
 holding one KeyframeSequence out. It knows nothing about the rig. Bone names are the poses' names, the bones' hierarchy
 is the poses' hierarchy, and each pose is the bone's motion against its own rest. The other way, `rbx-fbx to-fbx`,
-is under KeyframeSequence to FBX.
+is under KeyframeSequence to FBX, and `rbx-fbx to-model`, which builds a Roblox model from an FBX of meshes, is under
+Models.
 
 `tests/fixtures/prime.fbx` is a real input, `tests/fixtures/prime.expected.json` the frames its conversion must play
 (see Fixture). Every number below was checked against them (see Proof).
@@ -606,6 +607,115 @@ The cases of `check_edge_cases.py` are tests in `src/to_fbx_tests.rs`, each with
 as expected. A `Keyframe` without `Time` and a `Pose` without `Name` fail as the defaults above make them: two
 keyframes on one frame, and a pose of no bone.
 
+## Models
+
+What `rbx-fbx to-model` does, and `fbx_to_model` in the library: an FBX of meshes, an armature and empties in, a Roblox
+model out, as a tree of instances with a Roblox `.mesh` file for each part. It reads what Blender 5.3's exporter writes
+with `use_custom_props` on and its other settings at their defaults; `tests/fixtures/rigged_watch.py` makes the
+fixtures that way.
+
+### What it reads
+
+Every `Model` in `Objects`, by its third property: `Mesh` (with a `Geometry` joined to it by an `OO` connection),
+`LimbNode` (a bone), `Null` (an empty, or the armature object above the bones) and anything else, which is no instance.
+`OO child parent` between two models is the child hanging from the parent; a `Geometry` or `Material` joined to a model
+is its mesh or its material, the first of each where there are more.
+
+An object's world transform is its parents' times its own, each `Lcl Translation` times its rotation as under Pose
+(`PreRotation` and `PostRotation` with `RotationActive`) times `Lcl Scaling`. `RotationOffset`, `RotationPivot`,
+`ScalingOffset`, `ScalingPivot` and the `Geometric` transforms, which Blender never writes, are ignored with a warning,
+and so is `InheritType`, which Blender writes as 1, an ordinary product.
+
+A `Geometry` is its `Vertices`, its polygons in `PolygonVertexIndex` (each polygon's last corner stored as its bitwise
+not), and the layer elements `LayerElementNormal` (`Normals`), `LayerElementUV` (`UV`) and `LayerElementColor`
+(`Colors`), each `ByPolygonVertex`, `ByVertice`, `ByPolygon` or `AllSame`, `Direct` or `IndexToDirect`. A polygon is
+cut into triangles that keep its winding, by clipping ears, so that one that isn't convex is cut inside itself; one that
+crosses itself is cut as a fan.
+
+### Units and axes
+
+The file's world is Y up already: Blender's exporter turns its objects -90 degrees about X and scales them by 100 into
+the file, whose unit is a centimetre times `UnitScaleFactor`. A stud is a Blender unit, a metre, so the file's world in
+studs is its world times `UnitScaleFactor / 100`. Roblox's world is that turned half a turn about Y, so that what faces
+Blender's front view (Blender's -Y, the file's +Z) faces Roblox's front (-Z): Blender's `(x, y, z)` is Roblox's
+`(-x, z, y)`. That is how Roblox's own FBX import places the game's watch and its forms; `to-fbx` leaves out the half
+turn (see Open questions). The skeleton is the same either way, as a pose is a bone's motion against its own rest.
+
+Each object's frame in Roblox's world leaves its scale out: its rotation is its world matrix with its columns made unit
+and square, by Gram-Schmidt. A bone's axes are its own, as Pose has them, so a joint's frame is its bone's rest frame
+with the bone's Y along it. Any other object's axes are Blender's object axes taken across as the world is, so that an
+object or empty Blender doesn't turn is a part or attachment Roblox doesn't turn.
+
+### Parts
+
+Each mesh with a face is a `MeshPart` named after it; one with no face is left out with a warning. Its triangles are
+moved into its frame, scale included, and centred on their bounds, and the part's `CFrame` is its frame moved to the
+middle of the bounds. `Size` and `InitialSize` are the bounds in studs, at least 0.001 on each axis. A mesh whose
+transform mirrors it has its triangles' corners turned the other way, so they still face out. `Color` is the
+`DiffuseColor` of its first material, which Blender writes linear, as sRGB; a mesh without a material keeps
+`MeshPart`'s default. Two meshes of one name are an error, as a part is known by its name.
+
+The `.mesh` file is version 2.00: the line `version 2.00`, a header of 12 bytes (its size, the vertex size 40, the face
+size 12, the vertex count and the face count), 40-byte vertices (position, normal, UV, tangent and RGBA) and 12-byte
+faces of three vertex indices, counter-clockwise seen from the front, as Roblox draws a face. A vertex is written once
+for each distinct position, normal, UV and colour. Normals are the file's, moved as the triangles are, or each face's
+own where it has none. UV's `v` is turned over, `1 - v`, as Roblox's runs down the texture. The tangent runs along `u`
+square to the normal, as signed bytes, its fourth the sign of `v`'s direction against `normal x tangent`. Colours are the
+file's vertex colours, or white.
+
+### Joints and attachments
+
+- **A bone that carries a mesh**, a mesh parented to it (Blender's bone parent), is a `Motor6D` named after that mesh
+  under it, from the part of the nearest bone above that carries one, at the bone's rest frame: `C0` is Part0's frame
+  inverted times the bone's, and `C1` Part1's. That is the convention under The convention the FBX follows, so the
+  bone's motion against its rest is the Motor6D's `Transform` and an animation of the armature plays on the model. Of
+  several meshes parented to one bone, the one named after it, or else the first by name, is the one it carries; the
+  others are welded to it. A bone with no bone above that carries a mesh carries a root part.
+- **A mesh parented to another mesh**, or to an empty or other object below one, is a `Weld` named after it under it,
+  `Part0` the part above, `C0` the part above's frame inverted times its own and `C1` the identity.
+- **An empty** parented to a mesh, a bone that carries one, or an object below either, is an `Attachment` named after
+  it under that part, its `CFrame` the part's frame inverted times its own. An empty above every part, such as the
+  armature object, is no instance.
+
+The `Model` is named after the file, its parts under it by name, and each joint and attachment under its part. Its
+`PrimaryPart` is the part that nothing joins, where only one is; a file of loose meshes has none.
+
+### Attributes
+
+A custom property is a `Properties70` entry whose flags hold `U`. Each becomes an attribute of the instance its object
+becomes: a mesh's of its part, a bone's of its `Motor6D`, an empty's of its `Attachment`, and an empty at the top's,
+such as the armature object's, of the `Model`. A bone with no `Motor6D`, or an empty with no part, has its properties
+left out with a warning. Blender writes a bone's pose-bone properties on its model, and those are read; its edit-bone
+properties are on its `NodeAttribute`, and aren't.
+
+The attribute's type is the FBX type's: `bool` is a bool, `ColorRGB` and `Color` a `Color3`, and otherwise three numbers
+are a `Vector3`, one a number and a string a string. Blender's exporter writes a bool as an `int` and every array of
+three as a `Vector`, so a string property `roblox_types` lists the types they are to be, `name: Type` split by commas,
+the types `bool`, `number`, `string`, `Vector3` and `Color3`: a bool from 0 or 1, or `"false"` or `"true"`, and a
+`Color3` or `Vector3` from three numbers. A type a value can't be, a name that is no property of the object, or another
+type is an error. A property whose name starts with `roblox_` is a setting and no attribute; one whose name Roblox
+doesn't allow (letters, digits and `_`, up to 100, not starting with `RBX`) or whose value is none of these, such as
+Blender's string of an array of four, is left out with a warning.
+
+### MeshIds
+
+The parts are written without a `MeshId`. The caller gives each one: `set_mesh_id` sets `MeshContent`, which is what
+Roblox writes for `MeshId`, and `to-model --mesh-prefix` gives each part its file under a prefix such as
+`rbxasset://models/watch`. Roblox scales a mesh by its part's `Size` over `InitialSize`, so `InitialSize` has to be the
+bounds of the mesh the `MeshId` names. The `.mesh` files are centred on the part with the part's size, so a local file
+needs nothing more; a mesh Roblox made from an upload of the FBX is in the file's units, centimetres from Blender (the
+game's watch has its `InitialSize` 100 times its `Size`), and `set_initial_size` takes that from Roblox's model.
+
+### Checked
+
+`tests/fixtures/rigged_watch.fbx` is built as the game's `watch.rbxm` is, from boxes and 16-sided cylinders, its
+custom properties the watch's. The tests build its model and check the tree, the joints and attachments against the
+transforms the script set, the attributes, the colours, each mesh's counts, bounds and centring, and that every face
+winds outward. `unrigged.fbx` is three loose meshes. Three of the game's forms (`shard`, `bulwark` and `badge`, 20, 63
+and 5 meshes) convert with every part's centre and size within 0.00001 studs of the game's own measurements of them, and
+the game's `watch.fbx`, its meshes without the armature, gives the twelve parts of `watch.rbxm` at their sizes and
+places, to the 0.0001 studs that file is rounded to.
+
 ## Parity
 
 A KeyframeSequence turned into an FBX and back by the converter plays the same as the original, and so does an FBX
@@ -960,6 +1070,15 @@ Both clips have `Loop` false and `Priority` `Action3`.
 - **PreRotation, PostRotation, pivots, offsets, scale, cubic curves, rotation orders other than XYZ.** Written from the
   FBX documentation and Blender's importer, but nothing in the fixture uses them: Blender's exporter writes none. Test
   them on an FBX from Maya or MotionBuilder before trusting them.
+- **The half turn between `to-fbx` and `to-model`.** `to-model` turns the file's world half a turn about Y into
+  Roblox's, as Roblox's import places the game's watch and forms, and `to-fbx` writes Roblox's world as the file's
+  without it. A rig exported by `to-fbx` and built again by `to-model` comes back turned half a turn, with its joints'
+  `C0` and `C1` turned with it; its animations are the same. Whether `to-fbx` should turn its rigs to match isn't
+  decided.
+- **A model's meshes uploaded by Roblox.** `to-model`'s parts are turned as their Blender objects are, with each mesh
+  in its part's axes. Whether a mesh Roblox makes from an upload of a turned object is in the object's axes or the
+  world's isn't measured: the game's watch and forms turn none of theirs. Where it is in the world's, an uploaded mesh
+  on a turned part shows turned twice.
 - **An uploaded clip.** Every measurement here is of a sequence registered in Studio
   (`KeyframeSequenceProvider:RegisterKeyframeSequence`), which keeps each pose's matrix and each `Time` to the bit.
   Whether an uploaded animation asset does is not measured. The tuned write and the exact frame times rely on it.
