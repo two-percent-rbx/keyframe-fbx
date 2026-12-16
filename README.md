@@ -1,11 +1,14 @@
-# keyframe-fbx
+# rbx-fbx
 
-[![CI](https://github.com/two-percent-rbx/keyframe-fbx/actions/workflows/ci.yml/badge.svg)](https://github.com/two-percent-rbx/keyframe-fbx/actions/workflows/ci.yml)
+[![CI](https://github.com/two-percent-rbx/rbx-fbx/actions/workflows/ci.yml/badge.svg)](https://github.com/two-percent-rbx/rbx-fbx/actions/workflows/ci.yml)
 
-keyframe-fbx converts FBX animations into Roblox KeyframeSequences, so that an animation authored or edited in Blender or
-another animation tool comes into Roblox as the keys an animator would have set, and KeyframeSequences back into FBX
-animations to edit. It is a command line tool and a Rust library with no FBX SDK or Blender behind it: the FBX reader
-and writer are written for this job.
+rbx-fbx converts between FBX files and Roblox instances, so that what is authored in Blender or another 3D tool comes
+into Roblox as the instances a Roblox creator would have made, and goes back out to be edited. It is a command line tool
+and a Rust library with no FBX SDK or Blender behind it: the FBX reader and writer are written for this job.
+
+Today it converts animations: an FBX animation into a KeyframeSequence, with the keys an animator would have set, and a
+KeyframeSequence back into an FBX animation of the rig it plays on. Rigged models (meshes, armature and attachments read
+from one FBX into a Roblox model) are planned next.
 
 ## Features
 
@@ -29,22 +32,22 @@ and writer are written for this job.
 With [mise](https://mise.jdx.dev/), from this repository's GitHub Releases:
 
 ```sh
-mise use github:two-percent-rbx/keyframe-fbx
+mise use github:two-percent-rbx/rbx-fbx
 ```
 
 With [Rokit](https://github.com/rojo-rbx/rokit):
 
 ```sh
-rokit add two-percent-rbx/keyframe-fbx
+rokit add two-percent-rbx/rbx-fbx
 ```
 
 With Cargo, from source:
 
 ```sh
-cargo install --git https://github.com/two-percent-rbx/keyframe-fbx
+cargo install --git https://github.com/two-percent-rbx/rbx-fbx
 ```
 
-Each release has a zip per platform, named `keyframe-fbx-<version>-<os>-<arch>.zip`, for Windows (x86_64), macOS (x86_64
+Each release has a zip per platform, named `rbx-fbx-<version>-<os>-<arch>.zip`, for Windows (x86_64), macOS (x86_64
 and aarch64) and Linux (x86_64).
 
 ## Usage
@@ -52,20 +55,20 @@ and aarch64) and Linux (x86_64).
 Convert one file. The output goes beside the input, as `walk.rbxm`:
 
 ```sh
-keyframe-fbx to-keyframes walk.fbx
+rbx-fbx to-keyframes walk.fbx
 ```
 
 Choose the output. A name ending in `.rbxm` or `.rbxmx` is written as that format:
 
 ```sh
-keyframe-fbx to-keyframes walk.fbx -o out/walk.rbxmx
+rbx-fbx to-keyframes walk.fbx -o out/walk.rbxmx
 ```
 
 Convert a folder. Every `.fbx` under it is converted, and the output folder gets each file at its path under the input:
 
 ```sh
-keyframe-fbx to-keyframes animations -o converted
-keyframe-fbx to-keyframes animations -o converted --format rbxmx
+rbx-fbx to-keyframes animations -o converted
+rbx-fbx to-keyframes animations -o converted --format rbxmx
 ```
 
 Without `-o`, each file is written beside its input. The KeyframeSequence is named after the file. A file that fails is
@@ -75,8 +78,8 @@ as one about cubic keys that are read as linear, goes to stderr, and `RUST_LOG` 
 Export a KeyframeSequence as an FBX of the R15. The output goes beside the input, as `walk.fbx`:
 
 ```sh
-keyframe-fbx to-fbx walk.rbxmx --rig rigs/R15.rbxmx
-keyframe-fbx to-fbx animations --rig rigs/R15.rbxmx -o fbx
+rbx-fbx to-fbx walk.rbxmx --rig rigs/R15.rbxmx
+rbx-fbx to-fbx animations --rig rigs/R15.rbxmx -o fbx
 ```
 
 `to-fbx` takes an `.rbxm` or `.rbxmx` holding a KeyframeSequence, or a folder searched for them, and `-o` and failures
@@ -96,7 +99,7 @@ The first rig is the skeleton's root. Each later one joins by its root part, as 
   one part has the attachment, name the part after an `@`:
 
 ```sh
-keyframe-fbx to-fbx watch/prime.rbxmx --rig rigs/R15.rbxmx --rig watch.rbxm@LeftLowerArm
+rbx-fbx to-fbx watch/prime.rbxmx --rig rigs/R15.rbxmx --rig watch.rbxm@LeftLowerArm
 ```
 
 The FBX holds every bone of each rig the clip drives, keyed at every frame, at the lowest frame rate (60, 120, 300, 600
@@ -107,7 +110,7 @@ or 1000) that puts every key on a frame, with the clip's settings as the custom 
 
 ```rust
 let fbx = std::fs::read("walk.fbx")?;
-let rbxm = keyframe_fbx::fbx_to_keyframe_sequence(&fbx, "walk")?;
+let rbxm = rbx_fbx::fbx_to_keyframe_sequence(&fbx, "walk")?;
 std::fs::write("walk.rbxm", rbxm)?;
 ```
 
@@ -115,14 +118,14 @@ std::fs::write("walk.rbxm", rbxm)?;
 `fbx_to_keyframe_sequence_xml` the same as an `.rbxmx`.
 
 ```rust
-let mut skeleton = keyframe_fbx::Skeleton::new();
+let mut skeleton = rbx_fbx::Skeleton::new();
 skeleton.add_rig(&std::fs::read("rigs/R15.rbxmx")?, None)?;
 skeleton.add_rig(&std::fs::read("watch.rbxm")?, Some("LeftLowerArm"))?;
-let fbx = keyframe_fbx::keyframe_sequence_to_fbx(&std::fs::read("prime.rbxmx")?, &skeleton)?;
+let fbx = rbx_fbx::keyframe_sequence_to_fbx(&std::fs::read("prime.rbxmx")?, &skeleton)?;
 ```
 
 `keyframe_sequence_to_fbx(data, skeleton)` returns the bytes of a binary FBX of the KeyframeSequence in an `.rbxm` or
-`.rbxmx`, and `Skeleton::add_rig(model, mount)` joins a rig as `--rig` does. Each returns `keyframe_fbx::Error`, which
+`.rbxmx`, and `Skeleton::add_rig(model, mount)` joins a rig as `--rig` does. Each returns `rbx_fbx::Error`, which
 says what failed, and with `{:#}` why. Depend on it with `default-features = false` to leave out the command line and its
 dependencies.
 

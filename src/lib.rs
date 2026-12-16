@@ -4,7 +4,7 @@
 //!
 //! ```no_run
 //! let fbx = std::fs::read("walk.fbx")?;
-//! let rbxm = keyframe_fbx::fbx_to_keyframe_sequence(&fbx, "walk")?;
+//! let rbxm = rbx_fbx::fbx_to_keyframe_sequence(&fbx, "walk")?;
 //! std::fs::write("walk.rbxm", rbxm)?;
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
@@ -194,10 +194,10 @@ pub fn fbx_to_keyframe_sequence_xml(data: &[u8], name: &str) -> Result<Vec<u8>, 
 /// rigged Roblox models, joined as a game joins them.
 ///
 /// ```no_run
-/// let mut skeleton = keyframe_fbx::Skeleton::new();
+/// let mut skeleton = rbx_fbx::Skeleton::new();
 /// skeleton.add_rig(&std::fs::read("rigs/R15.rbxmx")?, None)?;
 /// skeleton.add_rig(&std::fs::read("watch.rbxm")?, Some("LeftLowerArm"))?;
-/// let fbx = keyframe_fbx::keyframe_sequence_to_fbx(&std::fs::read("prime.rbxmx")?, &skeleton)?;
+/// let fbx = rbx_fbx::keyframe_sequence_to_fbx(&std::fs::read("prime.rbxmx")?, &skeleton)?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 ///

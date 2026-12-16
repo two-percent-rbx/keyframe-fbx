@@ -1,5 +1,5 @@
 //! Converts one FBX animation into a KeyframeSequence, the way the
-//! `keyframe-fbx to-keyframes` command does, with a fixed pair of arguments:
+//! `rbx-fbx to-keyframes` command does, with a fixed pair of arguments:
 //!
 //! ```text
 //! cargo run --release --example fbx_to_rbxm -- <in.fbx> <out.rbxm>
@@ -29,9 +29,9 @@ fn main() -> anyhow::Result<()> {
         .context("Input has no file name")?;
     let data = std::fs::read(input).with_context(|| format!("Failed to read {input}"))?;
     let bytes = if output.ends_with(".rbxmx") {
-        keyframe_fbx::fbx_to_keyframe_sequence_xml(&data, name)
+        rbx_fbx::fbx_to_keyframe_sequence_xml(&data, name)
     } else {
-        keyframe_fbx::fbx_to_keyframe_sequence(&data, name)
+        rbx_fbx::fbx_to_keyframe_sequence(&data, name)
     }
     .with_context(|| format!("Failed to convert {input}"))?;
     std::fs::write(output, bytes).with_context(|| format!("Failed to write {output}"))?;

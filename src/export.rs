@@ -573,7 +573,7 @@ impl Scene<'_> {
                 .with(object_type("AnimationCurve", curve_count));
 
         // No version, so that a release doesn't change the bytes of every FBX.
-        let creator = "keyframe-fbx";
+        let creator = "rbx-fbx";
         vec![
             Node::new("FBXHeaderExtension", vec![])
                 .with(Node::new("FBXHeaderVersion", vec![1003i32.into()]))
