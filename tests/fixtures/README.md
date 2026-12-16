@@ -15,6 +15,8 @@ blender --background --factory-startup --python-exit-code 1 --python tests/fixtu
 ```
 
 - `rigged_watch.fbx`: the game's watch built from boxes and cylinders, with its bones, empties and custom properties.
+- `rigged_watch_posed.fbx`: the same, exported with WristDialRing posed; it has no `.expected.json`, as the tests check
+  it against `rigged_watch`'s.
 - `unrigged.fbx`: three loose meshes, one turned and one scaled.
 
 Blender writes new object ids each run, so a rerun changes the FBX's bytes but not what it holds.

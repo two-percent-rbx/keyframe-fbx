@@ -267,8 +267,9 @@ pub fn keyframe_sequence_to_fbx(data: &[u8], skeleton: &Skeleton) -> Result<Vec<
 /// Each mesh is a `MeshPart` named after it, at its place, its `Size` and
 /// `InitialSize` the mesh's bounds; a bone that carries a mesh is a
 /// `Motor6D` and a mesh that hangs from another a `Weld`, each named after
-/// the part it moves; an empty is an `Attachment`; custom properties are
-/// attributes. `docs/conversion.md` (Models) has the rules.
+/// the part it moves; an empty is an `Attachment`; a custom property sets
+/// the Roblox property it's named after, such as `CanCollide`, and is an
+/// attribute otherwise. `docs/conversion.md` (Models) has the rules.
 #[derive(Debug)]
 pub struct Model {
     dom: WeakDom,
@@ -294,6 +295,14 @@ impl Model {
     /// The instances, the `Model` under the tree's root.
     pub fn dom(&self) -> &WeakDom {
         &self.dom
+    }
+
+    /// The instances, to change what the conversion can't say, such as a
+    /// property no custom property sets. Leave the parts in the tree: each
+    /// [`MeshPart::referent`] has to stay one of its `MeshPart`s for
+    /// [`Model::set_mesh_id`].
+    pub fn dom_mut(&mut self) -> &mut WeakDom {
+        &mut self.dom
     }
 
     /// The `Model` instance.

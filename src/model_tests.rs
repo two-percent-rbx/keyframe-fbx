@@ -577,16 +577,45 @@ fn p(name: &'static str, kind: &str, flags: &str, values: Vec<FbxValue>) -> FbxN
     FbxNode::new("P", props)
 }
 
-/// An FBX of one triangle in a mesh named `Tri`, its object carrying
-/// `properties` and scaled by `scale`.
-fn triangle_fbx(scale: Vec3, properties: Vec<FbxNode>) -> Vec<u8> {
-    let mut model_properties = vec![p(
-        "Lcl Scaling",
-        "Lcl Scaling",
-        "A",
-        scale.iter().map(|&value| value.into()).collect(),
-    )];
-    model_properties.extend(properties);
+/// A `Model` node of the kind given (`Mesh`, `LimbNode`, `Null`).
+fn model_node(id: i64, name: &str, kind: &str, properties: Vec<FbxNode>) -> FbxNode {
+    FbxNode::new("Model", vec![id.into(), name.into(), kind.into()])
+        .with(FbxNode::new("Properties70", vec![]).with_children(properties))
+}
+
+/// A `Geometry` of one triangle, facing +Z.
+fn triangle_geometry(id: i64) -> FbxNode {
+    FbxNode::new("Geometry", vec![id.into(), "Tri".into(), "Mesh".into()])
+        .with(FbxNode::new(
+            "Vertices",
+            vec![FbxValue::F32Array(vec![
+                0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+            ])],
+        ))
+        .with(FbxNode::new(
+            "PolygonVertexIndex",
+            vec![FbxValue::I32Array(vec![0, 1, -3])],
+        ))
+        .with(
+            FbxNode::new("LayerElementNormal", vec![0i32.into()])
+                .with(FbxNode::new(
+                    "MappingInformationType",
+                    vec!["AllSame".into()],
+                ))
+                .with(FbxNode::new(
+                    "ReferenceInformationType",
+                    vec!["Direct".into()],
+                ))
+                .with(FbxNode::new(
+                    "Normals",
+                    vec![FbxValue::F32Array(vec![0.0, 0.0, 1.0])],
+                )),
+        )
+}
+
+/// An FBX of `objects`, a unit of it a stud, each `(child, parent)` an `OO`
+/// connection.
+fn fbx_of(objects: Vec<FbxNode>, connections: &[(i64, i64)]) -> Vec<u8> {
     writer::write(&[
         FbxNode::new("GlobalSettings", vec![]).with(FbxNode::new("Properties70", vec![]).with(p(
             "UnitScaleFactor",
@@ -594,49 +623,34 @@ fn triangle_fbx(scale: Vec3, properties: Vec<FbxNode>) -> Vec<u8> {
             "",
             vec![100.0.into()],
         ))),
-        FbxNode::new("Objects", vec![])
-            .with(
-                FbxNode::new("Model", vec![1i64.into(), "Tri".into(), "Mesh".into()])
-                    .with(FbxNode::new("Properties70", vec![]).with_children(model_properties)),
-            )
-            .with(
-                FbxNode::new("Geometry", vec![2i64.into(), "Tri".into(), "Mesh".into()])
-                    .with(FbxNode::new(
-                        "Vertices",
-                        vec![FbxValue::F32Array(vec![
-                            0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0,
-                        ])],
-                    ))
-                    .with(FbxNode::new(
-                        "PolygonVertexIndex",
-                        vec![FbxValue::I32Array(vec![0, 1, -3])],
-                    ))
-                    .with(
-                        FbxNode::new("LayerElementNormal", vec![0i32.into()])
-                            .with(FbxNode::new(
-                                "MappingInformationType",
-                                vec!["AllSame".into()],
-                            ))
-                            .with(FbxNode::new(
-                                "ReferenceInformationType",
-                                vec!["Direct".into()],
-                            ))
-                            .with(FbxNode::new(
-                                "Normals",
-                                vec![FbxValue::F32Array(vec![0.0, 0.0, 1.0])],
-                            )),
-                    ),
-            ),
-        FbxNode::new("Connections", vec![])
-            .with(FbxNode::new(
-                "C",
-                vec!["OO".into(), 1i64.into(), 0i64.into()],
-            ))
-            .with(FbxNode::new(
-                "C",
-                vec!["OO".into(), 2i64.into(), 1i64.into()],
-            )),
+        FbxNode::new("Objects", vec![]).with_children(objects),
+        FbxNode::new("Connections", vec![]).with_children(connections.iter().map(
+            |&(child, parent)| FbxNode::new("C", vec!["OO".into(), child.into(), parent.into()]),
+        )),
     ])
+}
+
+fn vector_property(name: &'static str, value: Vec3) -> FbxNode {
+    p(
+        name,
+        name,
+        "A",
+        value.iter().map(|&value| value.into()).collect(),
+    )
+}
+
+/// An FBX of one triangle in a mesh named `Tri`, its object carrying
+/// `properties` and scaled by `scale`.
+fn triangle_fbx(scale: Vec3, properties: Vec<FbxNode>) -> Vec<u8> {
+    let mut model_properties = vec![vector_property("Lcl Scaling", scale)];
+    model_properties.extend(properties);
+    fbx_of(
+        vec![
+            model_node(1, "Tri", "Mesh", model_properties),
+            triangle_geometry(2),
+        ],
+        &[(1, 0), (2, 1)],
+    )
 }
 
 #[test]
@@ -796,4 +810,259 @@ fn a_measured_model_is_where_its_measurements_say() {
             part.name
         );
     }
+}
+
+fn material_item(name: &str) -> Variant {
+    let items = &rbx_reflection_database::get_bundled().enums["Material"].items;
+    Variant::Enum(rbx_dom_weak::types::Enum::from_u32(items[name]))
+}
+
+#[test]
+fn custom_properties_named_after_roblox_properties_set_them() {
+    let (fbx, _) = fixture("rigged_watch");
+    let dom = written(&fbx_to_model(&fbx, "watch").unwrap());
+    let property = |instance: &Instance, name: &str| {
+        instance
+            .properties
+            .get(&ustr(name))
+            .cloned()
+            .unwrap_or_else(|| panic!("{} has no {name}", instance.name))
+    };
+    // The watch.rbxm's parts, set once on the armature object.
+    for name in WATCH_PARTS {
+        let part = find(&dom, "MeshPart", name);
+        for (key, value) in [
+            ("CanCollide", false),
+            ("CanQuery", false),
+            ("CanTouch", false),
+            ("Massless", true),
+            ("CastShadow", false),
+        ] {
+            assert_eq!(property(part, key), Variant::Bool(value), "{name}'s {key}");
+        }
+        // A glow's own Material overrides the armature's.
+        let material = if name.ends_with("Glow") {
+            "Neon"
+        } else {
+            "SmoothPlastic"
+        };
+        assert_eq!(
+            property(part, "Material"),
+            material_item(material),
+            "{name}"
+        );
+    }
+    let root = model_instance(&dom);
+    assert!(!root.properties.contains_key(&ustr("CanCollide")));
+
+    let set = |properties: Vec<FbxNode>| fbx_to_model(&triangle_fbx([1.0; 3], properties), "tri");
+    let model = set(vec![
+        p("Transparency", "double", "A+U", vec![0.5.into()]),
+        p("Material", "KString", "A+U", vec!["Glass".into()]),
+        p(
+            "Color",
+            "Vector",
+            "A+U",
+            vec![1.0.into(), 0.0.into(), 0.0.into()],
+        ),
+    ])
+    .unwrap();
+    let part = model.dom().get_by_ref(model.parts()[0].referent).unwrap();
+    assert_eq!(property(part, "Transparency"), Variant::Float32(0.5));
+    assert_eq!(property(part, "Material"), material_item("Glass"));
+    assert_eq!(
+        property(part, "Color"),
+        Variant::Color3(Color3::new(1.0, 0.0, 0.0))
+    );
+    assert!(attributes(part).iter().next().is_none());
+
+    for (properties, error) in [
+        (
+            vec![p("Material", "KString", "A+U", vec!["Nope".into()])],
+            "can't be an Enum.Material item's name",
+        ),
+        (
+            vec![p("Size", "Vector", "A+U", vec![1.0.into(); 3])],
+            "Size is a property of MeshPart that a custom property can't set",
+        ),
+        (
+            vec![p("Anchored", "int", "A+U", vec![2i32.into()])],
+            "Anchored is a int and can't be a Bool",
+        ),
+    ] {
+        let message = format!("{:#}", set(properties).unwrap_err());
+        assert!(message.contains(error), "{message}");
+    }
+}
+
+#[test]
+fn the_dom_can_be_changed() {
+    let (fbx, _) = fixture("rigged_watch");
+    let mut model = fbx_to_model(&fbx, "watch").unwrap();
+    let referent = model.parts()[0].referent;
+    model
+        .dom_mut()
+        .get_by_ref_mut(referent)
+        .unwrap()
+        .properties
+        .insert("Anchored".into(), Variant::Bool(true));
+    let dom = written(&model);
+    assert_eq!(
+        find(&dom, "MeshPart", "WristDevice")
+            .properties
+            .get(&ustr("Anchored")),
+        Some(&Variant::Bool(true))
+    );
+}
+
+#[test]
+fn an_armature_exported_posed_is_built_in_its_pose() {
+    // With no BindPose, a file holds only the pose it was exported in: the
+    // script turned WristDialRing 30 degrees about its X, and exported it
+    // once at rest and once posed.
+    let rest = written(&fbx_to_model(&fixture("rigged_watch").0, "watch").unwrap());
+    let posed_fbx = fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rigged_watch_posed.fbx"),
+    )
+    .unwrap();
+    let posed = written(&fbx_to_model(&posed_fbx, "watch").unwrap());
+
+    let joint = |dom: &WeakDom| {
+        let motor = find(dom, "Motor6D", "WristDialRing");
+        (frame_of(motor, "C0"), frame_of(motor, "C1"))
+    };
+    let (rest_c0, rest_c1) = joint(&rest);
+    let (posed_c0, posed_c1) = joint(&posed);
+    let turned = Frame {
+        rotation: math::axis_rotation(0, 30.0),
+        position: [0.0; 3],
+    };
+    assert_frame("the posed C0", &posed_c0, &rest_c0.mul(&turned));
+    assert_frame("the posed C1", &posed_c1, &rest_c1);
+    // The rest export is the one the other tests check against the script.
+    assert!(
+        rest_c0.rotation != posed_c0.rotation,
+        "the two exports are the same"
+    );
+}
+
+/// An FBX of two bones, Root and Arm above it, each carrying a triangle
+/// named after it. Arm is turned `turn` degrees about Z in its `Lcl`
+/// values, and a BindPose holds both bones unturned where `has_bind_pose`.
+fn bound_fbx(turn: f64, has_bind_pose: bool) -> Vec<u8> {
+    let mut objects = vec![
+        model_node(1, "Root", "LimbNode", vec![]),
+        model_node(
+            2,
+            "Arm",
+            "LimbNode",
+            vec![
+                vector_property("Lcl Translation", [0.0, 1.0, 0.0]),
+                vector_property("Lcl Rotation", [0.0, 0.0, turn]),
+            ],
+        ),
+        model_node(10, "Root", "Mesh", vec![]),
+        triangle_geometry(11),
+        model_node(
+            20,
+            "Arm",
+            "Mesh",
+            vec![vector_property("Lcl Translation", [0.5, 0.0, 0.0])],
+        ),
+        triangle_geometry(21),
+    ];
+    if has_bind_pose {
+        let pose_node = |id: i64, y: f64| {
+            let mut matrix = vec![0.0; 16];
+            for axis in 0..4 {
+                matrix[axis * 5] = 1.0;
+            }
+            matrix[13] = y;
+            FbxNode::new("PoseNode", vec![])
+                .with(FbxNode::new("Node", vec![id.into()]))
+                .with(FbxNode::new("Matrix", vec![FbxValue::F64Array(matrix)]))
+        };
+        objects.push(
+            FbxNode::new("Pose", vec![30i64.into(), "Pose".into(), "BindPose".into()])
+                .with(pose_node(1, 0.0))
+                .with(pose_node(2, 1.0)),
+        );
+    }
+    fbx_of(
+        objects,
+        &[(1, 0), (2, 1), (10, 1), (11, 10), (20, 2), (21, 20)],
+    )
+}
+
+#[test]
+fn a_bind_pose_is_the_rest() {
+    let model = |fbx: &[u8]| written(&fbx_to_model(fbx, "arm").unwrap());
+    let at_rest = model(&bound_fbx(0.0, false));
+    let bound = model(&bound_fbx(45.0, true));
+    for (class, name) in [
+        ("MeshPart", "Root"),
+        ("MeshPart", "Arm"),
+        ("Motor6D", "Arm"),
+    ] {
+        let (a, b) = (find(&at_rest, class, name), find(&bound, class, name));
+        for property in ["CFrame", "C0", "C1"] {
+            if a.properties.contains_key(&ustr(property)) {
+                assert_frame(
+                    &format!("{name}'s {property}"),
+                    &frame_of(b, property),
+                    &frame_of(a, property),
+                );
+            }
+        }
+    }
+
+    // The posed bone is the one the conversion warns of.
+    let posed = |fbx: &[u8]| {
+        let nodes = reader::read(fbx).unwrap();
+        let objects = scene::read_objects(&nodes).unwrap();
+        let world = objects.world().unwrap();
+        world
+            .posed
+            .iter()
+            .map(|&index| objects.objects[index].name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(posed(&bound_fbx(45.0, true)), ["Arm"]);
+    assert!(posed(&bound_fbx(0.0, true)).is_empty());
+}
+
+#[test]
+fn a_skinned_mesh_is_refused() {
+    // A Skin deformer joined to the mesh's geometry bends it by weights.
+    let mut objects = vec![
+        model_node(1, "Root", "LimbNode", vec![]),
+        model_node(10, "Body", "Mesh", vec![]),
+        triangle_geometry(11),
+    ];
+    objects.push(FbxNode::new(
+        "Deformer",
+        vec![40i64.into(), "Skin".into(), "Skin".into()],
+    ));
+    let fbx = fbx_of(objects, &[(1, 0), (10, 0), (11, 10), (40, 11)]);
+    let message = format!("{:#}", fbx_to_model(&fbx, "body").unwrap_err());
+    assert!(
+        message.contains("The mesh Body is skinned")
+            && message.contains("parent each mesh to its bone"),
+        "{message}"
+    );
+}
+
+#[test]
+fn part_names_differ_by_more_than_case() {
+    let fbx = fbx_of(
+        vec![
+            model_node(1, "Tri", "Mesh", vec![]),
+            triangle_geometry(2),
+            model_node(3, "TRI", "Mesh", vec![]),
+            triangle_geometry(4),
+        ],
+        &[(1, 0), (2, 1), (3, 0), (4, 3)],
+    );
+    let message = format!("{:#}", fbx_to_model(&fbx, "tri").unwrap_err());
+    assert!(message.contains("TRI and Tri"), "{message}");
 }

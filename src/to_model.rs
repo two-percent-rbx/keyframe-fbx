@@ -1,8 +1,8 @@
 //! Builds a Roblox model out of an FBX's meshes, armature and empties
 //! (`docs/conversion.md`, Models): a MeshPart for each mesh, a Motor6D for
 //! each bone that carries one, a Weld for each mesh that hangs from another
-//! and an Attachment for each empty, with the objects' custom properties as
-//! attributes.
+//! and an Attachment for each empty. The objects' custom properties set the
+//! Roblox properties they're named after, and are attributes otherwise.
 
 use super::{
     geometry,
@@ -15,15 +15,34 @@ use anyhow::{Context, bail};
 use log::warn;
 use rbx_dom_weak::{
     InstanceBuilder, WeakDom,
-    types::{Attributes, CFrame, Color3, Matrix3, Ref, Variant, Vector3},
+    types::{Attributes, CFrame, Color3, Enum, Matrix3, Ref, Variant, VariantType, Vector3},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use rbx_reflection::{DataType, PropertyKind, PropertySerialization, Scriptability};
+use std::collections::BTreeMap;
 
 /// A FBX unit is a centimetre times `UnitScaleFactor`, and a stud is a
 /// Blender unit, a metre.
 const CENTIMETRES_PER_STUD: f64 = 100.0;
 /// The smallest a part may be on each axis, as Roblox clamps it.
 const MIN_SIZE: f64 = 0.001;
+/// The properties the converter sets, which no custom property may.
+const SET_BY_CONVERTER: &[&str] = &[
+    "Name",
+    "Parent",
+    "Attributes",
+    "Tags",
+    "CFrame",
+    "Size",
+    "InitialSize",
+    "MeshId",
+    "MeshContent",
+    "Part0",
+    "Part1",
+    "C0",
+    "C1",
+    "PrimaryPart",
+    "WorldPivotData",
+];
 /// The string custom property that names the Roblox type of others.
 const TYPES_PROPERTY: &str = "roblox_types";
 /// Custom properties named so are the converter's settings, not attributes.
@@ -226,42 +245,64 @@ fn read_types(properties: &[UserProperty]) -> anyhow::Result<BTreeMap<String, St
     Ok(types)
 }
 
+/// A custom property's value read as each kind of Roblox value it can be.
+struct Values<'a> {
+    number: Option<f64>,
+    text: Option<&'a [u8]>,
+    vector: Option<[f32; 3]>,
+}
+
+fn values<'a>(property: &UserProperty<'a>) -> Values<'a> {
+    let numbers: Option<Vec<f64>> = property.values.iter().map(Property::as_f64).collect();
+    let numbers = numbers.filter(|numbers| !numbers.is_empty());
+    Values {
+        number: numbers
+            .as_ref()
+            .filter(|numbers| numbers.len() == 1)
+            .map(|numbers| numbers[0]),
+        text: match property.values {
+            [value] => value.as_bytes(),
+            _ => None,
+        },
+        vector: numbers
+            .as_ref()
+            .filter(|numbers| numbers.len() == 3)
+            .map(|numbers| [numbers[0], numbers[1], numbers[2]].map(|value| value as f32)),
+    }
+}
+
+fn bool_of(values: &Values) -> Option<bool> {
+    match (values.number, values.text) {
+        (Some(0.0), _) | (_, Some(b"false")) => Some(false),
+        (Some(1.0), _) | (_, Some(b"true")) => Some(true),
+        _ => None,
+    }
+}
+
 /// A custom property's value as an attribute of the type `kind`, or else of
 /// the type its FBX type says. `None` for a value no attribute holds.
 fn attribute(property: &UserProperty, kind: Option<&str>) -> anyhow::Result<Option<Variant>> {
-    let numbers: Option<Vec<f64>> = property.values.iter().map(Property::as_f64).collect();
-    let numbers = numbers.filter(|numbers| !numbers.is_empty());
-    let text = match property.values {
-        [value] => value.as_bytes(),
-        _ => None,
-    };
-    let vector = numbers
-        .as_ref()
-        .filter(|numbers| numbers.len() == 3)
-        .map(|numbers| [numbers[0], numbers[1], numbers[2]].map(|value| value as f32));
-    let number = numbers
-        .as_ref()
-        .filter(|numbers| numbers.len() == 1)
-        .map(|numbers| numbers[0]);
-
+    let values = values(property);
     let kind = kind.unwrap_or(match property.kind.as_str() {
         "bool" | "Bool" => "bool",
         "ColorRGB" | "Color" => "Color3",
-        _ if vector.is_some() => "Vector3",
-        _ if number.is_some() => "number",
-        _ if text.is_some() => "string",
+        _ if values.vector.is_some() => "Vector3",
+        _ if values.number.is_some() => "number",
+        _ if values.text.is_some() => "string",
         _ => return Ok(None),
     });
     let value = match kind {
-        "bool" => match (number, text) {
-            (Some(0.0), _) | (_, Some(b"false")) => Some(Variant::Bool(false)),
-            (Some(1.0), _) | (_, Some(b"true")) => Some(Variant::Bool(true)),
-            _ => None,
-        },
-        "number" => number.map(Variant::Float64),
-        "string" => text.map(|text| Variant::String(String::from_utf8_lossy(text).into_owned())),
-        "Vector3" => vector.map(|[x, y, z]| Variant::Vector3(Vector3::new(x, y, z))),
-        "Color3" => vector.map(|[r, g, b]| Variant::Color3(Color3::new(r, g, b))),
+        "bool" => bool_of(&values).map(Variant::Bool),
+        "number" => values.number.map(Variant::Float64),
+        "string" => values
+            .text
+            .map(|text| Variant::String(String::from_utf8_lossy(text).into_owned())),
+        "Vector3" => values
+            .vector
+            .map(|[x, y, z]| Variant::Vector3(Vector3::new(x, y, z))),
+        "Color3" => values
+            .vector
+            .map(|[r, g, b]| Variant::Color3(Color3::new(r, g, b))),
         _ => unreachable!(),
     };
     match value {
@@ -274,16 +315,150 @@ fn attribute(property: &UserProperty, kind: Option<&str>) -> anyhow::Result<Opti
     }
 }
 
-/// An object's custom properties as attributes, skipping those that start
-/// with `roblox_`.
-fn attributes(object: &Object) -> anyhow::Result<Attributes> {
+/// The Roblox property of `class` named `name`, as reflection knows it: the
+/// name it's written as and its type. `None` when the class has none.
+fn roblox_property(
+    class: &str,
+    name: &str,
+) -> anyhow::Result<Option<(&'static str, DataType<'static>)>> {
+    let database = rbx_reflection_database::get_bundled();
+    let Some(descriptor) = database.classes.get(class) else {
+        return Ok(None);
+    };
+    let find = |name: &str| {
+        database
+            .superclasses_iter(descriptor)
+            .find_map(|class| class.properties.get(name))
+    };
+    let Some(mut property) = find(name) else {
+        return Ok(None);
+    };
+    if let PropertyKind::Alias { alias_for } = &property.kind
+        && let Some(canonical) = find(alias_for)
+    {
+        property = canonical;
+    }
+    let is_written = matches!(
+        &property.kind,
+        PropertyKind::Canonical {
+            serialization: PropertySerialization::Serializes
+                | PropertySerialization::SerializesAs(_)
+        }
+    );
+    if SET_BY_CONVERTER.contains(&name)
+        || SET_BY_CONVERTER.contains(&property.name)
+        || !is_written
+        || !matches!(property.scriptability, Scriptability::ReadWrite)
+    {
+        bail!("{name} is a property of {class} that a custom property can't set");
+    }
+    Ok(Some((property.name, property.data_type.clone())))
+}
+
+/// A custom property's value as the Roblox property of type `data_type`.
+fn property_value(property: &UserProperty, data_type: &DataType) -> anyhow::Result<Variant> {
+    let values = values(property);
+    let value = match data_type {
+        DataType::Enum(name) => {
+            let items = &rbx_reflection_database::get_bundled()
+                .enums
+                .get(name)
+                .with_context(|| format!("Enum.{name} is not known"))?
+                .items;
+            let value = match (values.text, values.number) {
+                (Some(text), _) => items.get(String::from_utf8_lossy(text).as_ref()).copied(),
+                (None, Some(number)) => items
+                    .values()
+                    .copied()
+                    .find(|&value| f64::from(value) == number),
+                _ => None,
+            };
+            value.map(|value| Variant::Enum(Enum::from_u32(value)))
+        }
+        DataType::Value(VariantType::Bool) => bool_of(&values).map(Variant::Bool),
+        DataType::Value(VariantType::Float32) => values.number.map(|n| Variant::Float32(n as f32)),
+        DataType::Value(VariantType::Float64) => values.number.map(Variant::Float64),
+        DataType::Value(VariantType::Int32) => values
+            .number
+            .filter(|n| n.fract() == 0.0)
+            .map(|n| Variant::Int32(n as i32)),
+        DataType::Value(VariantType::Int64) => values
+            .number
+            .filter(|n| n.fract() == 0.0)
+            .map(|n| Variant::Int64(n as i64)),
+        DataType::Value(VariantType::String) => values
+            .text
+            .map(|text| Variant::String(String::from_utf8_lossy(text).into_owned())),
+        DataType::Value(VariantType::Vector3) => values
+            .vector
+            .map(|[x, y, z]| Variant::Vector3(Vector3::new(x, y, z))),
+        DataType::Value(VariantType::Color3) => values
+            .vector
+            .map(|[r, g, b]| Variant::Color3(Color3::new(r, g, b))),
+        DataType::Value(other) => {
+            bail!(
+                "{} is a {other:?}, which a custom property can't set",
+                property.name
+            )
+        }
+        _ => bail!(
+            "{}'s type can't be set from a custom property",
+            property.name
+        ),
+    };
+    let expected = match data_type {
+        DataType::Enum(name) => format!("an Enum.{name} item's name"),
+        DataType::Value(ty) => format!("a {ty:?}"),
+        _ => "its type".to_owned(),
+    };
+    value.with_context(|| {
+        format!(
+            "{} is a {} and can't be {expected}",
+            property.name, property.kind
+        )
+    })
+}
+
+/// A custom property's Roblox properties: the name each is written as and
+/// its value.
+type Properties = Vec<(&'static str, Variant)>;
+
+/// An object's custom properties, read for an instance of `classes[0]`: a
+/// property named after a Roblox property of one of `classes`, the first
+/// that has it, sets it, and any other is an attribute.
+fn settings(object: &Object, classes: &[&str]) -> anyhow::Result<(Vec<Properties>, Attributes)> {
     let failed = || format!("Failed to read {}'s custom properties", object.name);
-    let types = read_types(&object.properties).with_context(failed)?;
-    let mut attributes = Attributes::new();
+    let mut properties = vec![Vec::new(); classes.len()];
+    let mut attribute_properties = Vec::new();
     for property in &object.properties {
         if property.name.starts_with(RESERVED_PREFIX) {
             continue;
         }
+        let mut found = None;
+        for (index, class) in classes.iter().enumerate() {
+            if let Some(roblox) = roblox_property(class, &property.name).with_context(failed)? {
+                found = Some((index, roblox));
+                break;
+            }
+        }
+        match found {
+            Some((index, (name, data_type))) => {
+                let value = property_value(property, &data_type).with_context(failed)?;
+                properties[index].push((name, value));
+            }
+            None => attribute_properties.push(property),
+        }
+    }
+    let attributes = attributes(object, &attribute_properties).with_context(failed)?;
+    Ok((properties, attributes))
+}
+
+/// Custom properties of an object as attributes, typed by its
+/// `roblox_types`.
+fn attributes(object: &Object, properties: &[&UserProperty]) -> anyhow::Result<Attributes> {
+    let types = read_types(&object.properties)?;
+    let mut attributes = Attributes::new();
+    for property in properties {
         if !is_attribute_name(&property.name) {
             warn!(
                 "{}'s custom property {:?} is no attribute name, so it's left out",
@@ -291,9 +466,7 @@ fn attributes(object: &Object) -> anyhow::Result<Attributes> {
             );
             continue;
         }
-        match attribute(property, types.get(&property.name).map(String::as_str))
-            .with_context(failed)?
-        {
+        match attribute(property, types.get(&property.name).map(String::as_str))? {
             Some(value) => {
                 attributes.insert(property.name.clone(), value);
             }
@@ -383,13 +556,28 @@ impl Layout {
     }
 }
 
+fn with_properties(builder: InstanceBuilder, properties: Properties) -> InstanceBuilder {
+    properties
+        .into_iter()
+        .fold(builder, |builder, (name, value)| {
+            builder.with_property(name, value)
+        })
+}
+
 pub fn build(data: &[u8], name: &str) -> anyhow::Result<Built> {
     let nodes = reader::read(data).context("Failed to read the FBX")?;
     let scene = scene::read_objects(&nodes)?;
     let objects = &scene.objects;
     let studs = scene.unit_scale / CENTIMETRES_PER_STUD;
-    let world: Vec<Affine> = scene
-        .world()?
+    let world = scene.world()?;
+    for &index in &world.posed {
+        warn!(
+            "{} is posed in the FBX away from its BindPose; the model is built at the BindPose",
+            objects[index].name
+        );
+    }
+    let world: Vec<Affine> = world
+        .rest
         .iter()
         .map(|world| to_roblox(world, studs))
         .collect();
@@ -402,6 +590,13 @@ pub fn build(data: &[u8], name: &str) -> anyhow::Result<Built> {
         let object = &objects[index];
         if object.kind != Kind::Mesh {
             continue;
+        }
+        if object.is_skinned {
+            bail!(
+                "The mesh {} is skinned to the armature by weights, which a model of rigid \
+                 parts can't be; parent each mesh to its bone instead (Blender's Parent: Bone)",
+                object.name
+            );
         }
         match shape(object, &world[index])
             .with_context(|| format!("Failed to read the mesh {}", object.name))?
@@ -421,12 +616,15 @@ pub fn build(data: &[u8], name: &str) -> anyhow::Result<Built> {
         .copied()
         .filter(|index| shapes.contains_key(index))
         .collect();
-    let mut names = BTreeSet::new();
+    // Case aside, as the mesh files are named after the parts in folders
+    // that may not tell case apart.
+    let mut names = BTreeMap::new();
     for &part in &parts {
-        if !names.insert(objects[part].name.as_str()) {
+        let name = &objects[part].name;
+        if let Some(other) = names.insert(name.to_lowercase(), name) {
             bail!(
-                "FBX has more than one mesh named {}, and a part is known by its name",
-                objects[part].name
+                "FBX has the meshes {other} and {name}, and a part is known by its name, case \
+                 aside"
             );
         }
     }
@@ -446,22 +644,45 @@ pub fn build(data: &[u8], name: &str) -> anyhow::Result<Built> {
         children,
     };
 
+    for (index, object) in objects.iter().enumerate() {
+        if object.kind == Kind::Bone
+            && let Some(part) = layout.bound(objects, index)
+            && objects[part].name != object.name
+            && matches!(layout.joint(objects, part), Joint::Motor { .. })
+        {
+            warn!(
+                "The bone {} carries the mesh {}, so its Motor6D moves {}, which an animation \
+                 poses by the name {}",
+                object.name, objects[part].name, objects[part].name, objects[part].name
+            );
+        }
+    }
+
     let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
     let mut model_attributes = Attributes::new();
-    // An empty at the top, such as the armature object, is the model.
+    let mut model_properties = Properties::new();
+    // A property of a MeshPart on an empty at the top, such as the armature
+    // object, is every part's unless the part sets its own; the rest of its
+    // custom properties are the model's.
+    let mut part_defaults = Properties::new();
     for object in objects
         .iter()
         .filter(|object| object.parent.is_none() && object.kind == Kind::Null)
     {
-        for (key, value) in attributes(object)?.iter() {
+        let (mut properties, attributes) = settings(object, &["MeshPart", "Model"])?;
+        for (key, value) in attributes.iter() {
             model_attributes.insert(key.clone(), value.clone());
         }
+        model_properties.append(&mut properties[1]);
+        part_defaults.append(&mut properties[0]);
     }
     let root = dom.insert(
         dom.root_ref(),
-        InstanceBuilder::new("Model")
-            .with_name(name)
-            .with_property("Attributes", model_attributes),
+        with_properties(
+            InstanceBuilder::new("Model").with_name(name),
+            model_properties,
+        )
+        .with_property("Attributes", model_attributes),
     );
 
     let mut built_parts = Vec::with_capacity(layout.parts.len());
@@ -471,16 +692,18 @@ pub fn build(data: &[u8], name: &str) -> anyhow::Result<Built> {
         let shape = &shapes[&index];
         let size = shape.size.map(|value| value as f32);
         let size_vector = Vector3::new(size[0], size[1], size[2]);
-        let mut part = InstanceBuilder::new("MeshPart")
-            .with_name(object.name.as_str())
-            .with_property("CFrame", cframe(&shape.frame))
-            .with_property("Size", size_vector)
-            .with_property("InitialSize", size_vector)
-            .with_property("Attributes", attributes(object)?);
+        let (mut properties, attributes) = settings(object, &["MeshPart"])?;
+        let mut part = with_properties(InstanceBuilder::new("MeshPart"), part_defaults.clone());
         if let Some(colour) = shape.colour {
             let [r, g, b] = colour.map(srgb);
             part = part.with_property("Color", Color3::new(r, g, b));
         }
+        let part = with_properties(part, properties.remove(0))
+            .with_name(object.name.as_str())
+            .with_property("CFrame", cframe(&shape.frame))
+            .with_property("Size", size_vector)
+            .with_property("InitialSize", size_vector)
+            .with_property("Attributes", attributes);
         let referent = dom.insert(root, part);
         referents.insert(index, referent);
         built_parts.push(Part {
@@ -494,21 +717,28 @@ pub fn build(data: &[u8], name: &str) -> anyhow::Result<Built> {
     let mut primary = Vec::new();
     for &index in &layout.parts {
         let part1 = &shapes[&index];
-        let (class, part0, joint_frame, attributes) = match layout.joint(objects, index) {
-            Joint::None => {
-                primary.push(index);
-                continue;
-            }
-            Joint::Motor { part0, bone } => {
-                let joint_frame = frame(&objects[bone], &world[bone])?;
-                ("Motor6D", part0, joint_frame, attributes(&objects[bone])?)
-            }
-            Joint::Weld { part0 } => ("Weld", part0, part1.frame, Attributes::new()),
-        };
+        let (class, part0, joint_frame, (mut properties, attributes)) =
+            match layout.joint(objects, index) {
+                Joint::None => {
+                    primary.push(index);
+                    continue;
+                }
+                Joint::Motor { part0, bone } => {
+                    let joint_frame = frame(&objects[bone], &world[bone])?;
+                    let settings = settings(&objects[bone], &["Motor6D"])?;
+                    ("Motor6D", part0, joint_frame, settings)
+                }
+                Joint::Weld { part0 } => (
+                    "Weld",
+                    part0,
+                    part1.frame,
+                    (vec![Properties::new()], Attributes::new()),
+                ),
+            };
         let frame0 = shapes[&part0].frame;
         dom.insert(
             referents[&index],
-            InstanceBuilder::new(class)
+            with_properties(InstanceBuilder::new(class), properties.remove(0))
                 .with_name(objects[index].name.as_str())
                 .with_property("Part0", referents[&part0])
                 .with_property("Part1", referents[&index])
@@ -539,15 +769,16 @@ pub fn build(data: &[u8], name: &str) -> anyhow::Result<Built> {
                     continue;
                 };
                 let attachment = frame(object, &world[index])?;
+                let (mut properties, attributes) = settings(object, &["Attachment"])?;
                 dom.insert(
                     referents[&part],
-                    InstanceBuilder::new("Attachment")
+                    with_properties(InstanceBuilder::new("Attachment"), properties.remove(0))
                         .with_name(object.name.as_str())
                         .with_property(
                             "CFrame",
                             cframe(&shapes[&part].frame.inverse().mul(&attachment)),
                         )
-                        .with_property("Attributes", attributes(object)?),
+                        .with_property("Attributes", attributes),
                 );
             }
             Kind::Bone if !is_motor_bone && has_attributes(object) => warn!(

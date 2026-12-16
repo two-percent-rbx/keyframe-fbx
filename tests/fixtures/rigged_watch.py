@@ -11,7 +11,13 @@ writes, into the folder after `--`:
   those names, each parented to its bone; the other nine meshes are parented
   to one of those three; the empties LeftWristRigAttachment and
   WristDialFaceAttachment are parented to WristDevice and WristDial. Custom
-  properties sit on the armature, two bones, two meshes and an empty.
+  properties sit on the armature, two bones, two meshes and an empty: the
+  armature's Roblox part properties (`CanCollide` and the rest) are every
+  part's, as the game's watch has them, and the glows are `Neon`.
+  WristDialRing is posed 30 degrees about its X, and the armature is exported
+  at rest (`pose_position` `REST`), as a model must be.
+- `rigged_watch_posed.fbx`: the same exported in its pose, which a file with no
+  BindPose can't tell from a rest.
 - `unrigged.fbx`: three loose meshes, one turned and one scaled.
 - `rigged_watch.expected.json` and `unrigged.expected.json`: what the script
   set, read back from Blender after the scene updated: each object's and
@@ -166,13 +172,15 @@ def record(objects, bones=None, armature=None):
     return out
 
 
-def export(name, expected):
+def export(name, expected=None):
     bpy.ops.export_scene.fbx(
         filepath=os.path.join(OUT, name + ".fbx"),
         use_custom_props=True,
         add_leaf_bones=False,
         bake_anim=False,
     )
+    if expected is None:
+        return
     with open(os.path.join(OUT, name + ".expected.json"), "w", newline="\n") as file:
         json.dump(expected, file, indent=1, sort_keys=True)
         file.write("\n")
@@ -188,6 +196,15 @@ def rigged_watch():
     armature = bpy.data.objects.new("WatchRig", bpy.data.armatures.new("WatchRig"))
     bpy.context.scene.collection.objects.link(armature)
     armature["rig_version"] = 2
+    for key, value in {
+        "CanCollide": False,
+        "CanQuery": False,
+        "CanTouch": False,
+        "Massless": True,
+        "CastShadow": False,
+        "Material": "SmoothPlastic",
+    }.items():
+        armature[key] = value
     bpy.context.view_layer.objects.active = armature
     bpy.ops.object.mode_set(mode="EDIT")
     edit = armature.data.edit_bones
@@ -284,11 +301,22 @@ def rigged_watch():
     for child in (ring_glow, ring_inset):
         parent_to_object(child, ring)
 
+    for glow in (glow, dial_glow, ring_glow):
+        glow["Material"] = "Neon"
+
     meshes = [obj for obj in bpy.data.objects if obj.type == "MESH"]
     tag_colours(meshes, colours)
+    posed = armature.pose.bones["WristDialRing"]
+    posed.rotation_mode = "XYZ"
+    posed.rotation_euler = (math.radians(30.0), 0.0, 0.0)
+    armature.data.pose_position = "REST"
+    bpy.context.view_layer.update()
     objects = sorted(bpy.data.objects, key=lambda obj: obj.name)
     expected = record(objects, ["WristDevice", "WristDial", "WristDialRing"], armature)
     export("rigged_watch", expected)
+    armature.data.pose_position = "POSE"
+    bpy.context.view_layer.update()
+    export("rigged_watch_posed")
 
 
 def unrigged():

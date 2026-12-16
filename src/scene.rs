@@ -603,6 +603,11 @@ pub struct Object<'a> {
     pub geometry: Option<&'a Node>,
     /// The `DiffuseColor` of the first material connected to it, linear.
     pub colour: Option<Vec3>,
+    /// Whether a `Skin` deformer bends its mesh.
+    pub is_skinned: bool,
+    /// Its world transform in a `BindPose`, which is its rest where its
+    /// `Lcl` values are a pose.
+    pub bind: Option<math::Affine>,
 }
 
 pub struct UserProperty<'a> {
@@ -619,9 +624,49 @@ pub struct Objects<'a> {
     pub unit_scale: f64,
 }
 
+/// How far apart two transforms may be and still be one, against the
+/// larger of 1 and each entry.
+const SAME_TRANSFORM: f64 = 1e-4;
+
+fn is_same_transform(a: &math::Affine, b: &math::Affine) -> bool {
+    let near = |x: f64, y: f64| (x - y).abs() <= SAME_TRANSFORM * y.abs().max(1.0);
+    a.linear
+        .iter()
+        .flatten()
+        .zip(b.linear.iter().flatten())
+        .chain(a.translation.iter().zip(&b.translation))
+        .all(|(x, y)| near(*x, *y))
+}
+
+/// Each object's world transform at rest, and the objects whose `Lcl`
+/// values put them elsewhere.
+pub struct World {
+    pub rest: Vec<math::Affine>,
+    /// Objects with a `BindPose` transform that their `Lcl` values, and their
+    /// parents', don't give: the file was exported posed.
+    pub posed: Vec<usize>,
+}
+
 impl Objects<'_> {
-    /// Each object's transform in the file's world space.
-    pub fn world(&self) -> anyhow::Result<Vec<math::Affine>> {
+    /// Each object's transform in the file's world space at rest: an object
+    /// in a `BindPose` at its transform there, and any other at its parent's
+    /// times its own.
+    pub fn world(&self) -> anyhow::Result<World> {
+        let rest = self.compose(true)?;
+        let posed = self.compose(false)?;
+        Ok(World {
+            posed: (0..self.objects.len())
+                .filter(|&index| {
+                    self.objects[index]
+                        .bind
+                        .is_some_and(|bind| !is_same_transform(&posed[index], &bind))
+                })
+                .collect(),
+            rest,
+        })
+    }
+
+    fn compose(&self, use_bind: bool) -> anyhow::Result<Vec<math::Affine>> {
         let mut world: Vec<Option<math::Affine>> = vec![None; self.objects.len()];
         for index in 0..self.objects.len() {
             let mut chain = vec![index];
@@ -641,6 +686,10 @@ impl Objects<'_> {
             }
             for &object in chain.iter().rev() {
                 if world[object].is_some() {
+                    continue;
+                }
+                if use_bind && let Some(bind) = self.objects[object].bind {
+                    world[object] = Some(bind);
                     continue;
                 }
                 let parent = self.objects[object]
@@ -695,6 +744,13 @@ fn local_transform(model: &Model) -> anyhow::Result<math::Affine> {
     if model.vector("GeometricScaling", [1.0; 3])? != [1.0; 3] {
         log::warn!("{}'s GeometricScaling is ignored", model.name);
     }
+    let inherit = model.integer("InheritType").unwrap_or(1);
+    if inherit != 1 {
+        log::warn!(
+            "{}'s InheritType is {inherit}, and it's read as 1, its parent's transform times its own",
+            model.name
+        );
+    }
 
     let rotation = math::euler(
         if model.integer("RotationActive").unwrap_or(0) != 0 {
@@ -746,6 +802,8 @@ pub fn read_objects(nodes: &[Node]) -> anyhow::Result<Objects<'_>> {
     let mut models = Vec::new();
     let mut geometries = BTreeMap::new();
     let mut materials = BTreeMap::new();
+    let mut skins = std::collections::BTreeSet::new();
+    let mut binds = BTreeMap::new();
     for node in &objects.children {
         match node.name.as_str() {
             "Model" => {
@@ -776,6 +834,31 @@ pub fn read_objects(nodes: &[Node]) -> anyhow::Result<Objects<'_>> {
             "Geometry" => {
                 geometries.insert(object_id(node)?, node);
             }
+            "Deformer" if node.props.get(2).and_then(Property::as_bytes) == Some(b"Skin") => {
+                skins.insert(object_id(node)?);
+            }
+            "Pose" if node.props.get(2).and_then(Property::as_bytes) == Some(b"BindPose") => {
+                for pose_node in node.children_named("PoseNode") {
+                    let id = pose_node
+                        .child("Node")
+                        .and_then(|id| id.props.first()?.as_i64());
+                    let matrix = match pose_node.child("Matrix").and_then(|m| m.props.first()) {
+                        Some(Property::F64Array(values)) if values.len() == 16 => values,
+                        _ => bail!("A BindPose's PoseNode has no 4x4 Matrix"),
+                    };
+                    if !matrix.iter().all(|value| value.is_finite()) {
+                        bail!("A BindPose's Matrix is not finite");
+                    }
+                    // By columns, the move in the last.
+                    let bind = math::Affine {
+                        linear: [0, 1, 2].map(|row| [0, 1, 2].map(|col| matrix[col * 4 + row])),
+                        translation: [0, 1, 2].map(|row| matrix[12 + row]),
+                    };
+                    if let Some(id) = id {
+                        binds.entry(id).or_insert(bind);
+                    }
+                }
+            }
             "Material" => {
                 let colour = properties70(node)
                     .get(b"DiffuseColor".as_slice())
@@ -793,6 +876,7 @@ pub fn read_objects(nodes: &[Node]) -> anyhow::Result<Objects<'_>> {
     let mut parents = vec![None; models.len()];
     let mut model_geometry = vec![None; models.len()];
     let mut model_colour = vec![None; models.len()];
+    let mut skinned = std::collections::BTreeSet::new();
     let connections = nodes.iter().find(|node| node.name == "Connections");
     for connection in connections.iter().flat_map(|node| node.children_named("C")) {
         if connection.props.first().and_then(Property::as_bytes) != Some(b"OO") {
@@ -803,13 +887,17 @@ pub fn read_objects(nodes: &[Node]) -> anyhow::Result<Objects<'_>> {
         let (Some(child), Some(parent)) = (child, parent) else {
             continue;
         };
+        if skins.contains(&child) && geometries.contains_key(&parent) {
+            skinned.insert(parent);
+            continue;
+        }
         let Some(&model) = index_of.get(&parent) else {
             continue;
         };
         if let Some(&index) = index_of.get(&child) {
             parents[index] = Some(model);
         } else if let Some(geometry) = geometries.get(&child) {
-            model_geometry[model].get_or_insert(*geometry);
+            model_geometry[model].get_or_insert((child, *geometry));
         } else if let Some(colour) = materials.get(&child) {
             model_colour[model].get_or_insert(*colour);
         }
@@ -833,8 +921,10 @@ pub fn read_objects(nodes: &[Node]) -> anyhow::Result<Objects<'_>> {
                 parent: parents[index],
                 local,
                 properties: user_properties(node),
-                geometry: model_geometry[index],
+                geometry: model_geometry[index].map(|(_, geometry)| geometry),
                 colour: model_colour[index].flatten(),
+                is_skinned: model_geometry[index].is_some_and(|(id, _)| skinned.contains(&id)),
+                bind: binds.get(&object_id(node)?).copied(),
             })
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
