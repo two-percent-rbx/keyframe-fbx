@@ -1180,19 +1180,24 @@ fn integers_and_deprecated_properties_are_checked() {
         assert!(message.contains("can't be a Int32"), "{value}: {message}");
     }
 
-    let message = format!(
-        "{:#}",
-        fbx_to_model(
-            &triangle_fbx(
-                [1.0; 3],
-                vec![p("Velocity", "Vector", "A+U", vec![1.0.into(); 3])]
-            ),
-            "tri"
-        )
-        .unwrap_err()
-    );
-    assert!(
-        message.contains("Velocity is a deprecated property"),
-        "{message}"
-    );
+    // `archivable` is a deprecated alias of `Archivable`, which isn't.
+    for (name, property) in [
+        (
+            "Velocity",
+            p("Velocity", "Vector", "A+U", vec![1.0.into(); 3]),
+        ),
+        (
+            "archivable",
+            p("archivable", "int", "A+U", vec![0i32.into()]),
+        ),
+    ] {
+        let message = format!(
+            "{:#}",
+            fbx_to_model(&triangle_fbx([1.0; 3], vec![property]), "tri").unwrap_err()
+        );
+        assert!(
+            message.contains(&format!("{name} is a deprecated property")),
+            "{message}"
+        );
+    }
 }

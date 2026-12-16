@@ -366,6 +366,7 @@ fn roblox_property(
     let Some(mut property) = find(name) else {
         return Ok(None);
     };
+    let is_deprecated = property.tags.contains(&PropertyTag::Deprecated);
     if let PropertyKind::Alias { alias_for } = &property.kind
         && let Some(canonical) = find(alias_for)
     {
@@ -385,7 +386,7 @@ fn roblox_property(
     {
         bail!("{name} is a property of {class} that a custom property can't set");
     }
-    if property.tags.contains(&PropertyTag::Deprecated) {
+    if is_deprecated || property.tags.contains(&PropertyTag::Deprecated) {
         bail!("{name} is a deprecated property of {class}, which a custom property doesn't set");
     }
     Ok(Some((property.name, property.data_type.clone())))
@@ -496,7 +497,8 @@ fn settings(object: &Object, classes: &[&str]) -> anyhow::Result<(Vec<Properties
 }
 
 /// Custom properties of an object as attributes, typed by its
-/// `roblox_types`.
+/// `roblox_types`, else by their names (`is_` bools, `_color` colours), else
+/// by their FBX types.
 fn attributes(object: &Object, properties: &[&UserProperty]) -> anyhow::Result<Attributes> {
     let types = read_types(&object.properties)?;
     let mut attributes = Attributes::new();

@@ -702,19 +702,20 @@ armature object's, to the `Model`.
 
 A custom property named after a Roblox property of that instance's class, as `rbx_reflection`'s database has it
 (`CanCollide`, `Massless`, `Material`, `CastShadow`, `Transparency`, `Color`, a Motor6D's `MaxVelocity`), sets it, with
-the property's type: a bool from 0 or 1, or `"false"` or `"true"`; a number, an integer type's whole and in its range;
-a string; a `Color3` from three numbers; a `Vector3` from three numbers turned into Roblox's axes as the objects are,
-Blender's `(x, y, z)` to `(-x, z, y)`, as a property's vector is a direction or a place; an enum from its item's name,
+the property's type: a bool from 0 or 1, or `"false"` or `"true"`; a number, an integer type's whole and in its range; a
+string; a `Color3` from three numbers; a `Vector3` from three numbers turned into Roblox's axes as the objects are,
+Blender's `(x, y, z)` to `(-x, z, y)`, as a direction is (a place would also need scaling to studs, which isn't done; no
+`Vector3` property of the classes made here can be set today, so nothing reaches this); an enum from its item's name,
 such as `Material = "Neon"`, or its value. A value the property can't take is an error, and so is a property the
-conversion sets itself (`Name`, `CFrame`, `Size`, `InitialSize`, `MeshId`, `Part0`, `C0` and the like), one that
-scripts can't write, or one reflection marks deprecated, such as `Velocity`. On an empty at the top, a property a
-`Model` has is the `Model`'s, including those every instance has, such as `Archivable` (a part that isn't archivable
-would be left out when the game clones the model); a property only a `MeshPart` has is every part's, under each part's
-own: the game's watch sets `CanCollide`, `CanQuery`, `CanTouch`, `Massless`, `CastShadow` and
-`Material` once on its armature, and `Material = "Neon"` on each glow. A `Color` set so is taken as it is, over the material's.
+conversion sets itself (`Name`, `CFrame`, `Size`, `InitialSize`, `MeshId`, `Part0`, `C0` and the like), one that scripts
+can't write, or one reflection marks deprecated, such as `Velocity`. On an empty at the top, a property a `Model` has is
+the `Model`'s, including those every instance has, such as `Archivable` (a part that isn't archivable would be left out
+when the game clones the model); a property only a `MeshPart` has is every part's, under each part's own: the game's
+watch sets `CanCollide`, `CanQuery`, `CanTouch`, `Massless`, `CastShadow` and `Material` once on its armature, and
+`Material = "Neon"` on each glow. A `Color` set so is taken as it is, over the material's.
 
-Every other custom property is an attribute. A bone with no `Motor6D`, or an empty with no part, has its properties
-left out with a warning. Blender writes a bone's pose-bone properties on its model, and those are read; its edit-bone
+Every other custom property is an attribute. A bone with no `Motor6D`, or an empty with no part, has its properties left
+out with a warning. Blender writes a bone's pose-bone properties on its model, and those are read; its edit-bone
 properties are on its `NodeAttribute`, and aren't.
 
 The attribute's type is the FBX type's: `bool` is a bool, `ColorRGB` and `Color` a `Color3`, and otherwise three numbers
@@ -723,14 +724,15 @@ three as a `Vector`, so the name types those, as a game names them: an integer w
 `can_`, `should_` or `was_` is a bool, and any integer there but 0 or 1 is an error; three numbers whose name ends in
 `_color` or `_colour` are a `Color3`. A float under a bool's name stays a number. For other names, a string property
 `roblox_types` lists the types they are to be, `name: Type` split by commas, the types `bool`, `number`, `string`,
-`Vector3` and `Color3`: a bool from 0 or 1, or `"false"` or `"true"`, and a `Color3` or `Vector3` from three numbers.
-A type `roblox_types` gives wins over the name's, so `is_level: number` keeps a level of 2. A type a value can't be, a
-name that is no property of the object, or another type is an error. A `Color3` and a `Vector3` attribute are the numbers as written: a colour isn't taken from linear to
-sRGB, as a material's is, and a vector isn't turned into Roblox's axes, as a property's is. An attribute is data a game reads,
-so it holds the values the game expects; Blender's colour picker shows a property of subtype Color Gamma as the values
-it stores. A property whose name starts with `roblox_` is a setting and no attribute; one whose name Roblox
-doesn't allow (letters, digits and `_`, up to 100, not starting with `RBX`) or whose value is none of these, such as
-Blender's string of an array of four, is left out with a warning.
+`Vector3` and `Color3`: a bool from 0 or 1, or `"false"` or `"true"`, and a `Color3` or `Vector3` from three numbers. A
+type `roblox_types` gives wins over the name's, so `is_level: number` keeps a level of 2. A type a value can't be, a
+name that is no property of the object, or another type is an error. A `Color3` and a `Vector3` attribute are the
+numbers as written: a colour isn't taken from linear to sRGB, as a material's is, and a vector isn't turned into
+Roblox's axes, as a property's is. An attribute is data a game reads, so it holds the values the game expects; Blender's
+colour picker shows a property of subtype Color Gamma as the values it stores. A property whose name starts with
+`roblox_` is a setting and no attribute; one whose name Roblox doesn't allow (letters, digits and `_`, up to 100, not
+starting with `RBX`) or whose value is none of these, such as Blender's string of an array of four, is left out with a
+warning.
 
 ### MeshIds
 
