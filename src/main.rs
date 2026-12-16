@@ -12,7 +12,7 @@ use walkdir::WalkDir;
 #[derive(Parser)]
 #[command(
     version,
-    about = "Converts FBX animations into Roblox KeyframeSequences, and back"
+    about = "Converts between FBX files and Roblox instances: animations to KeyframeSequences, and back"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -228,8 +228,8 @@ fn convert(input: &Path, output: &Path, format: Format) -> anyhow::Result<()> {
     let data = fs::read(input).with_context(|| format!("Failed to read {}", input.display()))?;
 
     let bytes = match format {
-        Format::Rbxm => keyframe_fbx::fbx_to_keyframe_sequence(&data, name),
-        Format::Rbxmx => keyframe_fbx::fbx_to_keyframe_sequence_xml(&data, name),
+        Format::Rbxm => rbx_fbx::fbx_to_keyframe_sequence(&data, name),
+        Format::Rbxmx => rbx_fbx::fbx_to_keyframe_sequence_xml(&data, name),
     }
     .with_context(|| format!("Failed to convert {}", input.display()))?;
 
@@ -257,7 +257,7 @@ fn read_rig(rig: &str) -> anyhow::Result<(Vec<u8>, Option<&str>)> {
 }
 
 fn to_fbx(input: &Path, rigs: &[String], output: Option<&Path>) -> anyhow::Result<()> {
-    let mut skeleton = keyframe_fbx::Skeleton::new();
+    let mut skeleton = rbx_fbx::Skeleton::new();
     for rig in rigs {
         let (data, mount) = read_rig(rig)?;
         skeleton
@@ -293,9 +293,9 @@ fn to_fbx(input: &Path, rigs: &[String], output: Option<&Path>) -> anyhow::Resul
     export(input, &path, &skeleton)
 }
 
-fn export(input: &Path, output: &Path, skeleton: &keyframe_fbx::Skeleton) -> anyhow::Result<()> {
+fn export(input: &Path, output: &Path, skeleton: &rbx_fbx::Skeleton) -> anyhow::Result<()> {
     let data = fs::read(input).with_context(|| format!("Failed to read {}", input.display()))?;
-    let bytes = keyframe_fbx::keyframe_sequence_to_fbx(&data, skeleton)
+    let bytes = rbx_fbx::keyframe_sequence_to_fbx(&data, skeleton)
         .with_context(|| format!("Failed to export {}", input.display()))?;
     if let Some(parent) = output.parent() {
         fs::create_dir_all(parent)

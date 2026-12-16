@@ -1,12 +1,12 @@
 [package]
-name = "keyframe-fbx"
+name = "rbx-fbx"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
-description = "Converts FBX animations into Roblox KeyframeSequences, and back"
+description = "Converts between FBX files and Roblox instances: animations to KeyframeSequences, and back"
 readme = "README.md"
-homepage = "https://github.com/two-percent-rbx/keyframe-fbx"
-repository = "https://github.com/two-percent-rbx/keyframe-fbx"
+homepage = "https://github.com/two-percent-rbx/rbx-fbx"
+repository = "https://github.com/two-percent-rbx/rbx-fbx"
 license = "MIT"
 keywords = ["roblox", "fbx", "animation", "keyframesequence"]
 categories = ["command-line-utilities", "game-development"]
@@ -17,7 +17,7 @@ default = ["cli"]
 cli = ["dep:clap", "dep:env_logger", "dep:walkdir"]
 
 [[bin]]
-name = "keyframe-fbx"
+name = "rbx-fbx"
 path = "src/main.rs"
 required-features = ["cli"]
 

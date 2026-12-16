@@ -11,7 +11,7 @@ You need Rust 1.88 or newer.
 cargo build --release
 ```
 
-This builds the `keyframe-fbx` binary in `target/release`. Without the command line, `cargo build --no-default-features`
+This builds the `rbx-fbx` binary in `target/release`. Without the command line, `cargo build --no-default-features`
 builds the library alone.
 
 ## Checks

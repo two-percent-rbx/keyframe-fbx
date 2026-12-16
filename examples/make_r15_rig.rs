@@ -1,4 +1,4 @@
-//! Writes `rigs/R15.rbxmx`, a Roblox R15 rig for `keyframe-fbx to-fbx`, from
+//! Writes `rigs/R15.rbxmx`, a Roblox R15 rig for `rbx-fbx to-fbx`, from
 //! the numbers below:
 //!
 //! ```text

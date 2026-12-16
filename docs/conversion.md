@@ -1,8 +1,8 @@
 # FBX conversion
 
-What `keyframe-fbx to-keyframes` does to an `.fbx`: a skeleton and its motion in, a binary `.rbxm` (or an XML `.rbxmx`)
+What `rbx-fbx to-keyframes` does to an `.fbx`: a skeleton and its motion in, a binary `.rbxm` (or an XML `.rbxmx`)
 holding one KeyframeSequence out. It knows nothing about the rig. Bone names are the poses' names, the bones' hierarchy
-is the poses' hierarchy, and each pose is the bone's motion against its own rest. The other way, `keyframe-fbx to-fbx`,
+is the poses' hierarchy, and each pose is the bone's motion against its own rest. The other way, `rbx-fbx to-fbx`,
 is under KeyframeSequence to FBX.
 
 `tests/fixtures/prime.fbx` is a real input, `tests/fixtures/prime.expected.json` the frames its conversion must play
@@ -20,7 +20,7 @@ the other clip names are that game's), with scripts used during development that
 `keyframe_sequence.py` (a model of how Roblox plays a sequence, measured in Studio), `verify_round_trip.py` and
 `check_edge_cases.py` (the round-trip verifier) and `fbx_reader.py` (an FBX reader written from this spec). The
 converter was `fbx-thinning` at the commit named under Parity, in the asphalt fork it was written in, and is this
-crate's code moved over without a change to its output. `keyframe-fbx to-fbx` is `rbxmx_to_fbx.py` and
+crate's code moved over without a change to its output. `rbx-fbx to-fbx` is `rbxmx_to_fbx.py` and
 `keyframe_sequence.py` ported to Rust, and the rules below that name the script hold for it the same (see
 KeyframeSequence to FBX).
 
@@ -500,7 +500,7 @@ keyframe, whatever its curves. Nor is a bone whose curves keep it at rest, which
 
 ## KeyframeSequence to FBX
 
-What `keyframe-fbx to-fbx` does, and `keyframe_sequence_to_fbx` in the library: a KeyframeSequence and the rigs whose
+What `rbx-fbx to-fbx` does, and `keyframe_sequence_to_fbx` in the library: a KeyframeSequence and the rigs whose
 joints its poses drive in, a binary FBX out, laid out as Blender's exporter writes one, that the converter turns back
 into the same clip (see Parity). It is `rbxmx_to_fbx.py`, which ran inside Blender, ported to Rust with
 `keyframe_sequence.py`'s model of how Roblox plays a sequence, and needs no Blender.
@@ -550,7 +550,7 @@ rest, so that changes no pose.
 ### What the FBX holds
 
 FBX 7400, binary, as Blender 5.3 writes it: its header, `FileId` and `CreationTime` fixed (so the same input gives the
-same bytes), the creator `keyframe-fbx` with no version (so that a release changes no file), and the footer.
+same bytes), the creator `rbx-fbx` with no version (so that a release changes no file), and the footer.
 
 - **The armature** is a `Null` named `Skeleton` with `Lcl Rotation` (-90, 0, 0) and `Lcl Scaling` 100, Blender's
   armature object at its default axes and unit scale, which its importer undoes. It carries the clip's settings as

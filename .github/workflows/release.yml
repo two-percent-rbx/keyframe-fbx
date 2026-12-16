@@ -33,10 +33,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: windows-latest, target: x86_64-pc-windows-msvc, os_name: windows, arch: x86_64, binary: keyframe-fbx.exe }
-          - { runner: macos-latest, target: x86_64-apple-darwin, os_name: macos, arch: x86_64, binary: keyframe-fbx }
-          - { runner: macos-latest, target: aarch64-apple-darwin, os_name: macos, arch: aarch64, binary: keyframe-fbx }
-          - { runner: ubuntu-latest, target: x86_64-unknown-linux-gnu, os_name: linux, arch: x86_64, binary: keyframe-fbx }
+          - { runner: windows-latest, target: x86_64-pc-windows-msvc, os_name: windows, arch: x86_64, binary: rbx-fbx.exe }
+          - { runner: macos-latest, target: x86_64-apple-darwin, os_name: macos, arch: x86_64, binary: rbx-fbx }
+          - { runner: macos-latest, target: aarch64-apple-darwin, os_name: macos, arch: aarch64, binary: rbx-fbx }
+          - { runner: ubuntu-latest, target: x86_64-unknown-linux-gnu, os_name: linux, arch: x86_64, binary: rbx-fbx }
     steps:
       - uses: actions/checkout@v7
 
@@ -55,7 +55,7 @@ jobs:
         shell: bash
         run: |
           version="${GITHUB_REF_NAME#v}"
-          name="keyframe-fbx-${version}-${{ matrix.os_name }}-${{ matrix.arch }}"
+          name="rbx-fbx-${version}-${{ matrix.os_name }}-${{ matrix.arch }}"
           mkdir -p "staging" "dist"
           cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" staging/
           cp LICENSE README.md staging/
@@ -67,7 +67,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: keyframe-fbx-${{ matrix.os_name }}-${{ matrix.arch }}
+          name: rbx-fbx-${{ matrix.os_name }}-${{ matrix.arch }}
           path: dist/*.zip
           if-no-files-found: error
 

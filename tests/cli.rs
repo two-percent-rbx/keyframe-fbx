@@ -17,8 +17,8 @@ fn fixture(name: &str) -> &'static Path {
     }
 }
 
-fn keyframe_fbx() -> Command {
-    Command::cargo_bin("keyframe-fbx").unwrap()
+fn rbx_fbx() -> Command {
+    Command::cargo_bin("rbx-fbx").unwrap()
 }
 
 fn copy_fixture(name: &str, to: &Path) {
@@ -32,11 +32,7 @@ fn to_keyframes_writes_a_keyframe_sequence_beside_the_input() {
     let input = dir.path().join("prime.fbx");
     copy_fixture("prime", &input);
 
-    keyframe_fbx()
-        .arg("to-keyframes")
-        .arg(&input)
-        .assert()
-        .success();
+    rbx_fbx().arg("to-keyframes").arg(&input).assert().success();
 
     let rbxm = fs::read(dir.path().join("prime.rbxm")).unwrap();
     let dom = rbx_binary::from_reader(rbxm.as_slice()).unwrap();
@@ -54,7 +50,7 @@ fn to_keyframes_converts_the_same_every_run() {
     let mut outputs = Vec::new();
     for run in ["first.rbxm", "second.rbxm"] {
         let output = dir.path().join(run);
-        keyframe_fbx()
+        rbx_fbx()
             .arg("to-keyframes")
             .arg(&input)
             .arg("-o")
@@ -76,7 +72,7 @@ fn to_keyframes_writes_xml_for_an_rbxmx_output() {
     copy_fixture("held", &input);
     let output = dir.path().join("held.rbxmx");
 
-    keyframe_fbx()
+    rbx_fbx()
         .arg("to-keyframes")
         .arg(&input)
         .arg("-o")
@@ -98,7 +94,7 @@ fn to_keyframes_mirrors_a_folder() {
     fs::write(input.join("notes.txt"), "not an animation").unwrap();
     let output = dir.path().join("out");
 
-    keyframe_fbx()
+    rbx_fbx()
         .arg("to-keyframes")
         .arg(&input)
         .arg("-o")
@@ -117,7 +113,7 @@ fn to_keyframes_without_an_output_writes_beside_each_input() {
     let dir = TempDir::new().unwrap();
     copy_fixture("prime", &dir.path().join("a/prime.fbx"));
 
-    keyframe_fbx()
+    rbx_fbx()
         .arg("to-keyframes")
         .arg(dir.path())
         .assert()
@@ -132,11 +128,7 @@ fn to_keyframes_names_the_file_that_failed() {
     let input = dir.path().join("broken.fbx");
     fs::write(&input, "not an fbx").unwrap();
 
-    let assert = keyframe_fbx()
-        .arg("to-keyframes")
-        .arg(&input)
-        .assert()
-        .failure();
+    let assert = rbx_fbx().arg("to-keyframes").arg(&input).assert().failure();
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
     assert!(stderr.contains("broken.fbx"), "{stderr}");
     assert!(!dir.path().join("broken.rbxm").exists());
@@ -148,7 +140,7 @@ fn to_keyframes_keeps_going_after_a_failed_file() {
     fs::write(dir.path().join("a_broken.fbx"), "not an fbx").unwrap();
     copy_fixture("prime", &dir.path().join("prime.fbx"));
 
-    let assert = keyframe_fbx()
+    let assert = rbx_fbx()
         .arg("to-keyframes")
         .arg(dir.path())
         .assert()
@@ -161,7 +153,7 @@ fn to_keyframes_keeps_going_after_a_failed_file() {
 #[test]
 fn to_keyframes_rejects_a_missing_input() {
     let dir = TempDir::new().unwrap();
-    let assert = keyframe_fbx()
+    let assert = rbx_fbx()
         .arg("to-keyframes")
         .arg(dir.path().join("missing.fbx"))
         .assert()
@@ -176,7 +168,7 @@ const R15: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/rigs/R15.rbxmx");
 /// .rbxmx, to export.
 fn prime_sequence(to: &Path) {
     fs::create_dir_all(to.parent().unwrap()).unwrap();
-    keyframe_fbx()
+    rbx_fbx()
         .arg("to-keyframes")
         .arg(fixture("prime"))
         .arg("-o")
@@ -233,7 +225,7 @@ fn to_fbx_writes_an_fbx_beside_the_input() {
     let input = dir.path().join("prime.rbxm");
     prime_sequence(&input);
 
-    keyframe_fbx()
+    rbx_fbx()
         .arg("to-fbx")
         .arg(&input)
         .args(["--rig", R15])
@@ -253,7 +245,7 @@ fn to_fbx_mirrors_a_folder_and_keeps_going_after_a_failed_file() {
     fs::write(input.join("notes.txt"), "not an animation").unwrap();
     let output = dir.path().join("out");
 
-    let assert = keyframe_fbx()
+    let assert = rbx_fbx()
         .arg("to-fbx")
         .arg(&input)
         .args(["--rig", R15])
@@ -276,7 +268,7 @@ fn to_fbx_needs_a_rig() {
     let input = dir.path().join("prime.rbxm");
     prime_sequence(&input);
 
-    keyframe_fbx().arg("to-fbx").arg(&input).assert().failure();
+    rbx_fbx().arg("to-fbx").arg(&input).assert().failure();
     assert!(!dir.path().join("prime.fbx").exists());
 }
 
@@ -288,7 +280,7 @@ fn to_fbx_joins_a_rig_on_the_part_after_the_at() {
     let watch = dir.path().join("watch.rbxm");
     write_watch(&watch);
 
-    let assert = keyframe_fbx()
+    let assert = rbx_fbx()
         .arg("to-fbx")
         .arg(&input)
         .args(["--rig", R15, "--rig"])
@@ -301,7 +293,7 @@ fn to_fbx_joins_a_rig_on_the_part_after_the_at() {
         "{stderr}"
     );
 
-    keyframe_fbx()
+    rbx_fbx()
         .arg("to-fbx")
         .arg(&input)
         .args(["--rig", R15, "--rig"])
