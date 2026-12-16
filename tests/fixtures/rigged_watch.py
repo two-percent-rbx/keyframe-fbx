@@ -221,7 +221,6 @@ def rigged_watch():
     for name in ("WristDial", "WristDialRing"):
         bone = armature.pose.bones[name]
         bone["is_rigid"] = True
-        bone["roblox_types"] = "is_rigid: bool"
 
     colours = {
         "WristDevice": (1.0, 1.0, 1.0),

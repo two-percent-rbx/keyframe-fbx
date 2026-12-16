@@ -45,6 +45,11 @@ const SET_BY_CONVERTER: &[&str] = &[
 ];
 /// The string custom property that names the Roblox type of others.
 const TYPES_PROPERTY: &str = "roblox_types";
+/// The prefixes that name a custom property holding a bool, which Blender
+/// writes as an integer.
+const BOOL_PREFIXES: [&str; 5] = ["is_", "has_", "can_", "should_", "was_"];
+/// The suffixes that name a custom property holding a colour.
+const COLOUR_SUFFIXES: [&str; 2] = ["_color", "_colour"];
 /// Custom properties named so are the converter's settings, not attributes.
 const RESERVED_PREFIX: &str = "roblox_";
 const HALF_TURN_Y: Mat3 = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]];
@@ -279,18 +284,46 @@ fn bool_of(values: &Values) -> Option<bool> {
     }
 }
 
+/// Whether a custom property named `name` holds a bool, by the prefix that
+/// names a question.
+fn is_bool_name(name: &str) -> bool {
+    BOOL_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+}
+
+/// Whether a custom property named `name` holds a colour.
+fn is_colour_name(name: &str) -> bool {
+    COLOUR_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
+}
+
 /// A custom property's value as an attribute of the type `kind`, or else of
-/// the type its FBX type says. `None` for a value no attribute holds.
+/// the type its name says, or else of the type its FBX type says. `None` for
+/// a value no attribute holds.
 fn attribute(property: &UserProperty, kind: Option<&str>) -> anyhow::Result<Option<Variant>> {
     let values = values(property);
-    let kind = kind.unwrap_or(match property.kind.as_str() {
-        "bool" | "Bool" => "bool",
-        "ColorRGB" | "Color" => "Color3",
-        _ if values.vector.is_some() => "Vector3",
-        _ if values.number.is_some() => "number",
-        _ if values.text.is_some() => "string",
-        _ => return Ok(None),
-    });
+    let integer = match property.values {
+        [value] => value.as_i64(),
+        _ => None,
+    };
+    let kind = match kind {
+        Some(kind) => kind,
+        None => match property.kind.as_str() {
+            "bool" | "Bool" => "bool",
+            "ColorRGB" | "Color" => "Color3",
+            _ if integer.is_some() && is_bool_name(&property.name) => match integer {
+                Some(0 | 1) => "bool",
+                _ => bail!(
+                    "{} is named as a bool but holds {}, not 0 or 1",
+                    property.name,
+                    integer.unwrap_or_default()
+                ),
+            },
+            _ if values.vector.is_some() && is_colour_name(&property.name) => "Color3",
+            _ if values.vector.is_some() => "Vector3",
+            _ if values.number.is_some() => "number",
+            _ if values.text.is_some() => "string",
+            _ => return Ok(None),
+        },
+    };
     let value = match kind {
         "bool" => bool_of(&values).map(Variant::Bool),
         "number" => values.number.map(Variant::Float64),

@@ -674,7 +674,7 @@ fn a_mirrored_mesh_keeps_its_faces_outward() {
 }
 
 #[test]
-fn fbx_types_and_roblox_types_choose_the_attribute() {
+fn fbx_types_names_and_roblox_types_choose_the_attribute() {
     let typed = |properties: Vec<FbxNode>| {
         fbx_to_model(&triangle_fbx([1.0; 3], properties), "tri").map(|model| {
             let part = model.dom().get_by_ref(model.parts()[0].referent).unwrap();
@@ -696,6 +696,17 @@ fn fbx_types_and_roblox_types_choose_the_attribute() {
             vec![1.0.into(), 0.5.into(), 0.0.into()],
         ),
         p("count", "int", "A+U", vec![1i32.into()]),
+        p("has_glow", "int", "A+U", vec![0i32.into()]),
+        p("can_spin", "int", "A+U", vec![1i32.into()]),
+        p("is_scale", "double", "A+U", vec![1.0.into()]),
+        p("glow_color", "Vector", "A+U", vec![0.5.into(); 3]),
+        p(
+            "rim_colour",
+            "Vector",
+            "A+U",
+            vec![1.0.into(), 0.0.into(), 0.25.into()],
+        ),
+        p("colour", "Vector", "A+U", vec![0.5.into(); 3]),
         p(
             "Lcl Translation",
             "Lcl Translation",
@@ -709,12 +720,51 @@ fn fbx_types_and_roblox_types_choose_the_attribute() {
     assert_eq!(
         list,
         [
+            ("can_spin".to_owned(), Variant::Bool(true)),
+            (
+                "colour".to_owned(),
+                Variant::Vector3(Vector3::new(0.5, 0.5, 0.5))
+            ),
             ("count".to_owned(), Variant::Float64(1.0)),
+            (
+                "glow_color".to_owned(),
+                Variant::Color3(Color3::new(0.5, 0.5, 0.5))
+            ),
+            ("has_glow".to_owned(), Variant::Bool(false)),
             ("is_on".to_owned(), Variant::Bool(true)),
+            ("is_scale".to_owned(), Variant::Float64(1.0)),
+            (
+                "rim_colour".to_owned(),
+                Variant::Color3(Color3::new(1.0, 0.0, 0.25))
+            ),
             (
                 "tint".to_owned(),
                 Variant::Color3(Color3::new(1.0, 0.5, 0.0))
             ),
+        ]
+    );
+
+    let overridden = typed(vec![
+        p("is_level", "int", "A+U", vec![2i32.into()]),
+        p("was_hit", "int", "A+U", vec![1i32.into()]),
+        p("glow_color", "Vector", "A+U", vec![0.5.into(); 3]),
+        p(
+            "roblox_types",
+            "KString",
+            "A+U",
+            vec!["is_level: number, was_hit: number, glow_color: Vector3".into()],
+        ),
+    ])
+    .unwrap();
+    assert_eq!(
+        overridden,
+        [
+            (
+                "glow_color".to_owned(),
+                Variant::Vector3(Vector3::new(0.5, 0.5, 0.5))
+            ),
+            ("is_level".to_owned(), Variant::Float64(2.0)),
+            ("was_hit".to_owned(), Variant::Float64(1.0)),
         ]
     );
 
@@ -743,6 +793,10 @@ fn fbx_types_and_roblox_types_choose_the_attribute() {
     );
 
     for (properties, error) in [
+        (
+            vec![p("should_wait", "int", "A+U", vec![2i32.into()])],
+            "should_wait is named as a bool but holds 2, not 0 or 1",
+        ),
         (
             vec![
                 p("level", "int", "A+U", vec![2i32.into()]),

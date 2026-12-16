@@ -61,8 +61,7 @@
    "name": "WristDial",
    "parent": "WristDevice",
    "properties": {
-    "is_rigid": true,
-    "roblox_types": "is_rigid: bool"
+    "is_rigid": true
    }
   },
   {
@@ -95,8 +94,7 @@
    "name": "WristDialRing",
    "parent": "WristDial",
    "properties": {
-    "is_rigid": true,
-    "roblox_types": "is_rigid: bool"
+    "is_rigid": true
    }
   }
  ],

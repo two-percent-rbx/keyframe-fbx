@@ -719,10 +719,13 @@ properties are on its `NodeAttribute`, and aren't.
 
 The attribute's type is the FBX type's: `bool` is a bool, `ColorRGB` and `Color` a `Color3`, and otherwise three numbers
 are a `Vector3`, one a number and a string a string. Blender's exporter writes a bool as an `int` and every array of
-three as a `Vector`, so a string property `roblox_types` lists the types they are to be, `name: Type` split by commas,
-the types `bool`, `number`, `string`, `Vector3` and `Color3`: a bool from 0 or 1, or `"false"` or `"true"`, and a
-`Color3` or `Vector3` from three numbers. A type a value can't be, a name that is no property of the object, or another
-type is an error. A `Color3` and a `Vector3` attribute are the numbers as written: a colour isn't taken from linear to
+three as a `Vector`, so the name types those, as a game names them: an integer whose name starts with `is_`, `has_`,
+`can_`, `should_` or `was_` is a bool, and any integer there but 0 or 1 is an error; three numbers whose name ends in
+`_color` or `_colour` are a `Color3`. A float under a bool's name stays a number. For other names, a string property
+`roblox_types` lists the types they are to be, `name: Type` split by commas, the types `bool`, `number`, `string`,
+`Vector3` and `Color3`: a bool from 0 or 1, or `"false"` or `"true"`, and a `Color3` or `Vector3` from three numbers.
+A type `roblox_types` gives wins over the name's, so `is_level: number` keeps a level of 2. A type a value can't be, a
+name that is no property of the object, or another type is an error. A `Color3` and a `Vector3` attribute are the numbers as written: a colour isn't taken from linear to
 sRGB, as a material's is, and a vector isn't turned into Roblox's axes, as a property's is. An attribute is data a game reads,
 so it holds the values the game expects; Blender's colour picker shows a property of subtype Color Gamma as the values
 it stores. A property whose name starts with `roblox_` is a setting and no attribute; one whose name Roblox

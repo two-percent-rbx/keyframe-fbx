@@ -206,7 +206,9 @@ Roblox's front (-Z), as Roblox's own FBX import has it; an object Blender doesn'
 
 A custom property becomes the attribute its FBX type says: a number, a string, a `Vector3` for three numbers, a bool
 for `bool` and a `Color3` for `ColorRGB`. Blender's exporter writes a bool as an integer and a colour as three numbers, so
-a string property `roblox_types` on the object names their types: `roblox_types = "is_rigid: bool, glow: Color3"`.
+the name decides those: an integer named `is_`, `has_`, `can_`, `should_` or `was_` is a bool (and must be 0 or 1), and
+three numbers named `_color` or `_colour` are a `Color3`. For any other name, a string property `roblox_types` on the
+object names their types, and it wins over the name: `roblox_types = "green: Color3, grey: Color3"`.
 Properties named `roblox_` aren't attributes. [`docs/conversion.md`](docs/conversion.md) (Models) has the rules.
 
 ## Accuracy
