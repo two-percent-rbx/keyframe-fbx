@@ -356,6 +356,38 @@ fn to_model_writes_the_model_and_a_mesh_for_each_part() {
 }
 
 #[test]
+fn to_model_pivots_on_the_origin() {
+    let dir = TempDir::new().unwrap();
+    let output = dir.path().join("watch.rbxm");
+    rbx_fbx()
+        .arg("to-model")
+        .arg(fixture("rigged_watch"))
+        .arg("-o")
+        .arg(&output)
+        .arg("--meshes")
+        .arg(dir.path().join("meshes"))
+        .assert()
+        .success();
+
+    let dom = rbx_binary::from_reader(fs::read(&output).unwrap().as_slice()).unwrap();
+    let model = dom.get_by_ref(dom.root().children()[0]).unwrap();
+    assert!(
+        model
+            .properties
+            .contains_key(&rbx_dom_weak::ustr("PrimaryPart"))
+    );
+    assert_eq!(
+        model.properties.get(&rbx_dom_weak::ustr("WorldPivotData")),
+        Some(&rbx_dom_weak::types::Variant::OptionalCFrame(Some(
+            rbx_dom_weak::types::CFrame::new(
+                rbx_dom_weak::types::Vector3::new(0.0, 0.0, 0.0),
+                rbx_dom_weak::types::Matrix3::identity(),
+            )
+        )))
+    );
+}
+
+#[test]
 fn to_model_leaves_the_mesh_ids_empty_without_a_prefix() {
     let dir = TempDir::new().unwrap();
     let input = dir.path().join("watch.fbx");
