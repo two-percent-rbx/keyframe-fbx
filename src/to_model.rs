@@ -833,9 +833,18 @@ pub fn build(data: &[u8], name: &str) -> anyhow::Result<Built> {
         }
     }
 
+    // Roblox's own import writes an identity pivot even when the PrimaryPart sits
+    // elsewhere; a model with no pivot gets its bounding box centre instead.
+    let model = dom.get_by_ref_mut(root).unwrap();
+    model.properties.insert(
+        "WorldPivotData".into(),
+        Variant::OptionalCFrame(Some(CFrame::new(
+            Vector3::new(0.0, 0.0, 0.0),
+            Matrix3::identity(),
+        ))),
+    );
     if let [part] = primary[..] {
-        dom.get_by_ref_mut(root)
-            .unwrap()
+        model
             .properties
             .insert("PrimaryPart".into(), Variant::Ref(referents[&part]));
     }
