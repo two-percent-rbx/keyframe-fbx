@@ -318,6 +318,82 @@ fn compatible_euler(mut angles: Vec3, previous: &Vec3) -> Vec3 {
     angles
 }
 
+pub fn add(a: &Vec3, b: &Vec3) -> Vec3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+pub fn scale(v: &Vec3, by: f64) -> Vec3 {
+    v.map(|value| value * by)
+}
+
+pub fn cross(a: &Vec3, b: &Vec3) -> Vec3 {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+pub fn dot3(a: &Vec3, b: &Vec3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// `v` made unit, or `None` when it has no length to speak of.
+pub fn normalize3(v: &Vec3) -> Option<Vec3> {
+    let length = length(v);
+    (length > 1e-12 && length.is_finite()).then(|| scale(v, 1.0 / length))
+}
+
+pub fn determinant(m: &Mat3) -> f64 {
+    dot3(&m[0], &cross(&m[1], &m[2]))
+}
+
+/// A matrix's columns, which are where it takes the axes.
+pub fn column(m: &Mat3, col: usize) -> Vec3 {
+    [m[0][col], m[1][col], m[2][col]]
+}
+
+pub fn from_columns(columns: [Vec3; 3]) -> Mat3 {
+    [0, 1, 2].map(|row| [0, 1, 2].map(|col| columns[col][row]))
+}
+
+/// The rotation nearest a matrix of rotation and scale, found by making its
+/// columns unit and square to the first two, as Gram-Schmidt does. The third
+/// column is the cross of the first two, so a mirroring matrix gives the
+/// rotation it mirrors after. `None` when the matrix flattens an axis.
+pub fn rotation_of(m: &Mat3) -> Option<Mat3> {
+    let x = normalize3(&column(m, 0))?;
+    let y = column(m, 1);
+    let y = normalize3(&sub(&y, &scale(&x, dot3(&x, &y))))?;
+    Some(from_columns([x, y, cross(&x, &y)]))
+}
+
+/// An affine transform: a linear map, then a move.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Affine {
+    pub linear: Mat3,
+    pub translation: Vec3,
+}
+
+impl Affine {
+    pub const IDENTITY: Affine = Affine {
+        linear: IDENTITY,
+        translation: [0.0; 3],
+    };
+
+    /// `self * other`: `other` given in this transform's space.
+    pub fn mul(&self, other: &Affine) -> Affine {
+        Affine {
+            linear: mul(&self.linear, &other.linear),
+            translation: self.apply(&other.translation),
+        }
+    }
+
+    pub fn apply(&self, point: &Vec3) -> Vec3 {
+        add(&mul_vec(&self.linear, point), &self.translation)
+    }
+}
+
 /// A rigid transform: a rotation, then a move.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Frame {

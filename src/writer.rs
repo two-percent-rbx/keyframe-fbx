@@ -30,6 +30,9 @@ pub enum Value {
     I32Array(Vec<i32>),
     I64Array(Vec<i64>),
     F32Array(Vec<f32>),
+    /// Only the tests write one, a BindPose's matrix.
+    #[cfg_attr(not(test), allow(dead_code))]
+    F64Array(Vec<f64>),
 }
 
 impl From<&str> for Value {
@@ -175,6 +178,12 @@ fn write_value(out: &mut Vec<u8>, value: &Value) {
         Value::F32Array(values) => write_array(
             out,
             b'f',
+            values.len(),
+            values.iter().flat_map(|v| v.to_le_bytes()),
+        ),
+        Value::F64Array(values) => write_array(
+            out,
+            b'd',
             values.len(),
             values.iter().flat_map(|v| v.to_le_bytes()),
         ),

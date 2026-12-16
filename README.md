@@ -6,9 +6,10 @@ rbx-fbx converts between FBX files and Roblox instances, so that what is authore
 into Roblox as the instances a Roblox creator would have made, and goes back out to be edited. It is a command line tool
 and a Rust library with no FBX SDK or Blender behind it: the FBX reader and writer are written for this job.
 
-Today it converts animations: an FBX animation into a KeyframeSequence, with the keys an animator would have set, and a
-KeyframeSequence back into an FBX animation of the rig it plays on. Rigged models (meshes, armature and attachments read
-from one FBX into a Roblox model) are planned next.
+It converts animations: an FBX animation into a KeyframeSequence, with the keys an animator would have set, and a
+KeyframeSequence back into an FBX animation of the rig it plays on. It also builds rigged models: the meshes, armature and
+empties of one FBX become a Roblox model of MeshParts, Motor6Ds, Welds and Attachments, with each mesh written as a
+Roblox `.mesh` file.
 
 ## Features
 
@@ -26,6 +27,10 @@ from one FBX into a Roblox model) are planned next.
   imports and the converter turns back into the same keys. The rig is one or more Roblox models, joined as a game joins
   them; an R15 rig comes with the tool.
 - Converts a file or a whole folder, mirroring paths.
+- Builds a Roblox model from an FBX of meshes, an armature and empties: a MeshPart for each mesh, at its place and sized
+  to its bounds, a Motor6D for each bone that carries one, a Weld for each mesh hanging from another, an Attachment for
+  each empty, and custom properties as attributes. Each mesh is written as a version 2.00 `.mesh` file, and the caller
+  gives each part its MeshId: a local `rbxasset://` path, or an uploaded asset.
 
 ## Installation
 
@@ -85,6 +90,17 @@ rbx-fbx to-fbx animations --rig rigs/R15.rbxmx -o fbx
 `to-fbx` takes an `.rbxm` or `.rbxmx` holding a KeyframeSequence, or a folder searched for them, and `-o` and failures
 work as for `to-keyframes`.
 
+Build a model. The `.rbxm` goes beside the input, or to `-o`, and each part's mesh into `--meshes` as `<part>.mesh`:
+
+```sh
+rbx-fbx to-model watch.fbx -o watch.rbxm --meshes meshes
+rbx-fbx to-model watch.fbx -o watch.rbxm --meshes meshes --mesh-prefix rbxasset://models/watch
+```
+
+Without `--mesh-prefix` the parts' MeshIds are left empty. With it, each part's MeshId is the prefix, a `/` and its mesh
+file's name, such as `rbxasset://models/watch/WristDial.mesh`, which Studio reads from the `models/watch` folder of its
+`content` folder. The model is named after the file. See Models below.
+
 ## Rigs
 
 `--rig` is a rigged Roblox model, `.rbxm` or `.rbxmx`, and is given once for each rig the clip's poses drive. Its joints
@@ -124,6 +140,22 @@ skeleton.add_rig(&std::fs::read("watch.rbxm")?, Some("LeftLowerArm"))?;
 let fbx = rbx_fbx::keyframe_sequence_to_fbx(&std::fs::read("prime.rbxmx")?, &skeleton)?;
 ```
 
+```rust
+let mut model = rbx_fbx::fbx_to_model(&std::fs::read("watch.fbx")?, "watch")?;
+for index in 0..model.parts().len() {
+    let part = &model.parts()[index];
+    std::fs::write(format!("meshes/{}.mesh", part.name), &part.mesh)?;
+    model.set_mesh_id(index, &format!("rbxasset://models/watch/{}.mesh", part.name));
+}
+std::fs::write("watch.rbxm", model.to_rbxm()?)?;
+```
+
+`fbx_to_model(data, name)` returns a `Model`: the instance tree (`dom()`, with the `Model` at `root()`) and its parts,
+each a `MeshPart` with its name, its referent in the tree, its `.mesh` file and its size. `set_mesh_id(index, id)` gives
+a part its MeshId, an `rbxasset://` path to its file or an uploaded mesh's `rbxassetid://`. `set_initial_size(index,
+size)` sets its `InitialSize` where that mesh's bounds aren't the part's, as the meshes of Roblox's own import of the
+FBX are in the file's units. `dom_mut()` hands over the tree for anything else, and `to_rbxm()` writes the model.
+
 `keyframe_sequence_to_fbx(data, skeleton)` returns the bytes of a binary FBX of the KeyframeSequence in an `.rbxm` or
 `.rbxmx`, and `Skeleton::add_rig(model, mount)` joins a rig as `--rig` does. Each returns `rbx_fbx::Error`, which
 says what failed, and with `{:#}` why. Depend on it with `default-features = false` to leave out the command line and its
@@ -153,6 +185,32 @@ The clip's settings are custom properties on a root bone or on the armature obje
 
 Frame 0 is never converted, and an FBX with cubic keys has them read as linear, so bake the animation before exporting.
 
+## Models
+
+`to-model` reads every object in the FBX, as Blender's exporter writes them with `use_custom_props`:
+
+| Object | Becomes |
+|---|---|
+| a mesh | a `MeshPart` named after it, at its place, its `Size` and `InitialSize` its bounds, its `Color` its first material's |
+| a bone carrying a mesh (the mesh parented to the bone) | a `Motor6D` named after that mesh, from the part of the nearest bone above to it, at the bone's rest |
+| a mesh parented to another mesh | a `Weld` named after it, from the other mesh, holding it where it is |
+| an empty parented to a mesh, or to a bone carrying one | an `Attachment` named after it under that part |
+| a custom property named after a Roblox property | that property of what the object becomes, such as `CanCollide` or `Material = "Neon"`; on the armature object, one only a part has is every part's, and one a `Model` has (such as `Archivable`) the `Model`'s |
+| any other custom property | an attribute of what the object becomes; the armature object's are the `Model`'s |
+
+The model is a `Model` named after the file, with the parts under it and each joint under the part it moves, and its
+`PrimaryPart` is its one part that nothing joins, where it has one. Export the armature at rest (Pose Position: Rest
+Position): Blender writes the bones as they're posed, and the joints are built where the file puts them. Parent each
+mesh to its bone; a mesh skinned by weights is refused. A Blender unit is a stud, and Blender's front (-Y) is
+Roblox's front (-Z), as Roblox's own FBX import has it; an object Blender doesn't turn is a part Roblox doesn't turn.
+
+A custom property becomes the attribute its FBX type says: a number, a string, a `Vector3` for three numbers, a bool
+for `bool` and a `Color3` for `ColorRGB`. Blender's exporter writes a bool as an integer and a colour as three numbers, so
+the name decides those: an integer named `is_`, `has_`, `can_`, `should_` or `was_` is a bool (and must be 0 or 1), and
+three numbers named `_color` or `_colour` are a `Color3`. For any other name, a string property `roblox_types` on the
+object names their types, and it wins over the name: `roblox_types = "green: Color3, grey: Color3"`.
+Properties named `roblox_` aren't attributes. [`docs/conversion.md`](docs/conversion.md) (Models) has the rules.
+
 ## Accuracy
 
 KeyframeSequence to FBX to KeyframeSequence was checked on 52 production clips, and so was FBX to KeyframeSequence to FBX.
@@ -168,8 +226,8 @@ same limits. The figures, the cases at the format's edges and the limits accepte
   for January to February 2027; today an archive holds places only. The format is described at
   <https://create.roblox.com/docs/format/rbx>.
 - A Blender add-on built on the command line.
-- Using this crate from [asphalt](https://github.com/jacktabscode/asphalt) to convert FBX animations when it syncs. The
-  code started in a fork of asphalt.
+- Using this crate from [asphalt](https://github.com/jacktabscode/asphalt) to convert FBX animations and models when it
+  syncs. The code started in a fork of asphalt.
 
 ## Contributing
 
