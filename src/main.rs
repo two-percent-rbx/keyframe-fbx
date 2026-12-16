@@ -20,6 +20,7 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+#[allow(clippy::enum_variant_names)]
 enum Command {
     /// Convert FBX animations into KeyframeSequences
     ///
@@ -67,9 +68,33 @@ enum Command {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
+    /// Build a Roblox model from an FBX of meshes, an armature and empties
+    ///
+    /// Each mesh becomes a MeshPart, each bone that carries a mesh a Motor6D,
+    /// each mesh hanging from another a Weld and each empty an Attachment,
+    /// in one Model named after the file. Each part's mesh is written as
+    /// <PART>.mesh into the meshes folder.
+    ToModel {
+        /// An .fbx file
+        input: PathBuf,
+
+        /// The .rbxm to write; beside the input without it
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+
+        /// The folder to write each part's .mesh into
+        #[arg(long, value_name = "DIR")]
+        meshes: PathBuf,
+
+        /// What each part's MeshId starts with, its mesh file's name after
+        /// it, such as rbxasset://models/watch/; the MeshIds are left empty
+        /// without it
+        #[arg(long, value_name = "PREFIX")]
+        mesh_prefix: Option<String>,
+    },
 }
 
-#[derive(Clone, Copy, ValueEnum)]
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Format {
     /// A binary model, .rbxm
     Rbxm,
@@ -116,6 +141,12 @@ fn main() -> ExitCode {
             rigs,
             output,
         } => to_fbx(&input, &rigs, output.as_deref()),
+        Command::ToModel {
+            input,
+            output,
+            meshes,
+            mesh_prefix,
+        } => to_model(&input, output.as_deref(), &meshes, mesh_prefix.as_deref()),
     };
 
     match result {
@@ -303,5 +334,69 @@ fn export(input: &Path, output: &Path, skeleton: &rbx_fbx::Skeleton) -> anyhow::
     }
     fs::write(output, bytes).with_context(|| format!("Failed to write {}", output.display()))?;
     println!("{} -> {}", input.display(), output.display());
+    Ok(())
+}
+
+/// Whether a part's name can be a file's name in any system.
+fn is_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.ends_with(['.', ' '])
+        && !name
+            .chars()
+            .any(|char| char.is_control() || r#"/\:*?"<>|"#.contains(char))
+}
+
+fn to_model(
+    input: &Path,
+    output: Option<&Path>,
+    meshes: &Path,
+    mesh_prefix: Option<&str>,
+) -> anyhow::Result<()> {
+    let name = input
+        .file_stem()
+        .and_then(OsStr::to_str)
+        .with_context(|| format!("{} has no file name", input.display()))?;
+    let output = match output {
+        Some(output) if Format::of_path(output) == Some(Format::Rbxm) => output.to_path_buf(),
+        Some(output) => bail!("{}: the output file ends in .rbxm", output.display()),
+        None => input.with_extension("rbxm"),
+    };
+    let data = fs::read(input).with_context(|| format!("Failed to read {}", input.display()))?;
+    let mut model = rbx_fbx::fbx_to_model(&data, name)
+        .with_context(|| format!("Failed to convert {}", input.display()))?;
+
+    fs::create_dir_all(meshes).with_context(|| format!("Failed to create {}", meshes.display()))?;
+    for index in 0..model.parts().len() {
+        let part = &model.parts()[index];
+        if !is_file_name(&part.name) {
+            bail!("The part {:?} can't name a mesh file", part.name);
+        }
+        let file = format!("{}.mesh", part.name);
+        let path = meshes.join(&file);
+        fs::write(&path, &part.mesh)
+            .with_context(|| format!("Failed to write {}", path.display()))?;
+        if let Some(prefix) = mesh_prefix {
+            let separator = if prefix.ends_with('/') { "" } else { "/" };
+            model.set_mesh_id(index, &format!("{prefix}{separator}{file}"));
+        }
+    }
+
+    let bytes = model
+        .to_rbxm()
+        .with_context(|| format!("Failed to convert {}", input.display()))?;
+    if let Some(parent) = output.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("Failed to create {}", parent.display()))?;
+    }
+    fs::write(&output, bytes).with_context(|| format!("Failed to write {}", output.display()))?;
+    println!(
+        "{} -> {} and {} meshes in {}",
+        input.display(),
+        output.display(),
+        model.parts().len(),
+        meshes.display()
+    );
     Ok(())
 }

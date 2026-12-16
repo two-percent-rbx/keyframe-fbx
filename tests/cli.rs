@@ -13,6 +13,10 @@ fn fixture(name: &str) -> &'static Path {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/held.fbx"
         )),
+        "rigged_watch" => Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/rigged_watch.fbx"
+        )),
         _ => panic!("No fixture named {name}"),
     }
 }
@@ -301,4 +305,83 @@ fn to_fbx_joins_a_rig_on_the_part_after_the_at() {
         .assert()
         .success();
     assert!(is_fbx(&dir.path().join("prime.fbx")));
+}
+
+/// Each MeshPart's name and the URI of its mesh, empty without one.
+fn mesh_ids(rbxm: &Path) -> Vec<(String, String)> {
+    let dom = rbx_binary::from_reader(fs::read(rbxm).unwrap().as_slice()).unwrap();
+    let mut ids: Vec<(String, String)> = dom
+        .descendants()
+        .filter(|instance| instance.class == "MeshPart")
+        .map(|part| {
+            let uri = match part.properties.get(&rbx_dom_weak::ustr("MeshContent")) {
+                Some(rbx_dom_weak::types::Variant::Content(content)) => {
+                    content.as_uri().unwrap_or_default().to_owned()
+                }
+                _ => String::new(),
+            };
+            (part.name.clone(), uri)
+        })
+        .collect();
+    ids.sort();
+    ids
+}
+
+#[test]
+fn to_model_writes_the_model_and_a_mesh_for_each_part() {
+    let dir = TempDir::new().unwrap();
+    let output = dir.path().join("out").join("watch.rbxm");
+    let meshes = dir.path().join("meshes");
+    rbx_fbx()
+        .arg("to-model")
+        .arg(fixture("rigged_watch"))
+        .arg("-o")
+        .arg(&output)
+        .arg("--meshes")
+        .arg(&meshes)
+        .args(["--mesh-prefix", "rbxasset://models/watch"])
+        .assert()
+        .success();
+
+    let ids = mesh_ids(&output);
+    assert_eq!(ids.len(), 12);
+    for (name, uri) in &ids {
+        assert_eq!(uri, &format!("rbxasset://models/watch/{name}.mesh"));
+        let mesh = fs::read(meshes.join(format!("{name}.mesh"))).unwrap();
+        assert!(mesh.starts_with(b"version 2.00\n"), "{name}");
+    }
+    let dom = rbx_binary::from_reader(fs::read(&output).unwrap().as_slice()).unwrap();
+    let model = dom.get_by_ref(dom.root().children()[0]).unwrap();
+    assert_eq!(model.name, "rigged_watch");
+}
+
+#[test]
+fn to_model_leaves_the_mesh_ids_empty_without_a_prefix() {
+    let dir = TempDir::new().unwrap();
+    let input = dir.path().join("watch.fbx");
+    fs::copy(fixture("rigged_watch"), &input).unwrap();
+    rbx_fbx()
+        .arg("to-model")
+        .arg(&input)
+        .arg("--meshes")
+        .arg(dir.path().join("meshes"))
+        .assert()
+        .success();
+    let ids = mesh_ids(&dir.path().join("watch.rbxm"));
+    assert_eq!(ids.len(), 12);
+    assert!(ids.iter().all(|(_, uri)| uri.is_empty()));
+}
+
+#[test]
+fn to_model_writes_only_an_rbxm() {
+    let dir = TempDir::new().unwrap();
+    rbx_fbx()
+        .arg("to-model")
+        .arg(fixture("rigged_watch"))
+        .arg("-o")
+        .arg(dir.path().join("watch.rbxmx"))
+        .arg("--meshes")
+        .arg(dir.path())
+        .assert()
+        .failure();
 }
