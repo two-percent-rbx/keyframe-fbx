@@ -611,8 +611,9 @@ keyframes on one frame, and a pose of no bone.
 
 What `rbx-fbx to-model` does, and `fbx_to_model` in the library: an FBX of meshes, an armature and empties in, a Roblox
 model out, as a tree of instances with a Roblox `.mesh` file for each part. It reads what Blender 5.3's exporter writes
-with `use_custom_props` on and its other settings at their defaults; `tests/fixtures/rigged_watch.py` makes the
-fixtures that way.
+with `use_custom_props` on, its axes, scale and bone axes at their defaults, and the armature at rest (see Rest below).
+`tests/fixtures/rigged_watch.py` makes the fixtures that way, with `add_leaf_bones` and `bake_anim` off as well; a leaf
+bone carries no mesh, so it changes nothing, and an animation in the file is ignored.
 
 ### What it reads
 
@@ -622,9 +623,19 @@ Every `Model` in `Objects`, by its third property: `Mesh` (with a `Geometry` joi
 is its mesh or its material, the first of each where there are more.
 
 An object's world transform is its parents' times its own, each `Lcl Translation` times its rotation as under Pose
-(`PreRotation` and `PostRotation` with `RotationActive`) times `Lcl Scaling`. `RotationOffset`, `RotationPivot`,
-`ScalingOffset`, `ScalingPivot` and the `Geometric` transforms, which Blender never writes, are ignored with a warning,
-and so is `InheritType`, which Blender writes as 1, an ordinary product.
+(`PreRotation` and `PostRotation` with `RotationActive`) times `Lcl Scaling`. An object in a `BindPose` (a `Pose` whose
+third property is `BindPose`, its `PoseNode`s each a `Node` id and a world `Matrix` by columns) is at its matrix there
+instead, and the objects below it from there. `RotationOffset`, `RotationPivot`, `ScalingOffset`, `ScalingPivot` and
+the `Geometric` transforms, which Blender never writes, are ignored with a warning. So is an `InheritType` other than
+1, which Blender writes, an ordinary product; the transform is that product whatever its value.
+
+**Rest.** A model is built at its rest, and the file holds the rest only in a `BindPose`. Blender writes a `BindPose`
+only for a mesh skinned to the armature, which a model refuses (see Parts), so a file of bone-parented meshes has none,
+and its bones' `Lcl` values are the pose the armature was in when it was exported (Blender's exporter reads the pose
+bones). Export the armature at rest: its Pose Position set to Rest Position (`armature.data.pose_position = "REST"`),
+or the pose cleared. A file exported posed builds the joints and the parts at that pose, with nothing to tell; the
+fixture `rigged_watch_posed.fbx` is that. Where a file has a `BindPose`, its matrices are the bones' rest, and an object
+whose `Lcl` values put it elsewhere is named in a warning.
 
 A `Geometry` is its `Vertices`, its polygons in `PolygonVertexIndex` (each polygon's last corner stored as its bitwise
 not), and the layer elements `LayerElementNormal` (`Normals`), `LayerElementUV` (`UV`) and `LayerElementColor`
@@ -653,7 +664,9 @@ moved into its frame, scale included, and centred on their bounds, and the part'
 middle of the bounds. `Size` and `InitialSize` are the bounds in studs, at least 0.001 on each axis. A mesh whose
 transform mirrors it has its triangles' corners turned the other way, so they still face out. `Color` is the
 `DiffuseColor` of its first material, which Blender writes linear, as sRGB; a mesh without a material keeps
-`MeshPart`'s default. Two meshes of one name are an error, as a part is known by its name.
+`MeshPart`'s default. Two meshes whose names differ only in case are an error, as a part is known by its name and its
+mesh file is named after it, in folders that may not tell case apart. A mesh with a `Skin` deformer, bent by weights,
+is an error: a model is rigid parts, each mesh parented to its bone.
 
 The `.mesh` file is version 2.00: the line `version 2.00`, a header of 12 bytes (its size, the vertex size 40, the face
 size 12, the vertex count and the face count), 40-byte vertices (position, normal, UV, tangent and RGBA) and 12-byte
@@ -666,11 +679,12 @@ file's vertex colours, or white.
 ### Joints and attachments
 
 - **A bone that carries a mesh**, a mesh parented to it (Blender's bone parent), is a `Motor6D` named after that mesh
-  under it, from the part of the nearest bone above that carries one, at the bone's rest frame: `C0` is Part0's frame
-  inverted times the bone's, and `C1` Part1's. That is the convention under The convention the FBX follows, so the
+  under it, from the part of the nearest bone above that carries one, at the bone's frame as the file has it, its rest
+  when exported at rest (see Rest): `C0` is Part0's frame inverted times the bone's, and `C1` Part1's. That is the convention under The convention the FBX follows, so the
   bone's motion against its rest is the Motor6D's `Transform` and an animation of the armature plays on the model. Of
   several meshes parented to one bone, the one named after it, or else the first by name, is the one it carries; the
-  others are welded to it. A bone with no bone above that carries a mesh carries a root part.
+  others are welded to it. A bone whose mesh has another name is warned of: an animation poses the Motor6D by its
+  part's name, not the bone's. A bone with no bone above that carries a mesh carries a root part.
 - **A mesh parented to another mesh**, or to an empty or other object below one, is a `Weld` named after it under it,
   `Part0` the part above, `C0` the part above's frame inverted times its own and `C1` the identity.
 - **An empty** parented to a mesh, a bone that carries one, or an object below either, is an `Attachment` named after
@@ -680,11 +694,23 @@ file's vertex colours, or white.
 The `Model` is named after the file, its parts under it by name, and each joint and attachment under its part. Its
 `PrimaryPart` is the part that nothing joins, where only one is; a file of loose meshes has none.
 
-### Attributes
+### Properties and attributes
 
-A custom property is a `Properties70` entry whose flags hold `U`. Each becomes an attribute of the instance its object
-becomes: a mesh's of its part, a bone's of its `Motor6D`, an empty's of its `Attachment`, and an empty at the top's,
-such as the armature object's, of the `Model`. A bone with no `Motor6D`, or an empty with no part, has its properties
+A custom property is a `Properties70` entry whose flags hold `U`. Each goes to the instance its object becomes: a
+mesh's to its part, a bone's to its `Motor6D`, an empty's to its `Attachment`, and an empty at the top's, such as the
+armature object's, to the `Model`.
+
+A custom property named after a Roblox property of that instance's class, as `rbx_reflection`'s database has it
+(`CanCollide`, `Massless`, `Material`, `CastShadow`, `Transparency`, `Color`, a Motor6D's `MaxVelocity`), sets it, with
+the property's type: a bool from 0 or 1, or `"false"` or `"true"`; a number; a string; a `Vector3` or `Color3` from
+three numbers; an enum from its item's name, such as `Material = "Neon"`, or its value. A value the property can't
+take is an error, and so is a property the conversion sets itself (`Name`, `CFrame`, `Size`, `InitialSize`, `MeshId`,
+`Part0`, `C0` and the like) or one that scripts can't write. On an empty at the top, a property of a `MeshPart` is every
+part's, under each part's own: the game's watch sets `CanCollide`, `CanQuery`, `CanTouch`, `Massless`, `CastShadow` and
+`Material` once on its armature, and `Material = "Neon"` on each glow. Such a property that only a `Model` has sets
+the `Model`'s. A `Color` set so is taken as it is, over the material's.
+
+Every other custom property is an attribute. A bone with no `Motor6D`, or an empty with no part, has its properties
 left out with a warning. Blender writes a bone's pose-bone properties on its model, and those are read; its edit-bone
 properties are on its `NodeAttribute`, and aren't.
 
@@ -693,13 +719,17 @@ are a `Vector3`, one a number and a string a string. Blender's exporter writes a
 three as a `Vector`, so a string property `roblox_types` lists the types they are to be, `name: Type` split by commas,
 the types `bool`, `number`, `string`, `Vector3` and `Color3`: a bool from 0 or 1, or `"false"` or `"true"`, and a
 `Color3` or `Vector3` from three numbers. A type a value can't be, a name that is no property of the object, or another
-type is an error. A property whose name starts with `roblox_` is a setting and no attribute; one whose name Roblox
+type is an error. A `Color3` and a `Vector3` are the numbers as written: a colour isn't taken from linear to sRGB, as
+a material's is, and a vector isn't turned into Roblox's axes, as the objects are. An attribute is data a game reads,
+so it holds the values the game expects; Blender's colour picker shows a property of subtype Color Gamma as the values
+it stores. A property whose name starts with `roblox_` is a setting and no attribute; one whose name Roblox
 doesn't allow (letters, digits and `_`, up to 100, not starting with `RBX`) or whose value is none of these, such as
 Blender's string of an array of four, is left out with a warning.
 
 ### MeshIds
 
-The parts are written without a `MeshId`. The caller gives each one: `set_mesh_id` sets `MeshContent`, which is what
+The parts are written without a `MeshId`. `Model::dom_mut` hands the caller the tree for anything else. The caller
+gives each part its `MeshId`: `set_mesh_id` sets `MeshContent`, which is what
 Roblox writes for `MeshId`, and `to-model --mesh-prefix` gives each part its file under a prefix such as
 `rbxasset://models/watch`. Roblox scales a mesh by its part's `Size` over `InitialSize`, so `InitialSize` has to be the
 bounds of the mesh the `MeshId` names. The `.mesh` files are centred on the part with the part's size, so a local file
@@ -711,7 +741,9 @@ game's watch has its `InitialSize` 100 times its `Size`), and `set_initial_size`
 `tests/fixtures/rigged_watch.fbx` is built as the game's `watch.rbxm` is, from boxes and 16-sided cylinders, its
 custom properties the watch's. The tests build its model and check the tree, the joints and attachments against the
 transforms the script set, the attributes, the colours, each mesh's counts, bounds and centring, and that every face
-winds outward. `unrigged.fbx` is three loose meshes. Three of the game's forms (`shard`, `bulwark` and `badge`, 20, 63
+winds outward, and the parts' Roblox properties against the watch's. `rigged_watch_posed.fbx` is the same exported
+with WristDialRing posed 30 degrees, which builds its Motor6D turned by that; a `BindPose` written by the tests puts a
+posed bone back at its rest. `unrigged.fbx` is three loose meshes. Three of the game's forms (`shard`, `bulwark` and `badge`, 20, 63
 and 5 meshes) convert with every part's centre and size within 0.00001 studs of the game's own measurements of them, and
 the game's `watch.fbx`, its meshes without the armature, gives the twelve parts of `watch.rbxm` at their sizes and
 places, to the 0.0001 studs that file is rounded to.

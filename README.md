@@ -152,9 +152,9 @@ std::fs::write("watch.rbxm", model.to_rbxm()?)?;
 
 `fbx_to_model(data, name)` returns a `Model`: the instance tree (`dom()`, with the `Model` at `root()`) and its parts,
 each a `MeshPart` with its name, its referent in the tree, its `.mesh` file and its size. `set_mesh_id(index, id)` gives
-a part its MeshId, an `rbxasset://` path to its file or an uploaded mesh's `rbxassetid://`, and `set_initial_size(index,
-size)` its `InitialSize` where that mesh's bounds aren't the part's, as the meshes of Roblox's own import of the FBX are
-in the file's units. `to_rbxm()` writes the model.
+a part its MeshId, an `rbxasset://` path to its file or an uploaded mesh's `rbxassetid://`. `set_initial_size(index,
+size)` sets its `InitialSize` where that mesh's bounds aren't the part's, as the meshes of Roblox's own import of the
+FBX are in the file's units. `dom_mut()` hands over the tree for anything else, and `to_rbxm()` writes the model.
 
 `keyframe_sequence_to_fbx(data, skeleton)` returns the bytes of a binary FBX of the KeyframeSequence in an `.rbxm` or
 `.rbxmx`, and `Skeleton::add_rig(model, mount)` joins a rig as `--rig` does. Each returns `rbx_fbx::Error`, which
@@ -195,10 +195,13 @@ Frame 0 is never converted, and an FBX with cubic keys has them read as linear, 
 | a bone carrying a mesh (the mesh parented to the bone) | a `Motor6D` named after that mesh, from the part of the nearest bone above to it, at the bone's rest |
 | a mesh parented to another mesh | a `Weld` named after it, from the other mesh, holding it where it is |
 | an empty parented to a mesh, or to a bone carrying one | an `Attachment` named after it under that part |
-| custom properties | attributes of what the object becomes; the armature object's are the `Model`'s |
+| a custom property named after a Roblox property | that property of what the object becomes, such as `CanCollide` or `Material = "Neon"`; on the armature object, a part property is every part's |
+| any other custom property | an attribute of what the object becomes; the armature object's are the `Model`'s |
 
 The model is a `Model` named after the file, with the parts under it and each joint under the part it moves, and its
-`PrimaryPart` is its one part that nothing joins, where it has one. A Blender unit is a stud, and Blender's front (-Y) is
+`PrimaryPart` is its one part that nothing joins, where it has one. Export the armature at rest (Pose Position: Rest
+Position): Blender writes the bones as they're posed, and the joints are built where the file puts them. Parent each
+mesh to its bone; a mesh skinned by weights is refused. A Blender unit is a stud, and Blender's front (-Y) is
 Roblox's front (-Z), as Roblox's own FBX import has it; an object Blender doesn't turn is a part Roblox doesn't turn.
 
 A custom property becomes the attribute its FBX type says: a number, a string, a `Vector3` for three numbers, a bool
