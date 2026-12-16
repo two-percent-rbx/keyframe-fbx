@@ -51,18 +51,21 @@ use anyhow::{Context, bail};
 use log::warn;
 use rbx_dom_weak::{
     InstanceBuilder, WeakDom,
-    types::{CFrame, Enum, Matrix3, Vector3},
+    types::{CFrame, Content, Enum, Matrix3, Ref, Variant, Vector3},
 };
 use std::fmt;
 
 mod export;
 mod fit;
+mod geometry;
 mod math;
+mod mesh;
 mod model;
 mod reader;
 mod rig;
 mod scene;
 mod sequence;
+mod to_model;
 mod writer;
 
 use fit::{Blend, Easing, Easings, Samples};
@@ -243,6 +246,134 @@ pub fn keyframe_sequence_to_fbx(data: &[u8], skeleton: &Skeleton) -> Result<Vec<
         .context("Failed to read the KeyframeSequence")
         .map_err(Error)?;
     export::export(&sequence, &skeleton.0).map_err(Error)
+}
+
+/// A Roblox model built from an FBX of meshes, and of the armature and
+/// empties that hold them, by [`fbx_to_model`].
+///
+/// ```no_run
+/// let fbx = std::fs::read("watch.fbx")?;
+/// let mut model = rbx_fbx::fbx_to_model(&fbx, "watch")?;
+/// for index in 0..model.parts().len() {
+///     let part = &model.parts()[index];
+///     let path = format!("watch/{}.mesh", part.name);
+///     std::fs::write(format!("content/{path}"), &part.mesh)?;
+///     model.set_mesh_id(index, &format!("rbxasset://{path}"));
+/// }
+/// std::fs::write("watch.rbxm", model.to_rbxm()?)?;
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+///
+/// Each mesh is a `MeshPart` named after it, at its place, its `Size` and
+/// `InitialSize` the mesh's bounds; a bone that carries a mesh is a
+/// `Motor6D` and a mesh that hangs from another a `Weld`, each named after
+/// the part it moves; an empty is an `Attachment`; custom properties are
+/// attributes. `docs/conversion.md` (Models) has the rules.
+#[derive(Debug)]
+pub struct Model {
+    dom: WeakDom,
+    root: Ref,
+    parts: Vec<MeshPart>,
+}
+
+/// A `MeshPart` of a [`Model`] and the mesh it shows.
+#[derive(Debug, Clone)]
+pub struct MeshPart {
+    /// The part's name, the mesh's in the FBX. No two parts share one.
+    pub name: String,
+    /// The part in [`Model::dom`].
+    pub referent: Ref,
+    /// The mesh as a Roblox `.mesh` file, version 2.00, centred on the part.
+    pub mesh: Vec<u8>,
+    /// The mesh's bounds in studs, which are the part's `Size` and
+    /// `InitialSize`.
+    pub size: [f32; 3],
+}
+
+impl Model {
+    /// The instances, the `Model` under the tree's root.
+    pub fn dom(&self) -> &WeakDom {
+        &self.dom
+    }
+
+    /// The `Model` instance.
+    pub fn root(&self) -> Ref {
+        self.root
+    }
+
+    /// The parts, by name.
+    pub fn parts(&self) -> &[MeshPart] {
+        &self.parts
+    }
+
+    /// Sets the `MeshId` of the part at `index` in [`Model::parts`]: an
+    /// `rbxasset://` path to its mesh file, or the `rbxassetid://` of its
+    /// uploaded mesh. A part is written without one until it's set.
+    ///
+    /// # Panics
+    ///
+    /// When there is no part at `index`.
+    pub fn set_mesh_id(&mut self, index: usize, id: &str) {
+        let part = self
+            .dom
+            .get_by_ref_mut(self.parts[index].referent)
+            .expect("a part of the model is in its tree");
+        part.properties.insert(
+            "MeshContent".into(),
+            Variant::Content(Content::from_uri(id)),
+        );
+    }
+
+    /// Sets the `InitialSize` of the part at `index`, the bounds of the mesh
+    /// its `MeshId` names, which Roblox scales to the part's `Size`. A part
+    /// starts at [`MeshPart::size`], the bounds of [`MeshPart::mesh`]; a mesh
+    /// Roblox made from an upload of the FBX may have others, such as its
+    /// size in the file's units, which its model's part gives.
+    ///
+    /// # Panics
+    ///
+    /// When there is no part at `index`.
+    pub fn set_initial_size(&mut self, index: usize, size: [f32; 3]) {
+        let part = self
+            .dom
+            .get_by_ref_mut(self.parts[index].referent)
+            .expect("a part of the model is in its tree");
+        part.properties.insert(
+            "InitialSize".into(),
+            Variant::Vector3(Vector3::new(size[0], size[1], size[2])),
+        );
+    }
+
+    /// The model as a binary `.rbxm`. The same model always gives the same
+    /// bytes.
+    pub fn to_rbxm(&self) -> Result<Vec<u8>, Error> {
+        let mut bytes = Vec::new();
+        rbx_binary::to_writer(&mut bytes, &self.dom, &[self.root])
+            .context("Failed to write the model")
+            .map_err(Error)?;
+        Ok(bytes)
+    }
+}
+
+/// Builds the Roblox model of the FBX in `data`, a `Model` named `name`, from
+/// its meshes, armature and empties. The parts have no `MeshId` until
+/// [`Model::set_mesh_id`] gives them one.
+pub fn fbx_to_model(data: &[u8], name: &str) -> Result<Model, Error> {
+    let built = to_model::build(data, name).map_err(Error)?;
+    Ok(Model {
+        dom: built.dom,
+        root: built.root,
+        parts: built
+            .parts
+            .into_iter()
+            .map(|part| MeshPart {
+                name: part.name,
+                referent: part.referent,
+                mesh: part.mesh,
+                size: part.size,
+            })
+            .collect(),
+    })
 }
 
 fn rbxm_to_xml(rbxm: &[u8]) -> anyhow::Result<Vec<u8>> {
@@ -534,6 +665,8 @@ fn write_keyframe_sequence(clip: &Clip, name: &str) -> anyhow::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+#[cfg(test)]
+mod model_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

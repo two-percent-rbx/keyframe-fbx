@@ -1,5 +1,6 @@
 //! Reads a skeleton, its animation curves and the clip's settings out of an
-//! FBX node tree.
+//! FBX node tree, and for a model every object with its transform, mesh,
+//! material colour and custom properties.
 
 use super::{
     Priority,
@@ -572,5 +573,274 @@ pub fn read(nodes: &[Node]) -> anyhow::Result<Scene> {
         priority,
         held: held.unwrap_or_default(),
         is_nlerp,
+    })
+}
+
+/// What an FBX `Model` is, by its third property.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// `LimbNode`, a bone.
+    Bone,
+    /// `Mesh`, with a `Geometry` connected to it.
+    Mesh,
+    /// `Null`: an empty, or the armature object above the bones.
+    Null,
+    Other,
+}
+
+/// A `Model` of the file, for a model's instances.
+pub struct Object<'a> {
+    pub name: String,
+    pub kind: Kind,
+    /// The object it hangs from, by index.
+    pub parent: Option<usize>,
+    /// Its transform in its parent's space: `Lcl Translation`, then its
+    /// rotation as under Pose, then `Lcl Scaling`.
+    pub local: math::Affine,
+    /// The custom properties, `Properties70` entries flagged `U`, in order.
+    pub properties: Vec<UserProperty<'a>>,
+    /// A mesh's `Geometry`.
+    pub geometry: Option<&'a Node>,
+    /// The `DiffuseColor` of the first material connected to it, linear.
+    pub colour: Option<Vec3>,
+}
+
+pub struct UserProperty<'a> {
+    pub name: String,
+    /// The FBX type, such as `double`, `int`, `KString` or `Vector`.
+    pub kind: String,
+    pub values: &'a [Property],
+}
+
+pub struct Objects<'a> {
+    /// In the order the file lists them.
+    pub objects: Vec<Object<'a>>,
+    /// `UnitScaleFactor`: how many centimetres a unit of the file is.
+    pub unit_scale: f64,
+}
+
+impl Objects<'_> {
+    /// Each object's transform in the file's world space.
+    pub fn world(&self) -> anyhow::Result<Vec<math::Affine>> {
+        let mut world: Vec<Option<math::Affine>> = vec![None; self.objects.len()];
+        for index in 0..self.objects.len() {
+            let mut chain = vec![index];
+            let mut above = self.objects[index].parent;
+            while let Some(parent) = above {
+                if world[parent].is_some() {
+                    break;
+                }
+                if chain.len() > MAX_DEPTH {
+                    bail!(
+                        "FBX's objects are more than {MAX_DEPTH} deep at {}, or hang from each other",
+                        self.objects[index].name
+                    );
+                }
+                chain.push(parent);
+                above = self.objects[parent].parent;
+            }
+            for &object in chain.iter().rev() {
+                if world[object].is_some() {
+                    continue;
+                }
+                let parent = self.objects[object]
+                    .parent
+                    .and_then(|parent| world[parent])
+                    .unwrap_or(math::Affine::IDENTITY);
+                world[object] = Some(parent.mul(&self.objects[object].local));
+            }
+        }
+        Ok(world.into_iter().map(Option::unwrap).collect())
+    }
+}
+
+/// The properties a `Properties70` holds that change where an object is and
+/// that Blender never writes, which are ignored.
+const IGNORED_TRANSFORMS: &[&str] = &[
+    "RotationOffset",
+    "RotationPivot",
+    "ScalingOffset",
+    "ScalingPivot",
+    "GeometricTranslation",
+    "GeometricRotation",
+];
+
+/// A `Properties70` node's custom properties: the `P` children flagged `U`.
+fn user_properties(node: &Node) -> Vec<UserProperty<'_>> {
+    let Some(list) = node.child("Properties70") else {
+        return Vec::new();
+    };
+    list.children_named("P")
+        .filter_map(|p| {
+            let text = |index: usize| p.props.get(index).and_then(Property::as_bytes);
+            let flags = text(3)?;
+            if !flags.contains(&b'U') {
+                return None;
+            }
+            Some(UserProperty {
+                name: String::from_utf8_lossy(text(0)?).into_owned(),
+                kind: String::from_utf8_lossy(text(1)?).into_owned(),
+                values: p.props.get(4..).unwrap_or_default(),
+            })
+        })
+        .collect()
+}
+
+fn local_transform(model: &Model) -> anyhow::Result<math::Affine> {
+    for name in IGNORED_TRANSFORMS {
+        if model.vector(name, [0.0; 3])? != [0.0; 3] {
+            log::warn!("{}'s {name} is ignored", model.name);
+        }
+    }
+    if model.vector("GeometricScaling", [1.0; 3])? != [1.0; 3] {
+        log::warn!("{}'s GeometricScaling is ignored", model.name);
+    }
+
+    let rotation = math::euler(
+        if model.integer("RotationActive").unwrap_or(0) != 0 {
+            rotation_order(model.integer("RotationOrder"))
+                .with_context(|| format!("Failed to read {}'s RotationOrder", model.name))?
+        } else {
+            [0, 1, 2]
+        },
+        &model.vector("Lcl Rotation", [0.0; 3])?,
+    );
+    let rotation = if model.integer("RotationActive").unwrap_or(0) != 0 {
+        let pre = math::euler([0, 1, 2], &model.vector("PreRotation", [0.0; 3])?);
+        let post = math::euler([0, 1, 2], &model.vector("PostRotation", [0.0; 3])?);
+        math::mul(&pre, &math::mul(&rotation, &math::transpose(&post)))
+    } else {
+        rotation
+    };
+    let scaling = model.vector("Lcl Scaling", [1.0; 3])?;
+    let linear = [0, 1, 2].map(|row| [0, 1, 2].map(|col| rotation[row][col] * scaling[col]));
+    Ok(math::Affine {
+        linear,
+        translation: model.vector("Lcl Translation", [0.0; 3])?,
+    })
+}
+
+/// Reads every `Model` in the file, with how they hang from each other, their
+/// meshes and their custom properties.
+pub fn read_objects(nodes: &[Node]) -> anyhow::Result<Objects<'_>> {
+    let objects = nodes
+        .iter()
+        .find(|node| node.name == "Objects")
+        .context("FBX has no Objects")?;
+
+    let unit_scale = nodes
+        .iter()
+        .find(|node| node.name == "GlobalSettings")
+        .and_then(|settings| {
+            properties70(settings)
+                .get(b"UnitScaleFactor".as_slice())?
+                .first()?
+                .as_f64()
+        })
+        .unwrap_or(1.0);
+    if !(unit_scale > 0.0 && unit_scale.is_finite()) {
+        bail!("FBX's UnitScaleFactor {unit_scale} is not above 0");
+    }
+
+    let mut index_of = BTreeMap::new();
+    let mut models = Vec::new();
+    let mut geometries = BTreeMap::new();
+    let mut materials = BTreeMap::new();
+    for node in &objects.children {
+        match node.name.as_str() {
+            "Model" => {
+                let id = object_id(node)?;
+                let name = node
+                    .props
+                    .get(1)
+                    .and_then(Property::as_bytes)
+                    .context("An FBX Model has no name")?;
+                let name = name.split(|&byte| byte == 0).next().unwrap_or_default();
+                let kind = match node.props.get(2).and_then(Property::as_bytes) {
+                    Some(b"LimbNode") => Kind::Bone,
+                    Some(b"Mesh") => Kind::Mesh,
+                    Some(b"Null") => Kind::Null,
+                    _ => Kind::Other,
+                };
+                index_of.insert(id, models.len());
+                models.push((
+                    Model {
+                        name: String::from_utf8_lossy(name).into_owned(),
+                        is_bone: kind == Kind::Bone,
+                        props: properties70(node),
+                    },
+                    kind,
+                    node,
+                ));
+            }
+            "Geometry" => {
+                geometries.insert(object_id(node)?, node);
+            }
+            "Material" => {
+                let colour = properties70(node)
+                    .get(b"DiffuseColor".as_slice())
+                    .and_then(|values| {
+                        let [r, g, b] = [0, 1, 2].map(|axis| values.get(axis)?.as_f64());
+                        Some([r?, g?, b?])
+                    })
+                    .filter(|colour| colour.iter().all(|value| value.is_finite()));
+                materials.insert(object_id(node)?, colour);
+            }
+            _ => {}
+        }
+    }
+
+    let mut parents = vec![None; models.len()];
+    let mut model_geometry = vec![None; models.len()];
+    let mut model_colour = vec![None; models.len()];
+    let connections = nodes.iter().find(|node| node.name == "Connections");
+    for connection in connections.iter().flat_map(|node| node.children_named("C")) {
+        if connection.props.first().and_then(Property::as_bytes) != Some(b"OO") {
+            continue;
+        }
+        let child = connection.props.get(1).and_then(Property::as_i64);
+        let parent = connection.props.get(2).and_then(Property::as_i64);
+        let (Some(child), Some(parent)) = (child, parent) else {
+            continue;
+        };
+        let Some(&model) = index_of.get(&parent) else {
+            continue;
+        };
+        if let Some(&index) = index_of.get(&child) {
+            parents[index] = Some(model);
+        } else if let Some(geometry) = geometries.get(&child) {
+            model_geometry[model].get_or_insert(*geometry);
+        } else if let Some(colour) = materials.get(&child) {
+            model_colour[model].get_or_insert(*colour);
+        }
+    }
+
+    let objects = models
+        .into_iter()
+        .enumerate()
+        .map(|(index, (model, kind, node))| {
+            let local = local_transform(&model)?;
+            if !local.linear.iter().flatten().all(|value| value.is_finite()) {
+                bail!("{}'s transform is not finite", model.name);
+            }
+            Ok(Object {
+                kind: if kind == Kind::Mesh && model_geometry[index].is_none() {
+                    Kind::Other
+                } else {
+                    kind
+                },
+                name: model.name,
+                parent: parents[index],
+                local,
+                properties: user_properties(node),
+                geometry: model_geometry[index],
+                colour: model_colour[index].flatten(),
+            })
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+
+    Ok(Objects {
+        objects,
+        unit_scale,
     })
 }
