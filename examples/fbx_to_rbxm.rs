@@ -1,0 +1,39 @@
+//! Converts one FBX animation into a KeyframeSequence, the way the
+//! `keyframe-fbx to-keyframes` command does, with a fixed pair of arguments:
+//!
+//! ```text
+//! cargo run --release --example fbx_to_rbxm -- <in.fbx> <out.rbxm>
+//! ```
+//!
+//! An output ending in `.rbxmx` is written as XML instead. The sequence is
+//! named after the input file.
+
+use std::path::Path;
+
+use anyhow::{Context, bail};
+
+fn main() -> anyhow::Result<()> {
+    env_logger::Builder::new()
+        .filter_level(log::LevelFilter::Warn)
+        .format_timestamp(None)
+        .init();
+
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [input, output] = args.as_slice() else {
+        bail!("usage: fbx_to_rbxm <in.fbx> <out.rbxm|out.rbxmx>");
+    };
+
+    let name = Path::new(input)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .context("Input has no file name")?;
+    let data = std::fs::read(input).with_context(|| format!("Failed to read {input}"))?;
+    let bytes = if output.ends_with(".rbxmx") {
+        keyframe_fbx::fbx_to_keyframe_sequence_xml(&data, name)
+    } else {
+        keyframe_fbx::fbx_to_keyframe_sequence(&data, name)
+    }
+    .with_context(|| format!("Failed to convert {input}"))?;
+    std::fs::write(output, bytes).with_context(|| format!("Failed to write {output}"))?;
+    Ok(())
+}

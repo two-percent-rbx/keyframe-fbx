@@ -1,0 +1,307 @@
+use std::{
+    ffi::OsStr,
+    fs,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+use anyhow::{Context, bail};
+use clap::{Parser, Subcommand, ValueEnum};
+use walkdir::WalkDir;
+
+#[derive(Parser)]
+#[command(
+    version,
+    about = "Converts FBX animations into Roblox KeyframeSequences, and back"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Convert FBX animations into KeyframeSequences
+    ///
+    /// The input is an .fbx file or a folder, which is searched for .fbx
+    /// files, and each becomes one KeyframeSequence named after the file.
+    ToKeyframes {
+        /// An .fbx file, or a folder of them
+        input: PathBuf,
+
+        /// The file to write, or the folder to write into
+        ///
+        /// A file ending in .rbxm or .rbxmx is written as that format. A
+        /// folder gets each converted file at its path under the input.
+        /// Without it each file is written beside its input.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+
+        /// The format of files whose name doesn't say it
+        #[arg(short, long, value_enum, default_value_t = Format::Rbxm)]
+        format: Format,
+    },
+    /// Export KeyframeSequences as FBX animations
+    ///
+    /// The input is an .rbxm or .rbxmx file holding a KeyframeSequence, or a
+    /// folder, which is searched for them, and each becomes one .fbx of the
+    /// skeleton the rigs make.
+    ToFbx {
+        /// An .rbxm or .rbxmx file, or a folder of them
+        input: PathBuf,
+
+        /// A rigged model, .rbxm or .rbxmx, whose joints are the skeleton's
+        ///
+        /// Give the first rig, such as the R15, then any others, each joined
+        /// by its root: a root named after a part the skeleton has is that
+        /// part, and any other is joined to a part by an attachment of one
+        /// name on both. `watch.rbxm@LeftLowerArm` joins on the part named
+        /// after the @, where more than one part has such an attachment.
+        #[arg(long = "rig", required = true, value_name = "MODEL[@PART]")]
+        rigs: Vec<String>,
+
+        /// The file to write, or the folder to write into
+        ///
+        /// A folder gets each .fbx at its path under the input. Without it
+        /// each file is written beside its input.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Format {
+    /// A binary model, .rbxm
+    Rbxm,
+    /// An XML model, .rbxmx
+    Rbxmx,
+}
+
+impl Format {
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Rbxm => "rbxm",
+            Self::Rbxmx => "rbxmx",
+        }
+    }
+
+    fn of_path(path: &Path) -> Option<Self> {
+        let extension = path.extension()?.to_str()?;
+        if extension.eq_ignore_ascii_case("rbxm") {
+            Some(Self::Rbxm)
+        } else if extension.eq_ignore_ascii_case("rbxmx") {
+            Some(Self::Rbxmx)
+        } else {
+            None
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    env_logger::Builder::new()
+        .filter_level(log::LevelFilter::Warn)
+        .parse_default_env()
+        .format_timestamp(None)
+        .init();
+
+    let Cli { command } = Cli::parse();
+    let result = match command {
+        Command::ToKeyframes {
+            input,
+            output,
+            format,
+        } => to_keyframes(&input, output.as_deref(), format),
+        Command::ToFbx {
+            input,
+            rigs,
+            output,
+        } => to_fbx(&input, &rigs, output.as_deref()),
+    };
+
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn is_fbx(path: &Path) -> bool {
+    path.extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("fbx"))
+}
+
+fn to_keyframes(input: &Path, output: Option<&Path>, format: Format) -> anyhow::Result<()> {
+    if input.is_dir() {
+        return folder_to_keyframes(input, output, format);
+    }
+    if !input.is_file() {
+        bail!("{} does not exist", input.display());
+    }
+
+    let (path, format) = match output {
+        Some(output) => match Format::of_path(output) {
+            Some(format) => (output.to_path_buf(), format),
+            None if output.is_dir() || output.extension().is_none() => {
+                let name = input.with_extension(format.extension());
+                (output.join(name.file_name().unwrap_or_default()), format)
+            }
+            None => bail!(
+                "{}: an output file ends in .rbxm or .rbxmx",
+                output.display()
+            ),
+        },
+        None => (input.with_extension(format.extension()), format),
+    };
+    convert(input, &path, format)
+}
+
+fn folder_to_keyframes(input: &Path, output: Option<&Path>, format: Format) -> anyhow::Result<()> {
+    if let Some(output) = output
+        && (output.is_file() || Format::of_path(output).is_some())
+    {
+        bail!(
+            "{} is a folder, so the output is a folder too",
+            input.display()
+        );
+    }
+    convert_folder(input, output, ".fbx", is_fbx, |file, out| {
+        convert(file, &out.with_extension(format.extension()), format)
+    })
+}
+
+/// Converts every file under `input` that `is_input` takes, each to its path
+/// under `output`, or beside it. A file that fails is named, and the rest are
+/// still converted.
+fn convert_folder(
+    input: &Path,
+    output: Option<&Path>,
+    kind: &str,
+    is_input: fn(&Path) -> bool,
+    convert: impl Fn(&Path, &Path) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let mut converted = 0;
+    let mut failures = Vec::new();
+    for entry in WalkDir::new(input).sort_by_file_name() {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => {
+                eprintln!("error: {error}");
+                failures.push(error.path().unwrap_or(input).to_path_buf());
+                continue;
+            }
+        };
+        if !entry.file_type().is_file() || !is_input(entry.path()) {
+            continue;
+        }
+
+        let relative = entry
+            .path()
+            .strip_prefix(input)
+            .context("A file was found outside the input folder")?;
+        match convert(entry.path(), &output.unwrap_or(input).join(relative)) {
+            Ok(()) => converted += 1,
+            Err(error) => {
+                eprintln!("error: {error:#}");
+                failures.push(entry.path().to_path_buf());
+            }
+        }
+    }
+
+    if converted == 0 && failures.is_empty() {
+        bail!("No {kind} files in {}", input.display());
+    }
+    if !failures.is_empty() {
+        bail!("{} failed and {converted} converted", failures.len());
+    }
+    println!("Converted {converted} files");
+    Ok(())
+}
+
+fn convert(input: &Path, output: &Path, format: Format) -> anyhow::Result<()> {
+    let name = input
+        .file_stem()
+        .and_then(OsStr::to_str)
+        .with_context(|| format!("{} has no file name", input.display()))?;
+    let data = fs::read(input).with_context(|| format!("Failed to read {}", input.display()))?;
+
+    let bytes = match format {
+        Format::Rbxm => keyframe_fbx::fbx_to_keyframe_sequence(&data, name),
+        Format::Rbxmx => keyframe_fbx::fbx_to_keyframe_sequence_xml(&data, name),
+    }
+    .with_context(|| format!("Failed to convert {}", input.display()))?;
+
+    if let Some(parent) = output.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("Failed to create {}", parent.display()))?;
+    }
+    fs::write(output, bytes).with_context(|| format!("Failed to write {}", output.display()))?;
+    println!("{} -> {}", input.display(), output.display());
+    Ok(())
+}
+
+fn is_model(path: &Path) -> bool {
+    Format::of_path(path).is_some()
+}
+
+/// A `--rig`: a model file, and after an `@` the part to mount it on.
+fn read_rig(rig: &str) -> anyhow::Result<(Vec<u8>, Option<&str>)> {
+    let (path, mount) = match rig.rsplit_once('@') {
+        Some((path, mount)) if !Path::new(rig).is_file() => (path, Some(mount)),
+        _ => (rig, None),
+    };
+    let data = fs::read(path).with_context(|| format!("Failed to read the rig {path}"))?;
+    Ok((data, mount))
+}
+
+fn to_fbx(input: &Path, rigs: &[String], output: Option<&Path>) -> anyhow::Result<()> {
+    let mut skeleton = keyframe_fbx::Skeleton::new();
+    for rig in rigs {
+        let (data, mount) = read_rig(rig)?;
+        skeleton
+            .add_rig(&data, mount)
+            .with_context(|| format!("Failed to add the rig {rig}"))?;
+    }
+
+    if input.is_dir() {
+        if let Some(output) = output
+            && (output.is_file() || is_fbx(output))
+        {
+            bail!(
+                "{} is a folder, so the output is a folder too",
+                input.display()
+            );
+        }
+        return convert_folder(input, output, ".rbxm or .rbxmx", is_model, |file, out| {
+            export(file, &out.with_extension("fbx"), &skeleton)
+        });
+    }
+    if !input.is_file() {
+        bail!("{} does not exist", input.display());
+    }
+    let path = match output {
+        Some(output) if is_fbx(output) => output.to_path_buf(),
+        Some(output) if output.is_dir() || output.extension().is_none() => {
+            let name = input.with_extension("fbx");
+            output.join(name.file_name().unwrap_or_default())
+        }
+        Some(output) => bail!("{}: an output file ends in .fbx", output.display()),
+        None => input.with_extension("fbx"),
+    };
+    export(input, &path, &skeleton)
+}
+
+fn export(input: &Path, output: &Path, skeleton: &keyframe_fbx::Skeleton) -> anyhow::Result<()> {
+    let data = fs::read(input).with_context(|| format!("Failed to read {}", input.display()))?;
+    let bytes = keyframe_fbx::keyframe_sequence_to_fbx(&data, skeleton)
+        .with_context(|| format!("Failed to export {}", input.display()))?;
+    if let Some(parent) = output.parent() {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("Failed to create {}", parent.display()))?;
+    }
+    fs::write(output, bytes).with_context(|| format!("Failed to write {}", output.display()))?;
+    println!("{} -> {}", input.display(), output.display());
+    Ok(())
+}
