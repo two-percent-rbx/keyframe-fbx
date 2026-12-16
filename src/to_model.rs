@@ -17,7 +17,7 @@ use rbx_dom_weak::{
     InstanceBuilder, WeakDom,
     types::{Attributes, CFrame, Color3, Enum, Matrix3, Ref, Variant, VariantType, Vector3},
 };
-use rbx_reflection::{DataType, PropertyKind, PropertySerialization, Scriptability};
+use rbx_reflection::{DataType, PropertyKind, PropertySerialization, PropertyTag, Scriptability};
 use std::collections::BTreeMap;
 
 /// A FBX unit is a centimetre times `UnitScaleFactor`, and a stud is a
@@ -352,6 +352,9 @@ fn roblox_property(
     {
         bail!("{name} is a property of {class} that a custom property can't set");
     }
+    if property.tags.contains(&PropertyTag::Deprecated) {
+        bail!("{name} is a deprecated property of {class}, which a custom property doesn't set");
+    }
     Ok(Some((property.name, property.data_type.clone())))
 }
 
@@ -380,18 +383,24 @@ fn property_value(property: &UserProperty, data_type: &DataType) -> anyhow::Resu
         DataType::Value(VariantType::Float64) => values.number.map(Variant::Float64),
         DataType::Value(VariantType::Int32) => values
             .number
-            .filter(|n| n.fract() == 0.0)
+            .filter(|n| n.fract() == 0.0 && (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(n))
             .map(|n| Variant::Int32(n as i32)),
+        // An f64 holds every integer up to 2^53 exactly, and i64's bounds
+        // as f64 are -2^63 and 2^63, the last one past i64::MAX.
         DataType::Value(VariantType::Int64) => values
             .number
-            .filter(|n| n.fract() == 0.0)
+            .filter(|n| n.fract() == 0.0 && *n >= -(2f64.powi(63)) && *n < 2f64.powi(63))
             .map(|n| Variant::Int64(n as i64)),
         DataType::Value(VariantType::String) => values
             .text
             .map(|text| Variant::String(String::from_utf8_lossy(text).into_owned())),
-        DataType::Value(VariantType::Vector3) => values
-            .vector
-            .map(|[x, y, z]| Variant::Vector3(Vector3::new(x, y, z))),
+        // A property's vector is a direction or a place, so it's turned into
+        // Roblox's axes as the objects are.
+        DataType::Value(VariantType::Vector3) => values.vector.map(|vector| {
+            let [x, y, z] =
+                math::mul_vec(&BLENDER_TO_ROBLOX, &vector.map(f64::from)).map(|value| value as f32);
+            Variant::Vector3(Vector3::new(x, y, z))
+        }),
         DataType::Value(VariantType::Color3) => values
             .vector
             .map(|[r, g, b]| Variant::Color3(Color3::new(r, g, b))),
@@ -661,20 +670,20 @@ pub fn build(data: &[u8], name: &str) -> anyhow::Result<Built> {
     let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
     let mut model_attributes = Attributes::new();
     let mut model_properties = Properties::new();
-    // A property of a MeshPart on an empty at the top, such as the armature
-    // object, is every part's unless the part sets its own; the rest of its
-    // custom properties are the model's.
+    // A property of an empty at the top, such as the armature object, that a
+    // Model has, such as Instance's Archivable, is the model's; one only a
+    // MeshPart has is every part's unless the part sets its own.
     let mut part_defaults = Properties::new();
     for object in objects
         .iter()
         .filter(|object| object.parent.is_none() && object.kind == Kind::Null)
     {
-        let (mut properties, attributes) = settings(object, &["MeshPart", "Model"])?;
+        let (mut properties, attributes) = settings(object, &["Model", "MeshPart"])?;
         for (key, value) in attributes.iter() {
             model_attributes.insert(key.clone(), value.clone());
         }
-        model_properties.append(&mut properties[1]);
-        part_defaults.append(&mut properties[0]);
+        model_properties.append(&mut properties[0]);
+        part_defaults.append(&mut properties[1]);
     }
     let root = dom.insert(
         dom.root_ref(),
@@ -813,6 +822,19 @@ mod tests {
         assert_eq!(srgb(1.0), 1.0);
         assert!((srgb(0.027_211_78) - 0.18).abs() < 1e-5);
         assert!((srgb(0.380_056_3) - 0.65).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_vector_property_is_turned_into_roblox_axes() {
+        let values = [Property::F64(1.0), Property::F64(2.0), Property::F64(3.0)];
+        let property = UserProperty {
+            name: "Axis".to_owned(),
+            kind: "Vector".to_owned(),
+            values: &values,
+        };
+        let value = property_value(&property, &DataType::Value(VariantType::Vector3)).unwrap();
+        // Blender's (x, y, z) is Roblox's (-x, z, y).
+        assert_eq!(value, Variant::Vector3(Vector3::new(-1.0, 3.0, 2.0)));
     }
 
     #[test]

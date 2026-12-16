@@ -195,7 +195,7 @@ Frame 0 is never converted, and an FBX with cubic keys has them read as linear, 
 | a bone carrying a mesh (the mesh parented to the bone) | a `Motor6D` named after that mesh, from the part of the nearest bone above to it, at the bone's rest |
 | a mesh parented to another mesh | a `Weld` named after it, from the other mesh, holding it where it is |
 | an empty parented to a mesh, or to a bone carrying one | an `Attachment` named after it under that part |
-| a custom property named after a Roblox property | that property of what the object becomes, such as `CanCollide` or `Material = "Neon"`; on the armature object, a part property is every part's |
+| a custom property named after a Roblox property | that property of what the object becomes, such as `CanCollide` or `Material = "Neon"`; on the armature object, one only a part has is every part's, and one a `Model` has (such as `Archivable`) the `Model`'s |
 | any other custom property | an attribute of what the object becomes; the armature object's are the `Model`'s |
 
 The model is a `Model` named after the file, with the parts under it and each joint under the part it moves, and its

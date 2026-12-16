@@ -1066,3 +1066,79 @@ fn part_names_differ_by_more_than_case() {
     let message = format!("{:#}", fbx_to_model(&fbx, "tri").unwrap_err());
     assert!(message.contains("TRI and Tri"), "{message}");
 }
+
+#[test]
+fn a_property_a_model_has_is_the_model_s() {
+    // Archivable is every Instance's, so on the armature object it's the
+    // model's, and no part's: a part that isn't archivable is lost when the
+    // model is cloned. CastShadow is only a part's.
+    let fbx = fbx_of(
+        vec![
+            model_node(
+                1,
+                "Armature",
+                "Null",
+                vec![
+                    p("Archivable", "int", "A+U", vec![0i32.into()]),
+                    p("CastShadow", "int", "A+U", vec![0i32.into()]),
+                ],
+            ),
+            model_node(2, "Tri", "Mesh", vec![]),
+            triangle_geometry(3),
+        ],
+        &[(1, 0), (2, 1), (3, 2)],
+    );
+    let model = fbx_to_model(&fbx, "tri").unwrap();
+    let dom = model.dom();
+    let root = dom.get_by_ref(model.root()).unwrap();
+    let part = dom.get_by_ref(model.parts()[0].referent).unwrap();
+    assert_eq!(
+        root.properties.get(&ustr("Archivable")),
+        Some(&Variant::Bool(false))
+    );
+    assert!(!root.properties.contains_key(&ustr("CastShadow")));
+    assert!(!part.properties.contains_key(&ustr("Archivable")));
+    assert_eq!(
+        part.properties.get(&ustr("CastShadow")),
+        Some(&Variant::Bool(false))
+    );
+}
+
+#[test]
+fn integers_and_deprecated_properties_are_checked() {
+    let set = |value: FbxValue| {
+        fbx_to_model(
+            &triangle_fbx(
+                [1.0; 3],
+                vec![p("RootPriority", "double", "A+U", vec![value])],
+            ),
+            "tri",
+        )
+    };
+    let model = set(7.0.into()).unwrap();
+    let part = model.dom().get_by_ref(model.parts()[0].referent).unwrap();
+    assert_eq!(
+        part.properties.get(&ustr("RootPriority")),
+        Some(&Variant::Int32(7))
+    );
+    for value in [5e9, 2.5, -3e9] {
+        let message = format!("{:#}", set(value.into()).unwrap_err());
+        assert!(message.contains("can't be a Int32"), "{value}: {message}");
+    }
+
+    let message = format!(
+        "{:#}",
+        fbx_to_model(
+            &triangle_fbx(
+                [1.0; 3],
+                vec![p("Velocity", "Vector", "A+U", vec![1.0.into(); 3])]
+            ),
+            "tri"
+        )
+        .unwrap_err()
+    );
+    assert!(
+        message.contains("Velocity is a deprecated property"),
+        "{message}"
+    );
+}
