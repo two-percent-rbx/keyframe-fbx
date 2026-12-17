@@ -29,7 +29,7 @@ Words used here:
 | `Model` and every class under it (`Tool`, `Actor`, `WorldModel`, ...), `Folder`, `Accessory`, `Accoutrement`, `Hat` | an empty; a `Model` at its `WorldPivotData` | the same | `to-model` makes the `Model` |
 | `MeshPart` | a mesh, from the mesh file the caller supplies for its `MeshContent` | `MeshPart`, a new `.mesh` file where the mesh changed | `to-model`, `tree_to_fbx`, `fbx_to_tree` (slice 3); a placeholder box without a file |
 | `Part` (`Block`, `Ball`, `Cylinder`, `Wedge`, `CornerWedge`), `WedgePart`, `CornerWedgePart`, `TrussPart`, every class under them (`Seat`, `SpawnLocation`, `FlagStand`, `SkateboardPlatform`), and `VehicleSeat` (a `BasePart`, drawn as a block) | a generated mesh, `roblox_class` and `Shape` | the class, sized from the mesh's bounds, its geometry ignored; a `MeshPart` once `roblox_class` is deleted | `tree_to_fbx`, `fbx_to_tree` (slice 2) |
-| `UnionOperation`, `IntersectOperation`, `NegateOperation` | not planned (the owner dropped unions): generic only, an empty at its `CFrame` with every property | the same | `tree_to_fbx`, `fbx_to_tree` |
+| `UnionOperation`, `IntersectOperation`, `NegateOperation`, `PartOperation` | not planned (the owner dropped unions): generic only, an empty at its `CFrame` with every property | the same | `tree_to_fbx`, `fbx_to_tree` |
 | `Motor6D`, `Motor` (its base class) | a bone, its part's mesh parented to it unless the part is skinned | the same | `to-model`, `to-fbx`, `tree_to_fbx`, `fbx_to_tree` |
 | `AnimationConstraint` | a bone between its two attachments | `AnimationConstraint` | `to-fbx`, `tree_to_fbx`, `fbx_to_tree` |
 | `Weld`, `ManualWeld`, `Snap`, `WeldConstraint`, `RigidConstraint`, and the legacy joints `Glue`, `ManualGlue`, `Rotate`, `RotateP`, `RotateV`, `VelocityMotor` | the welded part's mesh parented to the other's, and an empty for the weld | the joint | `to-model` (`Weld`), `tree_to_fbx`, `fbx_to_tree` |
@@ -412,7 +412,7 @@ which tells an original from its duplicate (see Ids); coming back, the name of a
   frame and bounds, and its geometry ignored, with a warning where its hash changed (see Mesh hashes). Delete
   `roblox_class` in Blender to make it a `MeshPart` of that geometry; the shape classes' own properties a `MeshPart`
   lacks (`Shape`, `FormFactor`, `style`) are then left out with a warning, not made attributes.
-- **`UnionOperation`, `IntersectOperation`, `NegateOperation`**: not planned: generic only, an empty at its `CFrame`
+- **`UnionOperation`, `IntersectOperation`, `NegateOperation`, `PartOperation`**: not planned: generic only, an empty at its `CFrame`
   (see Unions).
 
 A mesh hangs from another mesh only where a weld joins them, as today, so a part whose parent is a part it isn't
@@ -425,8 +425,8 @@ that Roblox does so on load isn't checked in Studio (see Open questions). Where 
 
 ### Unions
 
-**Not planned.** The owner dropped union support: a `UnionOperation`, `IntersectOperation`, `NegateOperation` and
-`PartOperationAsset` are generic only, an empty with every property, which comes back as it was (`shapes::of` gives a
+**Not planned.** The owner dropped union support: a `UnionOperation`, `IntersectOperation`, `NegateOperation`,
+`PartOperation` and `PartOperationAsset` are generic only, an empty with every property, which comes back as it was (`shapes::of` gives a
 union no mesh). Nothing below is built or on the Slices list, and every other mention of unions in this document
 (`roblox_operands`, `roblox_operand`, `Tree::unsolved`, Conflicts, What can't round-trip, the Blender run, Open
 questions) is the same design, kept for the day it is wanted.
@@ -591,7 +591,9 @@ root part: `HumanoidRootPart` has no joint, but an animation can pose it (see [`
 - **`Weld`, `ManualWeld`, `Snap`, `WeldConstraint`, `RigidConstraint`** (the welds `rig.rs` moves as one), **and the
   legacy joints**: a weld is any `JointInstance` that is no `Motor`, which adds `Glue` and `ManualGlue` (rigid; `F0` to
   `F3` generic) and `Rotate`, `RotateP`, `RotateV` and `VelocityMotor` (legacy hinges, which at rest hold their parts at
-  `C0` and `C1` as a weld does; their angles and runtime rotation stay generic). Each is the moved part's mesh parented
+  `C0` and `C1` as a weld does; their angles and runtime rotation stay generic: a `VelocityMotor`'s saved
+  `CurrentAngle` isn't applied to `Part1`'s mesh in Blender, as the weld form ignores it, and moving `Part1` alone
+  rewrites `C0` and Roblox turns it again on load; the class is deprecated). Each is the moved part's mesh parented
   to the other's, holding it where it is, and an empty for the weld under the moved part's mesh, with its class and
   properties, so its name, attributes and the like come back. Coming back, a mesh under a mesh is a
   `Weld` as today, and the weld empty under it, where there is one, gives it its class and properties. A weld empty
