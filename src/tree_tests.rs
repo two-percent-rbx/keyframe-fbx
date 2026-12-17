@@ -151,16 +151,17 @@ fn differences(expected: &WeakDom, a: Ref, built: &WeakDom, b: Ref) -> Vec<Strin
 /// the generic layer's reader gives where they differ by design
 /// (`docs/mapping.md`, The generic layer and Database versions): every
 /// property the database serialises that the file lacks at its default, and
-/// a property the database doesn't know, removed since, left out.
+/// a property the database doesn't know, removed since, left out. `Name`,
+/// `Tags` and `Attributes` are kept, as the reader sets them itself.
 fn as_the_reader_fills(dom: &mut WeakDom, root: Ref, database: &ReflectionDatabase) {
     let mut stack = vec![root];
     while let Some(referent) = stack.pop() {
         let instance = dom.get_by_ref_mut(referent).unwrap();
         stack.extend_from_slice(instance.children());
         let serialised = schema::serialised(database, &instance.class);
-        instance
-            .properties
-            .retain(|name, _| serialised.contains_key(name.as_str()) || name == "Name");
+        instance.properties.retain(|name, _| {
+            serialised.contains_key(name.as_str()) || schema::SET_APART.contains(&name.as_str())
+        });
         let descriptor = &database.classes[instance.class.as_str()];
         for name in serialised.keys() {
             if !instance.properties.contains_key(&name.as_str().into())
