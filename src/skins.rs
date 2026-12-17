@@ -18,6 +18,9 @@ pub const SKIN: &str = "roblox_skin";
 /// The custom property of a skinned part's mesh that holds the hash of its
 /// weights, by which the reader knows they weren't changed.
 pub const SKIN_HASH: &str = "roblox_skin_hash";
+/// The custom property, 1, of a skinned part's mesh whose mesh file has FACS
+/// data, which a new mesh file can't hold.
+pub const FACS: &str = "roblox_facs";
 
 /// A skin's bone as `roblox_skin` holds it.
 #[derive(Debug, Clone, PartialEq)]

@@ -203,7 +203,10 @@ fn versions_3_to_5_keep_the_first_level_of_detail() {
             three_pose_correctives: Vec::new(),
         },
     });
-    assert_quad(&mesh_file::read(&bytes).unwrap(), "5.00", true);
+    let mesh = mesh_file::read(&bytes).unwrap();
+    assert_quad(&mesh, "5.00", true);
+    // Its FACS section, empty as it is, is FACS data the mesh has.
+    assert!(mesh.has_facs);
 }
 
 fn chunk(name: &str, version: u32, data: &[u8]) -> Vec<u8> {

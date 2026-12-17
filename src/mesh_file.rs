@@ -34,6 +34,9 @@ pub struct Mesh {
     pub faces: Vec<[u32; 3]>,
     /// Whether the file is skinned to bones.
     pub is_skinned: bool,
+    /// Whether the file has FACS data, a dynamic head's face poses: a 5.00
+    /// file's FACS section or a `FACS` chunk, which isn't read.
+    pub has_facs: bool,
     /// The skin of a skinned file, where it reads: `None` for one whose skin
     /// has no bones or doesn't fit its vertices.
     pub skin: Option<Skin>,
@@ -195,6 +198,7 @@ fn read_plain(bytes: &[u8], version: &str) -> anyhow::Result<Mesh> {
             });
         }
         Versioned::V5(read) => {
+            mesh.has_facs = read.sizeof_facs > 0;
             push_full(&mut mesh, &read.vertices);
             let lods: Vec<u32> = read.lods.iter().map(|lod| lod.0).collect();
             mesh.faces = first_level(&faces(&read.faces), &lods)?;
@@ -450,6 +454,7 @@ fn read_chunks(bytes: &[u8], version: &str) -> anyhow::Result<Mesh> {
     let mut offsets: Vec<u32> = Vec::new();
     let mut is_skinned = false;
     let mut skinning = None;
+    let mut mesh_has_facs = false;
     while reader.at < bytes.len() {
         let name = reader.take(8)?;
         let name = String::from_utf8_lossy(name)
@@ -466,6 +471,7 @@ fn read_chunks(bytes: &[u8], version: &str) -> anyhow::Result<Mesh> {
                 let count = lods.u32()?;
                 offsets = (0..count).map(|_| lods.u32()).collect::<Result<_, _>>()?;
             }
+            "FACS" => mesh_has_facs = true,
             "SKINNING" => {
                 is_skinned = true;
                 if chunk_version == 1 {
@@ -485,6 +491,7 @@ fn read_chunks(bytes: &[u8], version: &str) -> anyhow::Result<Mesh> {
     };
     mesh.faces = first_level(&mesh.faces, &offsets)?;
     mesh.is_skinned = is_skinned;
+    mesh.has_facs = mesh_has_facs;
     // A skin that doesn't read leaves the mesh skinned with no skin held.
     mesh.skin = match skinning {
         Some(data) => read_skinning(data, mesh.positions.len()).ok().flatten(),
@@ -528,6 +535,7 @@ fn empty() -> Mesh {
         colours: Vec::new(),
         faces: Vec::new(),
         is_skinned: false,
+        has_facs: false,
         skin: None,
         faces_left_out: 0,
     }

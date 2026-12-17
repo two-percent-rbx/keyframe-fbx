@@ -975,3 +975,114 @@ fn real_skinned_meshes_come_back_unchanged_through_blender() {
         assert!(found.is_empty(), "{}", found.join("\n"));
     }
 }
+
+fn chunk(name: &str, version: u32, data: &[u8]) -> Vec<u8> {
+    let mut bytes = name.as_bytes().to_vec();
+    bytes.resize(8, 0);
+    bytes.extend_from_slice(&version.to_le_bytes());
+    bytes.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(data);
+    bytes
+}
+
+/// A skinned 4.00 file as a 6.00 file of chunks, as Roblox's chunked files
+/// lay it out, with a `FACS` chunk, a dynamic head's face poses, after it.
+fn with_facs(written: &[u8]) -> Vec<u8> {
+    let header = &written[13..];
+    let read_u32 = |at: usize| u32::from_le_bytes(header[at..at + 4].try_into().unwrap()) as usize;
+    let vertex_count = read_u32(4);
+    let face_count = read_u32(8);
+    let bone_count = usize::from(u16::from_le_bytes([header[14], header[15]]));
+    let names_len = read_u32(16);
+    let subset_count = usize::from(u16::from_le_bytes([header[20], header[21]]));
+    let mut at = 24;
+    let mut part = |len: usize| {
+        let bytes = header[at..at + len].to_vec();
+        at += len;
+        bytes
+    };
+    let vertices = part(vertex_count * 40);
+    let envelopes = part(vertex_count * 8);
+    let faces = part(face_count * 12);
+    part(2 * 4);
+    let bones = part(bone_count * 60);
+    let names = part(names_len);
+    let subsets = part(subset_count * 72);
+
+    let mut core = (vertex_count as u32).to_le_bytes().to_vec();
+    core.extend(vertices);
+    core.extend_from_slice(&(face_count as u32).to_le_bytes());
+    core.extend(faces);
+    let mut lods = 3u16.to_le_bytes().to_vec();
+    lods.push(1);
+    lods.extend_from_slice(&2u32.to_le_bytes());
+    for offset in [0, face_count as u32] {
+        lods.extend_from_slice(&offset.to_le_bytes());
+    }
+    let mut skinning = Vec::new();
+    for (count, bytes) in [
+        (vertex_count, envelopes),
+        (bone_count, bones),
+        (names_len, names),
+        (subset_count, subsets),
+    ] {
+        skinning.extend_from_slice(&(count as u32).to_le_bytes());
+        skinning.extend(bytes);
+    }
+    let mut bytes = b"version 6.00\n".to_vec();
+    bytes.extend(chunk("COREMESH", 1, &core));
+    bytes.extend(chunk("LODS", 1, &lods));
+    bytes.extend(chunk("SKINNING", 1, &skinning));
+    bytes.extend(chunk("FACS", 1, &[0; 16]));
+    bytes
+}
+
+#[test]
+fn a_skinned_mesh_with_facs_data_is_marked_and_kept_while_unchanged() {
+    let facs = with_facs(&lower_torso_mesh());
+    let file = mesh_file::read(&facs).unwrap();
+    assert!(file.has_facs && file.skin.is_some());
+    assert!(!mesh_file::read(&lower_torso_mesh()).unwrap().has_facs);
+
+    let (dom, model, mut assets) = skinned_body();
+    assets.0.insert(AssetKey::Uri(LOWER.to_owned()), facs);
+    let fbx = tree_to_fbx(&dom, &[model], &assets).unwrap();
+    // roblox_facs on the lower torso's mesh alone.
+    let nodes = super::reader::read(&fbx).unwrap();
+    let objects = super::scene::read_objects(&nodes).unwrap().objects;
+    let marked: Vec<&str> = objects
+        .iter()
+        .filter(|object| {
+            object.properties.iter().any(|property| {
+                property.name == super::skins::FACS
+                    && matches!(
+                        property.values.first(),
+                        Some(super::reader::Property::I32(1))
+                    )
+            })
+        })
+        .map(|object| object.name.as_str())
+        .collect();
+    assert_eq!(marked, ["LowerTorso"]);
+
+    // Unchanged, its file, FACS data and all, is kept.
+    let tree = fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap();
+    assert_skins(&dom, model, &assets, tree, &[], &[]);
+
+    // Its weights edited, it is a new file, which has none (and the reader
+    // warns of the face's poses dropped).
+    let tree = edited(&dom, model, &assets, |nodes| {
+        let tail = cluster(nodes, "LowerTorso", "Tail");
+        let Value::F64Array(weights) = values(tail, "Weights") else {
+            panic!("a cluster's weights are doubles")
+        };
+        weights[0] = 0.0;
+    });
+    let file = tree
+        .files()
+        .iter()
+        .find(|file| tree.dom().get_by_ref(file.instance).unwrap().name == "LowerTorso")
+        .unwrap();
+    assert!(!file.is_unchanged);
+    assert!(!mesh_file::read(&file.bytes).unwrap().has_facs);
+}

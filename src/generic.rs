@@ -1461,7 +1461,7 @@ fn skin_customs(
                 .collect()
         })
         .collect();
-    vec![
+    let mut customs = vec![
         (
             skins::SKIN.to_owned(),
             Custom::Text(skins::write_stored(&stored)),
@@ -1470,7 +1470,11 @@ fn skin_customs(
             skins::SKIN_HASH.to_owned(),
             Custom::Text(skins::weights_hash(&weights)),
         ),
-    ]
+    ];
+    if file.has_facs {
+        customs.push((skins::FACS.to_owned(), Custom::Int(1)));
+    }
+    customs
 }
 
 /// The instance at an index of the writer's walk.
@@ -2877,6 +2881,21 @@ pub fn read(
             warn!(
                 "{} of {}'s vertices have no weight, so its own bone moves them",
                 read.unweighted, object.name
+            );
+        }
+        let is_geometry_unchanged = matches!(
+            infos[index].settings.get(MESH_HASH).map(Raw::text),
+            Some(Ok(hash)) if hash == mesh.hash
+        );
+        let has_facs = matches!(
+            infos[index].settings.get(skins::FACS).map(Raw::int),
+            Some(Ok(1))
+        );
+        if has_facs && !(is_geometry_unchanged && read.is_unchanged) {
+            warn!(
+                "{}'s mesh is a new one, which can't hold the FACS data its mesh file had: the \
+                 face's poses are dropped until slice 9 carries them",
+                object.name
             );
         }
         mesh.mesh = read.bytes;

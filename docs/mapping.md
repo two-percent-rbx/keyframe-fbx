@@ -597,8 +597,10 @@ rules above, or other than them:
 - **A skinned part's joint** is found coming back by its `Part1`, the generic one: a `Motor6D`'s or a `Motor`'s whose
   bone carries no mesh. An `AnimationConstraint` that moves a skinned part, which names it only through its
   `Attachment1`, isn't found, so its frames stay generic.
-- **What isn't warned of.** A new skinned file has no FACS data, whether the old one had any or not: the FBX doesn't
-  say, so a dynamic head whose mesh is edited loses its face poses without a warning.
+- **FACS data.** A skinned mesh whose file has FACS data (a 5.00 file's FACS section or a `FACS` chunk, found by its
+  header, not read) has `roblox_facs` 1 on its node. Unchanged, its file comes back with the data. Coming back as a new
+  file, its geometry, weights or a bind edited, it has none, as 4.00 can't hold it, and a warning says the face's
+  poses are dropped until slice 9 carries them.
 - **Records against their vertices.** A record is taken to the part's place as the vertices are, as the rules say. On
   Roblox's body part meshes the records aren't in the vertices' space (a right lower leg's `RightLowerLeg` record 1.5
   studs above its vertices, its records at a whole body's heights), so a bone of the skin's own stands off the mesh in
@@ -1206,7 +1208,8 @@ lists them and every file read has them: 0 the position (`Position`, three float
 three float32s), 2 the UV (`TexCoord`, two float32s), 3 the tangent (a `Generic` of four bytes) and 4 the colour
 (`Color`, four bytes). A 7.00 file's UV is taken to run down from the top of the texture, as 2.00's does; no document
 says so (see Open questions). A `SKINNING` chunk, or a 4.00 or 5.00 file's bones, is the mesh's skin (see Skinned
-meshes); the other chunks (`FACS`, `HSRAVIS`, `LODMETA`, `UVDERIV`) aren't read. No 6.00 file was found to read; it is
+meshes); a `FACS` chunk is only noted as there (see Skinned meshes, As built), and the other chunks (`HSRAVIS`,
+`LODMETA`, `UVDERIV`) aren't read. No 6.00 file was found to read; it is
 tested on files made to its layout.
 
 Old files hold values that aren't numbers: a face of the first level with a NaN vertex is left out with a warning (as
