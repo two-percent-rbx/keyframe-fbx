@@ -698,6 +698,19 @@ An FBX with no node that has `roblox_class` is a file of today, a clip or a mode
   the `Model` takes the `Model`'s own, then the first in the walk.
 - **The take's rest is its frame 0**, as the clip rules have it: Blender writes a bone's static `Lcl` values at the
   scene's current frame, and a take is played against the pose of its first frame.
+- **An animated rig's joints and parts are placed at that rest too.** Before the joints and parts are read, each bone
+  a take keys takes its `Lcl` values from the take's frame 0, not its static ones, which hold the pose of whatever
+  frame the scene was on when Blender exported it: leaving the timeline off the first frame is the normal state after
+  editing an animation (run: an R15 with two takes, exported from Blender on frame 10 with the Fixture's settings and
+  with the default ones, came back with the waist and the root turned as on that frame and every part moved, and comes
+  back the same now). Of the takes that key a bone, the first matched to an empty gives its rest, else the first in
+  name order, so a take made in Blender that starts posed doesn't move the rig; where another puts the bone elsewhere
+  on frame 0, past the unedited level, a warning names them. A bone no take keys keeps its static values. A rest
+  edited in edit mode still comes back as the joint's `C0`, as it moves frame 0 of every take with it (run: the
+  `UpperTorso` bone moved in edit mode on the animated R15, exported on frame 10, came back as the same edit on the R15
+  with no takes does, its takes whole). Decision: on an animated rig, a pose belongs in a take; one made in pose mode
+  and left unkeyed is no longer read into `C0` on a bone a take keys. A rig with no takes keeps the rule of Conflicts
+  (a posed export bakes the pose into `C0`).
 - **Step 2** replays both names the take can have started as, the escaped name and the escaped name with `#` and the
   empty's id, as the reader can't tell which the writer gave; and it replays with the name of the armature the take is
   on in the file, as Blender names the action after the object it animates.
@@ -1540,7 +1553,7 @@ and 1.
 | `ClassName` | the node's kind | `roblox_class`; a class whose native form isn't the node's kind (`Attachment` on a mesh, `MeshPart` on an empty) is an error |
 | `Parent` | the FBX parent | `roblox_parent` where it resolves and makes no circle |
 | a part's `CFrame`, an `Attachment`'s `CFrame`, a `Model`'s `WorldPivotData` | the node's transform (a part's mesh's, centred on its bounds) | native; but a jointed part whose mesh is still where its generic joint puts it on the part it hangs from is placed by that part: generic where that part's is, else that part's `CFrame` times the generic offset between them, so a part moved in Blender moves what is jointed to it without float noise in their offsets |
-| a joint's `C0`, `C1` where native wins | the bone's rest, or the meshes' places | a `Motor6D`: `Part0` the part the bone hangs from, `Part1` the one it carries, `C0` and `C1` the bone's rest on each, each side whose part is the generic one and whose rest still agrees with its generic frame keeping that; a warning names the joints. Blender exports a posed armature with the pose as the bones' rest, and the file can't tell that from a rest edited in Blender, so an export made posed bakes the pose into `C0` (`C1` unchanged where only the bone turned) and moves the parts. Decision: that is the only way a posed look survives into Roblox, as a joint's `Transform` isn't saved; to keep the rest, export at rest; a weld: its `C1` kept and `C0` worked out from the meshes; a mesh under a mesh with no weld empty for them: a new `Weld` under the moved part, `C1` the identity |
+| a joint's `C0`, `C1` where native wins | the bone's rest, or the meshes' places | a `Motor6D`: `Part0` the part the bone hangs from, `Part1` the one it carries, `C0` and `C1` the bone's rest on each, each side whose part is the generic one and whose rest still agrees with its generic frame keeping that; a warning names the joints. Blender exports a posed armature with the pose as the bones' rest, and the file can't tell that from a rest edited in Blender, so an export made posed bakes the pose into `C0` (`C1` unchanged where only the bone turned) and moves the parts. Decision: that is the only way a posed look survives into Roblox, as a joint's `Transform` isn't saved; to keep the rest, export at rest. On a rig with takes a bone a take keys rests at the takes' frame 0 whatever its pose (see Animations, As built): there a pose belongs in a take; a weld: its `C1` kept and `C0` worked out from the meshes; a mesh under a mesh with no weld empty for them: a new `Weld` under the moved part, `C1` the identity |
 | a `Bone`'s `CFrame` | the bone's `Lcl` values | native, except where they are its bind and the generic value isn't, as an export with the armature at rest writes: then generic |
 | a part's `Size` | the mesh's bounds | native |
 | `MeshPart.InitialSize` and the physics data | the mesh | generic while `roblox_mesh_hash` matches; otherwise the new mesh's bounds and no physics data |
@@ -1696,8 +1709,10 @@ The design is built in slices, each one useful alone and tested before the next.
    kept, frames thinned as Blender's default bake thins them against a key moved, and round trips of an R15 with four
    sequences, two of one name, tree to FBX to tree (`compare_models` and exactly); and through headless Blender 5.3
    (ignored), as The Blender round trip says, two animated rigs, a game clip through Blender's default bake (with
-   `RBX_FBX_CLIP`), and a clip from `to-fbx` and its model imported with each bone's head in the same place against the
-   root. omni-forge's 57 clips convert to byte-identical
+   `RBX_FBX_CLIP`), an animated rig exported on frame 10 (the Fixture's settings and the default ones) and with a rest
+   edited in edit mode, and a clip from `to-fbx` and its model imported with each bone's head in the same place against
+   the root; a rig whose bones' static values are a frame of a take, and a take made in Blender that starts posed beside
+   a matched one, come back at the matched take's rest. omni-forge's 57 clips convert to byte-identical
    `KeyframeSequence`s and its `watch.fbx` gives a byte-identical `.rbxm` and `.mesh` files, `to-model` and `import`.
 6. **Skins.** `Bone`s, skinned `.mesh` files and FBX skins, hung from the armature. Tested on a skinned R15 body
    through Blender, posed off rest.

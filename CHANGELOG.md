@@ -138,7 +138,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   warning of the attributes and tags of `Keyframe`s and `Pose`s it loses. A
   take with no sequence becomes a new one under its armature, unless it is
   Blender's copy of a matched take on another rig. Frames Blender's default
-  bake leaves out of a curve are no edit.
+  bake leaves out of a curve are no edit. An animated rig's joints and parts
+  are placed at its takes' rest, frame 0, so a rig exported from Blender with
+  the timeline on another frame no longer has that frame's pose baked into
+  its `C0`s and parts; a rest edited in edit mode still comes back.
 
 ### Fixed
 
