@@ -63,6 +63,28 @@ impl Node {
 pub struct Layout {
     pub nodes: Vec<Node>,
     pub instance_count: usize,
+    /// For each instance, the bone that moves it: a part's joint's or its
+    /// assembly's root bone, and a `Bone`'s own node.
+    pub bone_of: Vec<Option<usize>>,
+    /// The skinned parts, each hanging from its armature.
+    pub skins: Vec<SkinLayout>,
+}
+
+/// A skinned part's skin in the FBX (`docs/mapping.md`, Skinned meshes).
+#[derive(Debug, Clone)]
+pub struct SkinLayout {
+    pub part: usize,
+    /// The node of its armature, which its mesh hangs from.
+    pub armature: usize,
+    /// The bone of each of the skin's bones, by its place in the file's.
+    pub bones: Vec<usize>,
+    /// Each of the skin's bones' frame at bind, in the part's space at its
+    /// `Size`, as the vertices are.
+    pub records: Vec<Frame>,
+    /// Whether a bone's bind in the FBX is its record, which it is for a
+    /// `Bone` and a bone of the skin's own, or its bone's rest, for a
+    /// joint's bone and an assembly's root bone.
+    pub is_linked: Vec<bool>,
 }
 
 impl Layout {
@@ -141,12 +163,14 @@ fn referent(instance: &Instance, name: &str) -> Option<Ref> {
 }
 
 /// The nodes of the instances `referents`, each under `parents`' instance,
-/// with the reflection database `database`, the forms of `plan` among them.
+/// with the reflection database `database`, the forms of `plan` among them,
+/// and the mesh file of each part of `skinned`, which is skinned.
 pub fn layout(
     dom: &WeakDom,
     referents: &[Ref],
     parents: &[Option<usize>],
     plan: &Plan,
+    skinned: &HashMap<usize, mesh_file::Mesh>,
     database: &ReflectionDatabase,
 ) -> Layout {
     let count = referents.len();
@@ -162,6 +186,23 @@ pub fn layout(
         .collect();
     let has_mesh = |index: usize| made[index].is_some();
     let generic_place = |index: usize| cframe(instance(index), "CFrame");
+    // Each `Bone`'s part: the one it is under, through `Bone`s only.
+    let bone_part: Vec<Option<usize>> = {
+        let mut found: Vec<Option<usize>> = vec![None; count];
+        for index in 0..count {
+            if !is_a(index, "Bone") {
+                continue;
+            }
+            found[index] = parents[index].and_then(|parent| {
+                if is_a(parent, "Bone") {
+                    found[parent]
+                } else {
+                    has_mesh(parent).then_some(parent)
+                }
+            });
+        }
+        found
+    };
 
     // The joints between parts with meshes.
     let mut joints = Vec::new();
@@ -385,6 +426,8 @@ pub fn layout(
         .map(|(at, assembly)| {
             let has_bones = assembly.iter().any(|&part| {
                 reached_by[part].is_some_and(|(at, _)| joints[at].kind != JointKind::Weld)
+                    || skinned.contains_key(&part)
+                    || bone_part.contains(&Some(part))
             });
             if !has_bones {
                 return None;
@@ -424,6 +467,7 @@ pub fn layout(
                 .any(|&other| ancestors(other).contains(&host))
     };
     let mut bone_of: Vec<Option<usize>> = vec![None; count];
+    let mut armature_of: Vec<Option<usize>> = vec![None; count];
     for ((assembly, host), is_moved_out) in assemblies.iter().zip(&hosts).zip(is_moved_out) {
         let root = assembly[0];
         if let Some(above) = *host {
@@ -450,6 +494,9 @@ pub fn layout(
             let root_bone = nodes.len() - 1;
             nodes[root].parent = Some(root_bone);
             bone_of[root] = Some(root_bone);
+            for &part in assembly {
+                armature_of[part] = armature;
+            }
         } else {
             nodes[root].parent = outer(root);
         }
@@ -470,6 +517,38 @@ pub fn layout(
                 }
             }
         }
+    }
+
+    // A skinned part's mesh hangs from its armature, where a joint or the
+    // root moves it; one a weld holds is only its geometry.
+    let is_skin_held = |part: usize| {
+        skinned.contains_key(&part)
+            && armature_of[part].is_some()
+            && reached_by[part].is_none_or(|(at, _)| joints[at].kind != JointKind::Weld)
+    };
+    for part in 0..count {
+        if is_skin_held(part) {
+            nodes[part].parent = armature_of[part];
+        }
+    }
+    // A `Bone` under a part of an armature is a bone, under its parent's.
+    for index in 0..count {
+        let Some(part) = bone_part[index] else {
+            continue;
+        };
+        let Some(above) = (if parents[index] == Some(part) {
+            bone_of[part]
+        } else {
+            parents[index]
+        }) else {
+            continue;
+        };
+        if armature_of[part].is_none() {
+            continue;
+        }
+        nodes[index].kind = Kind::Bone;
+        nodes[index].parent = Some(above);
+        bone_of[index] = Some(index);
     }
 
     // What is under a material hangs from its parent's node.
@@ -529,10 +608,222 @@ pub fn layout(
         }
     }
 
+    // Each skinned part's skin: each of its bones on the bone of its name
+    // in the part's armature, a `Bone` first, then a part's bone, else a
+    // bone of its own at its record.
+    let assembly_of: HashMap<usize, usize> = assemblies
+        .iter()
+        .enumerate()
+        .flat_map(|(at, assembly)| assembly.iter().map(move |&part| (part, at)))
+        .collect();
+    let mut skins = Vec::new();
+    let mut skinned_parts: Vec<usize> = skinned.keys().copied().collect();
+    skinned_parts.sort_unstable();
+    for part in skinned_parts {
+        if !is_skin_held(part) {
+            continue;
+        }
+        let file = &skinned[&part];
+        let Some(skin) = &file.skin else {
+            continue;
+        };
+        let (Some(armature), Some(&assembly)) = (armature_of[part], assembly_of.get(&part)) else {
+            continue;
+        };
+        let parts = &assemblies[assembly];
+        let root_bone = bone_of[parts[0]];
+        let space = file_space(file, size(database, instance(part)));
+        let records: Vec<Frame> = skin
+            .bones
+            .iter()
+            .map(|bone| record_frame(&bone.cframe, &space))
+            .collect();
+        let named = |name: &str| -> Option<(usize, bool)> {
+            let in_assembly = |node: usize| bone_part[node].is_some_and(|p| parts.contains(&p));
+            if let Some(node) = (0..count).find(|&node| {
+                matches!(nodes[node].kind, Kind::Bone)
+                    && bone_part[node].is_some()
+                    && in_assembly(node)
+                    && instance(node).name == name
+            }) {
+                return Some((node, true));
+            }
+            parts
+                .iter()
+                .find(|&&part| instance(part).name == name)
+                .and_then(|&part| bone_of[part])
+                .map(|node| (node, false))
+        };
+        let mut bones: Vec<Option<usize>> = vec![None; skin.bones.len()];
+        let mut is_linked = vec![false; skin.bones.len()];
+        for (at, bone) in skin.bones.iter().enumerate() {
+            if let Some((node, is_bone)) = named(&bone.name) {
+                bones[at] = Some(node);
+                is_linked[at] = is_bone;
+            }
+        }
+        // A bone of the skin's own, under its parent's bone, parents first.
+        let mut is_changed = true;
+        while is_changed {
+            is_changed = false;
+            for at in 0..skin.bones.len() {
+                if bones[at].is_some() {
+                    continue;
+                }
+                let parent = match skin.bones[at].parent {
+                    Some(parent) => match bones[usize::from(parent)] {
+                        Some(node) => Some(node),
+                        None if usize::from(parent) != at => continue,
+                        None => root_bone,
+                    },
+                    None => root_bone,
+                };
+                // One of an earlier record of the name.
+                if let Some(earlier) = (0..at).find(|&earlier| {
+                    skin.bones[earlier].name == skin.bones[at].name && bones[earlier].is_some()
+                }) {
+                    bones[at] = bones[earlier];
+                    is_linked[at] = is_linked[earlier];
+                    is_changed = true;
+                    continue;
+                }
+                nodes.push(Node {
+                    kind: Kind::Bone,
+                    parent,
+                    world: place[part].unwrap().mul(&records[at]),
+                    carries: None,
+                    name: Some(skin.bones[at].name.clone()),
+                });
+                bones[at] = Some(nodes.len() - 1);
+                is_linked[at] = true;
+                is_changed = true;
+            }
+        }
+        // A circle of parents is left under the root bone.
+        for at in 0..skin.bones.len() {
+            if bones[at].is_none() {
+                nodes.push(Node {
+                    kind: Kind::Bone,
+                    parent: root_bone,
+                    world: place[part].unwrap().mul(&records[at]),
+                    carries: None,
+                    name: Some(skin.bones[at].name.clone()),
+                });
+                bones[at] = Some(nodes.len() - 1);
+                is_linked[at] = true;
+            }
+        }
+        skins.push(SkinLayout {
+            part,
+            armature,
+            bones: bones.into_iter().map(Option::unwrap).collect(),
+            records,
+            is_linked,
+        });
+    }
+
     Layout {
         nodes,
         instance_count: count,
+        bone_of,
+        skins,
     }
+}
+
+/// How a mesh file's vertices are put in its part's space: less `centre`,
+/// the centre of their bounds, and times `scale` on each axis, to fill the
+/// part's `Size`.
+#[derive(Debug, Clone, Copy)]
+pub struct Space {
+    pub centre: Vec3,
+    pub scale: Vec3,
+}
+
+/// The vertices a mesh file's first level uses, in the order its faces
+/// first do, and those faces, a face that uses a vertex twice, or the
+/// vertices of a face before it, left out, as Blender's importer leaves it
+/// out.
+fn used_vertices(file: &mesh_file::Mesh) -> (Vec<u32>, Vec<[u32; 3]>) {
+    let mut seen = HashSet::new();
+    let faces: Vec<[u32; 3]> = file
+        .faces
+        .iter()
+        .copied()
+        .filter(|&[a, b, c]| a != b && b != c && a != c)
+        .filter(|face| {
+            let mut sorted = *face;
+            sorted.sort_unstable();
+            seen.insert(sorted)
+        })
+        .collect();
+    let mut is_used = HashSet::new();
+    let mut used: Vec<u32> = Vec::new();
+    for &vertex in faces.iter().flatten() {
+        if is_used.insert(vertex) {
+            used.push(vertex);
+        }
+    }
+    (used, faces)
+}
+
+/// The space of a mesh file's vertices in a part of `size`.
+pub fn file_space(file: &mesh_file::Mesh, size: [f32; 3]) -> Space {
+    let (used, _) = used_vertices(file);
+    space_of(file, &used, size)
+}
+
+fn space_of(file: &mesh_file::Mesh, used: &[u32], size: [f32; 3]) -> Space {
+    let mut low = [f64::INFINITY; 3];
+    let mut high = [f64::NEG_INFINITY; 3];
+    for &vertex in used {
+        for axis in 0..3 {
+            let value = f64::from(file.positions[vertex as usize][axis]);
+            low[axis] = low[axis].min(value);
+            high[axis] = high[axis].max(value);
+        }
+    }
+    Space {
+        centre: [0, 1, 2].map(|axis| (low[axis] + high[axis]) / 2.0),
+        scale: [0, 1, 2].map(|axis| {
+            let extent = high[axis] - low[axis];
+            if extent > 0.0 {
+                f64::from(size[axis]) / extent
+            } else {
+                1.0
+            }
+        }),
+    }
+}
+
+/// A skin's bone's frame at bind, its `CFrame`'s components, in its part's
+/// space: its position put there as a vertex is, its rotation as it is.
+pub fn record_frame(cframe: &[f32; 12], space: &Space) -> Frame {
+    let value = |at: usize| f64::from(cframe[at]);
+    let rotation = [0, 1, 2].map(|row| [0, 1, 2].map(|column| value(row * 3 + column)));
+    let is_finite = cframe.iter().all(|value| value.is_finite());
+    Frame {
+        rotation: if is_finite && math::determinant(&rotation) > 0.0 {
+            math::rotation_of(&rotation).unwrap_or(math::IDENTITY)
+        } else {
+            math::IDENTITY
+        },
+        position: [0, 1, 2].map(|axis| {
+            let position = if is_finite { value(9 + axis) } else { 0.0 };
+            shapes::exact((position - space.centre[axis]) * space.scale[axis])
+        }),
+    }
+}
+
+/// A frame as a skin's bone's `CFrame` components.
+pub fn record_values(frame: &Frame) -> [f32; 12] {
+    let mut values = [0.0f32; 12];
+    for row in 0..3 {
+        for column in 0..3 {
+            values[row * 3 + column] = frame.rotation[row][column] as f32;
+        }
+        values[9 + row] = frame.position[row] as f32;
+    }
+    values
 }
 
 /// A node's place, a part's being where its joint puts it.
@@ -597,45 +888,21 @@ pub fn file_extent(file: &mesh_file::Mesh) -> Vec3 {
 /// Parts). A face that uses a vertex twice, or the vertices of a face
 /// before it, is left out, as Blender's importer leaves it out.
 pub fn file_geometry(file: &mesh_file::Mesh, size: [f32; 3]) -> shapes::Mesh {
-    let mut seen = HashSet::new();
-    let faces: Vec<[u32; 3]> = file
-        .faces
+    file_geometry_with_points(file, size).0
+}
+
+/// [`file_geometry`], and the file's vertex of each of its points.
+pub fn file_geometry_with_points(
+    file: &mesh_file::Mesh,
+    size: [f32; 3],
+) -> (shapes::Mesh, Vec<u32>) {
+    let (used, faces) = used_vertices(file);
+    let index_of: HashMap<u32, usize> = used
         .iter()
-        .copied()
-        .filter(|&[a, b, c]| a != b && b != c && a != c)
-        .filter(|face| {
-            let mut sorted = *face;
-            sorted.sort_unstable();
-            seen.insert(sorted)
-        })
+        .enumerate()
+        .map(|(at, &vertex)| (vertex, at))
         .collect();
-    // The vertices the faces use, in the order they first do.
-    let mut index_of: HashMap<u32, usize> = HashMap::new();
-    let mut used: Vec<u32> = Vec::new();
-    for &vertex in faces.iter().flatten() {
-        index_of.entry(vertex).or_insert_with(|| {
-            used.push(vertex);
-            used.len() - 1
-        });
-    }
-    let mut low = [f64::INFINITY; 3];
-    let mut high = [f64::NEG_INFINITY; 3];
-    for &vertex in &used {
-        for axis in 0..3 {
-            let value = f64::from(file.positions[vertex as usize][axis]);
-            low[axis] = low[axis].min(value);
-            high[axis] = high[axis].max(value);
-        }
-    }
-    let scale = [0, 1, 2].map(|axis| {
-        let extent = high[axis] - low[axis];
-        if extent > 0.0 {
-            f64::from(size[axis]) / extent
-        } else {
-            1.0
-        }
-    });
-    let centre = [0, 1, 2].map(|axis| (low[axis] + high[axis]) / 2.0);
+    let Space { centre, scale } = space_of(file, &used, size);
     let positions: Vec<Vec3> = used
         .iter()
         .map(|&vertex| {
@@ -693,7 +960,7 @@ pub fn file_geometry(file: &mesh_file::Mesh, size: [f32; 3]) -> shapes::Mesh {
         }
         mesh.polygons.push(corners.to_vec());
     }
-    mesh.turned(&math::transpose(&BLENDER_TO_ROBLOX))
+    (mesh.turned(&math::transpose(&BLENDER_TO_ROBLOX)), used)
 }
 
 /// Whether a bone of the class is a joint's.
@@ -712,6 +979,10 @@ pub struct Hierarchy {
     pub children: Vec<Vec<usize>>,
     pub is_part_mesh: Vec<bool>,
     pub is_joint_bone: Vec<bool>,
+    /// The skinned part each joint's bone carries, whose mesh hangs from the
+    /// armature and not from it, and back.
+    pub skinned: HashMap<usize, usize>,
+    pub skin_bone: HashMap<usize, usize>,
 }
 
 impl Hierarchy {
@@ -721,6 +992,9 @@ impl Hierarchy {
     pub fn carried(&self, bone: usize) -> Option<usize> {
         if self.kinds[bone] != scene::Kind::Bone {
             return None;
+        }
+        if let Some(&part) = self.skinned.get(&bone) {
+            return Some(part);
         }
         let mut parts = self.children[bone]
             .iter()
@@ -752,6 +1026,12 @@ impl Hierarchy {
 
     /// What a part's mesh hangs from.
     fn link(&self, part: usize) -> Link {
+        if let Some(&bone) = self.skin_bone.get(&part) {
+            return Link::Joint {
+                bone,
+                from: self.part_above(bone),
+            };
+        }
         let Some(parent) = self.parents[part] else {
             return Link::Root;
         };
@@ -786,6 +1066,11 @@ pub struct PartMesh {
     pub size: Vec3,
     pub mesh: Vec<u8>,
     pub hash: String,
+    /// Whether the mesh file is a skinned one.
+    pub is_skinned: bool,
+    /// Whether its skin is the one the FBX was written with, which a mesh
+    /// with no skin always is.
+    pub is_skin_unchanged: bool,
 }
 
 /// What the reader knows of the file for the native pass.
@@ -1088,7 +1373,8 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
             Some(Variant::CFrame(cframe)) => Some(cframe),
             _ => None,
         };
-        let is_unchanged = scene.stored_hashes.get(&part) == Some(&mesh.hash);
+        let is_unchanged =
+            scene.stored_hashes.get(&part) == Some(&mesh.hash) && mesh.is_skin_unchanged;
         let is_mesh_part = is_a(part, "MeshPart");
         let instance = dom.get_by_ref_mut(referent).unwrap();
         let resolved = &resolved[&part];
@@ -1178,6 +1464,9 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
                 }
             }
         }
+        instance
+            .properties
+            .insert("HasSkinnedMesh".into(), Variant::Bool(mesh.is_skinned));
         let id = scene.ids.get(&part).copied().unwrap_or_default();
         files.push(MeshFile {
             name: format!("{id}.MeshContent.mesh"),

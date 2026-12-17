@@ -12,7 +12,7 @@ use super::{
     mesh, mesh_file, model as model_file, names, native,
     scene::{Kind, Object, Objects},
     schema::{self, Known, Schema},
-    shapes, takes,
+    shapes, skins, takes,
     to_model::{self, BLENDER_TO_ROBLOX, CENTIMETRES_PER_STUD, HALF_TURN_Y},
     tree::{AssetKey, Assets},
     writer::{self, Node, Value},
@@ -546,7 +546,28 @@ pub fn nodes_with_assets(
             instance(index).name
         );
     }
-    let layout = native::layout(dom, &referents, &parents, &plan, database);
+    // Each MeshPart's skinned mesh file, its skin read.
+    let mut skinned: HashMap<usize, mesh_file::Mesh> = HashMap::new();
+    for index in 0..count {
+        let Some(made) = shapes::of(database, instance(index)) else {
+            continue;
+        };
+        let uri = mesh_uri(instance(index));
+        if !made.is_placeholder || uri.is_empty() {
+            continue;
+        }
+        let Some(bytes) = assets.0.get(&AssetKey::Uri(uri.to_owned())) else {
+            continue;
+        };
+        if let Some(file) = read_mesh_file(&mut mesh_files, uri, bytes)
+            && file.skin.is_some()
+        {
+            skinned.insert(index, file);
+        }
+    }
+    let layout = native::layout(dom, &referents, &parents, &plan, &skinned, database);
+    let skin_of: HashMap<usize, &native::SkinLayout> =
+        layout.skins.iter().map(|skin| (skin.part, skin)).collect();
     let take_list = takes::place(dom, &chosen, &walked, &layout);
     let take_of: HashMap<usize, &takes::Take> =
         take_list.iter().map(|take| (take.node, take)).collect();
@@ -663,6 +684,12 @@ pub fn nodes_with_assets(
     for node in (0..all).filter(|&node| !is_bone(node) && !is_material(node)) {
         *name_counts.entry(node_names[node].as_str()).or_default() += 1;
     }
+    let mut bone_name_counts: HashMap<&str, usize> = HashMap::new();
+    for node in (0..all).filter(|&node| is_bone(node)) {
+        *bone_name_counts
+            .entry(node_names[node].as_str())
+            .or_default() += 1;
+    }
     let mut material_name_counts: HashMap<String, usize> = HashMap::new();
     for material in &materials {
         *material_name_counts
@@ -707,6 +734,16 @@ pub fn nodes_with_assets(
         })
         .collect();
     let is_part_index = |index: usize| index < count && is_part(database, &instance(index).class);
+    let is_under_skin = |node: usize| {
+        let mut at = Some(node);
+        while let Some(found) = at {
+            if skin_of.contains_key(&found) {
+                return true;
+            }
+            at = layout.nodes[found].parent;
+        }
+        false
+    };
 
     let mut schemas: Vec<Schema> = vec![Schema::new(); roots.len()];
     let mut next_id = 1000i64;
@@ -717,6 +754,7 @@ pub fn nodes_with_assets(
     let mut objects = Vec::new();
     let mut connections = Vec::new();
     let mut fbx_ids = vec![0i64; all];
+    let mut geometry_ids = vec![0i64; all];
     let mut root_models = Vec::new();
     let mut attribute_count = 0;
     let mut geometry_count = 0;
@@ -761,6 +799,11 @@ pub fn nodes_with_assets(
                     &instance.name,
                     material_name_counts[&node_names[node]] > 1,
                 )
+            } else if is_bone(node) {
+                names::is_changed_by_blender(
+                    &instance.name,
+                    bone_name_counts[node_names[node].as_str()] > 1,
+                )
             } else {
                 names::is_changed_by_blender(
                     &instance.name,
@@ -770,8 +813,13 @@ pub fn nodes_with_assets(
             if layout_node.is_joint() || is_renamed {
                 customs.push((NAME.to_owned(), Custom::Text(instance.name.clone())));
             }
-            // A material has no FBX parent, so its parent is always named.
-            if is_material(node) || layout.fallback(node, &is_part_index) != walk.parent {
+            // A material has no FBX parent, and Blender writes a skinned
+            // mesh at the top of the file, so their parents, and those of
+            // the nodes under a skinned mesh, are always named.
+            if is_material(node)
+                || is_under_skin(node)
+                || layout.fallback(node, &is_part_index) != walk.parent
+            {
                 let parent = walk
                     .parent
                     .map_or(Ok(0), |parent| i32::try_from(parent + 1))?;
@@ -795,11 +843,20 @@ pub fn nodes_with_assets(
                         if let Some((key, bytes)) = mesh_file_of(uri) {
                             used_assets.insert(key);
                             if let Some(file) = read_mesh_file(&mut mesh_files, uri, bytes) {
-                                if file.is_skinned {
+                                if let Some(skin) = skin_of.get(&node) {
+                                    let (_, points) =
+                                        native::file_geometry_with_points(&file, size);
+                                    customs.extend(skin_customs(&file, skin, &points));
+                                } else if file.is_skinned {
+                                    let why = if file.skin.is_some() {
+                                        "a weld holds it, and a skin hangs from an armature"
+                                    } else {
+                                        "its skin can't be read"
+                                    };
                                     warn!(
                                         "{path}'s mesh ({uri}) is skinned, and the FBX doesn't \
-                                         hold a skin yet: its geometry is at rest, and a new mesh \
-                                         made of it in Blender has no skin"
+                                         hold its skin as {why}: its geometry is at rest, and a \
+                                         new mesh made of it in Blender has no skin"
                                     );
                                 }
                                 if file.faces_left_out > 0 {
@@ -1063,6 +1120,7 @@ pub fn nodes_with_assets(
             native::Kind::Mesh(_) | native::Kind::Card(_) => {
                 let (geometry_name, mesh) = geometry.expect("a mesh has its geometry");
                 let geometry_id = new_id();
+                geometry_ids[node] = geometry_id;
                 objects.push(geometry_node(
                     geometry_id,
                     &geometry_name,
@@ -1118,6 +1176,77 @@ pub fn nodes_with_assets(
             native::Kind::Material => unreachable!("a material is written above"),
         }
     }
+
+    // The skins, each on its part's geometry.
+    let mut skins_written = skins::Written::default();
+    for skin in &layout.skins {
+        let part = skin.part;
+        let file = &skinned[&part];
+        let (_, points) =
+            native::file_geometry_with_points(file, native::size(database, instance(part)));
+        let file_skin = file
+            .skin
+            .as_ref()
+            .expect("a skinned part's file has its skin");
+        let part_world = layout.nodes[part].world;
+        // A cluster for each bone, in the order the skin first names it.
+        let mut cluster_of: HashMap<usize, usize> = HashMap::new();
+        let mut clusters: Vec<skins::ClusterOut> = Vec::new();
+        for (at, &bone) in skin.bones.iter().enumerate() {
+            cluster_of.entry(bone).or_insert_with(|| {
+                let link = if skin.is_linked[at] {
+                    part_world.mul(&skin.records[at])
+                } else {
+                    layout.nodes[bone].world
+                };
+                clusters.push(skins::ClusterOut {
+                    bone: fbx_ids[bone],
+                    link: to_file(&link, true),
+                    points: Vec::new(),
+                });
+                clusters.len() - 1
+            });
+        }
+        for (point, &vertex) in points.iter().enumerate() {
+            let mut weights: Vec<(usize, u32)> = Vec::new();
+            for &(bone, weight) in &file_skin.weights[vertex as usize] {
+                if weight == 0 {
+                    continue;
+                }
+                let cluster = cluster_of[&skin.bones[usize::from(bone)]];
+                match weights.iter_mut().find(|(found, _)| *found == cluster) {
+                    Some((_, sum)) => *sum += u32::from(weight),
+                    None => weights.push((cluster, u32::from(weight))),
+                }
+            }
+            for (cluster, weight) in weights {
+                clusters[cluster]
+                    .points
+                    .push((i32::try_from(point)?, f64::from(weight) / 255.0));
+            }
+        }
+        let mesh_world = to_file(&part_world, false);
+        let armature_world = to_file(&layout.nodes[skin.armature].world, false);
+        let mut pose = vec![
+            (fbx_ids[part], mesh_world),
+            (fbx_ids[skin.armature], armature_world),
+        ];
+        pose.extend(clusters.iter().map(|cluster| (cluster.bone, cluster.link)));
+        skins::write(
+            &skins::SkinOut {
+                name: node_names[part].clone(),
+                geometry: geometry_ids[part],
+                mesh_world,
+                armature_world,
+                clusters,
+                pose,
+            },
+            &mut new_id,
+            &mut skins_written,
+        );
+    }
+    objects.append(&mut skins_written.objects);
+    connections.append(&mut skins_written.connections);
 
     // The images, the materials and the textures that join them, and each
     // mesh's materials in the order of its slots.
@@ -1239,11 +1368,69 @@ pub fn nodes_with_assets(
             materials: materials.len(),
             textures: texture_count,
             videos: images.len(),
+            deformers: skins_written.deformers,
+            poses: skins_written.poses,
             takes: take_counts,
         },
         objects,
         connections,
     ))
+}
+
+/// A skinned part's mesh's `roblox_skin` and `roblox_skin_hash`: its file's
+/// bones, each record in the part's space, and the hash of the weights of
+/// the geometry's points, each the file's vertex of `points`.
+fn skin_customs(
+    file: &mesh_file::Mesh,
+    skin: &native::SkinLayout,
+    points: &[u32],
+) -> Vec<(String, Custom)> {
+    let file_skin = file
+        .skin
+        .as_ref()
+        .expect("a skinned part's file has its skin");
+    let stored: Vec<skins::Stored> = file_skin
+        .bones
+        .iter()
+        .enumerate()
+        .map(|(at, bone)| {
+            // The rotation as the file has it, the position the record's.
+            let mut record = bone.cframe;
+            for axis in 0..3 {
+                record[9 + axis] = skin.records[at].position[axis] as f32;
+            }
+            skins::Stored {
+                name: bone.name.clone(),
+                parent: bone
+                    .parent
+                    .map(|parent| file_skin.bones[usize::from(parent)].name.clone())
+                    .unwrap_or_default(),
+                cull_distance: bone.cull_distance,
+                is_linked: skin.is_linked[at],
+                record,
+            }
+        })
+        .collect();
+    let weights: Vec<Vec<(String, u8)>> = points
+        .iter()
+        .map(|&vertex| {
+            file_skin.weights[vertex as usize]
+                .iter()
+                .filter(|(_, weight)| *weight > 0)
+                .map(|&(bone, weight)| (file_skin.bones[usize::from(bone)].name.clone(), weight))
+                .collect()
+        })
+        .collect();
+    vec![
+        (
+            skins::SKIN.to_owned(),
+            Custom::Text(skins::write_stored(&stored)),
+        ),
+        (
+            skins::SKIN_HASH.to_owned(),
+            Custom::Text(skins::weights_hash(&weights)),
+        ),
+    ]
 }
 
 /// The instance at an index of the writer's walk.
@@ -1427,6 +1614,8 @@ struct Counts {
     materials: usize,
     textures: usize,
     videos: usize,
+    deformers: usize,
+    poses: usize,
     takes: TakeCounts,
 }
 
@@ -1459,6 +1648,8 @@ fn file_nodes(counts: Counts, objects: Vec<Node>, connections: Vec<Node>) -> Vec
                     + counts.materials
                     + counts.textures
                     + counts.videos
+                    + counts.deformers
+                    + counts.poses
                     + 2 * stacks
                     + takes.curve_nodes
                     + takes.curves) as i32)
@@ -1475,6 +1666,13 @@ fn file_nodes(counts: Counts, objects: Vec<Node>, connections: Vec<Node>) -> Vec
         .with(object_type("Material", counts.materials))
         .with(object_type("Texture", counts.textures))
         .with(object_type("Video", counts.videos));
+    let definitions = if counts.deformers == 0 {
+        definitions
+    } else {
+        definitions
+            .with(object_type("Deformer", counts.deformers))
+            .with(object_type("Pose", counts.poses))
+    };
     let definitions = if stacks == 0 {
         definitions
     } else {
@@ -1660,12 +1858,28 @@ pub fn read(
     let objects = &scene.objects;
     let count = objects.len();
     let studs = scene.unit_scale / CENTIMETRES_PER_STUD;
-    let world = scene.world()?;
-    let affines: Vec<Affine> = world
-        .rest
+    // Each node where its `Lcl` values put it, a bone posed off its bind
+    // pose's as it was exported (`docs/mapping.md`, Skinned meshes).
+    let affines: Vec<Affine> = scene
+        .placed()?
         .iter()
         .map(|affine| to_model::to_roblox(affine, studs))
         .collect();
+    // Each bone's world at bind, from the first cluster on it.
+    let frame_of = |affine: &Affine| Frame {
+        rotation: math::rotation_of(&affine.linear).unwrap_or(math::IDENTITY),
+        position: affine.translation,
+    };
+    let mut binds: HashMap<usize, Frame> = HashMap::new();
+    for object in objects {
+        for cluster in &object.clusters {
+            if let Some(link) = &cluster.link {
+                binds
+                    .entry(cluster.bone)
+                    .or_insert_with(|| frame_of(&to_model::to_roblox(link, studs)));
+            }
+        }
+    }
 
     // Each mesh with faces as a part's: its place and size from its frame
     // and bounds, its mesh file and its hash.
@@ -1854,7 +2068,42 @@ pub fn read(
                 .then(a.cmp(b))
         });
     }
+    // The skinned part each joint's bone carries: the one its Part1 names,
+    // whose mesh hangs from the armature.
+    let mut skinned: HashMap<usize, usize> = HashMap::new();
+    {
+        let mut part_of_id: HashMap<String, usize> = HashMap::new();
+        for &index in meshes.keys() {
+            if !objects[index].clusters.is_empty()
+                && let Some(Ok(id)) = infos[index].settings.get(ID).map(Raw::int)
+            {
+                part_of_id.insert(format!("#{id}"), index);
+            }
+        }
+        for (index, object) in objects.iter().enumerate() {
+            let is_joint_bone =
+                object.kind == Kind::Bone && native::is_joint_class(database, class_of(index));
+            let carries_mesh = children[index]
+                .iter()
+                .any(|&child| meshes.contains_key(&child));
+            if !is_joint_bone || carries_mesh {
+                continue;
+            }
+            let part1 = infos[index]
+                .values
+                .iter()
+                .find(|(name, _)| name == "Part1")
+                .and_then(|(_, raw)| raw.text().ok());
+            if let Some(&part) = part1.and_then(|part1| part_of_id.get(part1)) {
+                skinned.entry(index).or_insert(part);
+            }
+        }
+    }
+    let skin_bone: HashMap<usize, usize> =
+        skinned.iter().map(|(&bone, &part)| (part, bone)).collect();
     let hierarchy = native::Hierarchy {
+        skinned,
+        skin_bone,
         kinds: objects.iter().map(|object| object.kind).collect(),
         names: objects.iter().map(|object| object.name.clone()).collect(),
         parents: objects.iter().map(|object| object.parent).collect(),
@@ -2127,6 +2376,46 @@ pub fn read(
         });
     }
 
+    // A cluster's bone by the name a skin gives it: a `Bone`'s name, else
+    // its node's.
+    let bone_name = |bone: usize| -> String {
+        match names.get(&bone) {
+            Some(name) if schema::is_a(database, class_of(bone), "Bone") => name.clone(),
+            _ => names::without_number(&objects[bone].name).to_owned(),
+        }
+    };
+    // Each skinned mesh's stored skin, and the bones whose bind is still
+    // the record stored, which an export with the armature at rest writes
+    // as their place.
+    let mut stored_skins: HashMap<usize, Vec<skins::Stored>> = HashMap::new();
+    let mut is_bind_stored: HashSet<usize> = HashSet::new();
+    for (&index, mesh) in &meshes {
+        let Some(Ok(text)) = infos[index].settings.get(skins::SKIN).map(Raw::text) else {
+            continue;
+        };
+        let Some(stored) = skins::read_stored(text) else {
+            continue;
+        };
+        for cluster in &objects[index].clusters {
+            let Some(bind) = binds.get(&cluster.bone) else {
+                continue;
+            };
+            let name = bone_name(cluster.bone);
+            if let Some(record) = stored
+                .iter()
+                .find(|record| record.is_linked && record.name == name)
+                && skins::is_same_record(
+                    &skins::stored_frame(&record.record),
+                    &mesh.frame.inverse().mul(bind),
+                    scales[index].scale,
+                )
+            {
+                is_bind_stored.insert(cluster.bone);
+            }
+        }
+        stored_skins.insert(index, stored);
+    }
+
     let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
     let mut referents: HashMap<usize, Ref> = HashMap::new();
     let mut tree_roots = Vec::new();
@@ -2382,11 +2671,19 @@ pub fn read(
             let property = Ustr::from(place_property(place));
             let generic = generic_place(place, values.get(&property));
             let parent_world = parents[&index].map_or(Frame::IDENTITY, |parent| worlds[parent]);
-            if !agree_at(
-                &in_world(place, &generic, &parent_world),
-                &worlds[index],
-                above[index],
-            ) {
+            // A bone at its bind, where the generic value isn't, was exported
+            // with its armature at rest, so the generic value stands.
+            let is_at_bind = is_bind_stored.contains(&index)
+                && binds
+                    .get(&index)
+                    .is_some_and(|bind| agree_at(bind, &worlds[index], above[index]));
+            if !is_at_bind
+                && !agree_at(
+                    &in_world(place, &generic, &parent_world),
+                    &worlds[index],
+                    above[index],
+                )
+            {
                 let native = match place {
                     Place::Attachment => parent_world.inverse().mul(&worlds[index]),
                     Place::Part | Place::Model => worlds[index],
@@ -2466,6 +2763,80 @@ pub fn read(
         );
         held_images.insert(index, items);
     }
+    // Each skinned part's mesh file, of its clusters.
+    let mut skinned_parts: Vec<usize> = meshes
+        .keys()
+        .copied()
+        .filter(|&index| {
+            !objects[index].clusters.is_empty()
+                && schema::is_a(database, class_of(index), "MeshPart")
+        })
+        .collect();
+    skinned_parts.sort_unstable();
+    for index in skinned_parts {
+        let object = &objects[index];
+        let failed = || format!("Failed to read the mesh {}", object.name);
+        let Some(shape) = to_model::shape(object, &affines[index]).with_context(failed)? else {
+            continue;
+        };
+        let clusters: Vec<skins::ClusterIn> = object
+            .clusters
+            .iter()
+            .map(|cluster| {
+                let mut ancestors = Vec::new();
+                let mut at = objects[cluster.bone].parent;
+                while let Some(above) = at
+                    && objects[above].kind == Kind::Bone
+                    && ancestors.len() <= count
+                {
+                    ancestors.push(bone_name(above));
+                    at = objects[above].parent;
+                }
+                skins::ClusterIn {
+                    name: bone_name(cluster.bone),
+                    ancestors,
+                    link: binds
+                        .get(&cluster.bone)
+                        .copied()
+                        .unwrap_or(worlds[cluster.bone]),
+                    weights: cluster.weights.clone(),
+                }
+            })
+            .collect();
+        let stored = stored_skins.get(&index);
+        if stored.is_none() && infos[index].settings.contains_key(skins::SKIN) {
+            warn!(
+                "{}'s {} isn't as rbx-fbx writes it, so its skin's bones are its clusters'",
+                object.name,
+                skins::SKIN
+            );
+        }
+        let stored_hash = match infos[index].settings.get(skins::SKIN_HASH).map(Raw::text) {
+            Some(Ok(text)) => Some(text),
+            _ => None,
+        };
+        let mesh = meshes.get_mut(&index).expect("a skinned part has its mesh");
+        let read = skins::read(&skins::ReadSkin {
+            name: names.get(&index).map_or("", String::as_str),
+            triangles: &shape.triangles,
+            points: &shape.points,
+            frame: mesh.frame,
+            clusters: &clusters,
+            stored: stored.map(Vec::as_slice),
+            stored_hash,
+            scale: scales[index].scale,
+        });
+        if read.unweighted > 0 {
+            warn!(
+                "{} of {}'s vertices have no weight, so its own bone moves them",
+                read.unweighted, object.name
+            );
+        }
+        mesh.mesh = read.bytes;
+        mesh.is_skinned = true;
+        mesh.is_skin_unchanged = read.is_unchanged;
+    }
+
     let files = native::read(
         &native::ReadScene {
             hierarchy: &hierarchy,
@@ -2543,6 +2914,8 @@ pub fn part_mesh(
         size: shape.size,
         mesh: mesh::write(&shape.triangles),
         hash: shapes::hash(&triangles),
+        is_skinned: false,
+        is_skin_unchanged: true,
     }))
 }
 

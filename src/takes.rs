@@ -95,7 +95,7 @@ pub fn choose(
         return (Vec::new(), None);
     }
     let plan = looks::plan(dom, &referents, &parents, database);
-    let layout = native::layout(dom, &referents, &parents, &plan, database);
+    let layout = native::layout(dom, &referents, &parents, &plan, &HashMap::new(), database);
     let armatures = Armatures::new(&layout, walked.len());
 
     let mut chosen = Vec::new();
@@ -209,7 +209,7 @@ pub fn place<'a>(
             *name_counts.entry(instance.name.as_str()).or_default() += 1;
         }
     }
-    let bone_of_part = |part: Ref| layout.nodes[index_of[&part]].parent.unwrap();
+    let bone_of_part = |part: Ref| layout.bone_of[index_of[&part]].unwrap();
     let mut takes: Vec<Take> = chosen
         .iter()
         .map(|chosen| {
@@ -280,8 +280,9 @@ fn descendants(dom: &WeakDom, referent: Ref) -> Vec<Ref> {
 struct Armatures<'a> {
     layout: &'a Layout,
     count: usize,
-    /// Each bone's part: the part a joint's bone carries, or the root part
-    /// of a root bone.
+    /// Each bone's part: the part a joint's bone carries, the root part of a
+    /// root bone, or a `Bone`'s own instance, which a pose names as it does
+    /// a part.
     part_of: HashMap<usize, usize>,
     /// Each armature's root bone.
     root_bone: HashMap<usize, usize>,
@@ -296,7 +297,11 @@ impl<'a> Armatures<'a> {
             if !is_bone(node) {
                 continue;
             }
+            let is_own = node < count && layout.bone_of[node] == Some(node);
             let part = layout_node.carries.or_else(|| {
+                if is_own {
+                    return Some(node);
+                }
                 (0..count).find(|&part| {
                     layout.nodes[part].parent == Some(node)
                         && matches!(layout.nodes[part].kind, native::Kind::Mesh(_))

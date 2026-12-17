@@ -75,6 +75,7 @@ mod scene;
 mod schema;
 mod sequence;
 mod shapes;
+mod skins;
 mod takes;
 mod to_model;
 mod tree;
@@ -700,6 +701,8 @@ mod mesh_file_tests;
 mod model_tests;
 #[cfg(test)]
 mod parts_tests;
+#[cfg(test)]
+mod skins_tests;
 #[cfg(test)]
 mod takes_tests;
 #[cfg(test)]
