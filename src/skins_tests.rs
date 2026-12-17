@@ -36,16 +36,16 @@ fn turned(position: [f32; 3], degrees: f32) -> CFrame {
 
 /// A skin's bone: its name, its parent and its record's position, turned
 /// about Y by `degrees`.
-struct BoneOf {
-    name: &'static str,
-    parent: Option<u16>,
-    position: [f32; 3],
-    degrees: f32,
+pub(super) struct BoneOf {
+    pub name: &'static str,
+    pub parent: Option<u16>,
+    pub position: [f32; 3],
+    pub degrees: f32,
 }
 
 /// A box from -`half` to `half` as a skinned mesh file, each corner's
 /// weights by its position.
-fn skinned_box(
+pub(super) fn skinned_box(
     half: [f64; 3],
     bones: &[BoneOf],
     weights_of: impl Fn([f64; 3]) -> mesh::Envelope,

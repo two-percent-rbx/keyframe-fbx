@@ -415,7 +415,7 @@ fn a_primitive_scaled_and_a_ribbon_widened_in_blender_come_back_as_edited() {
 
 static WARNINGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
-struct Capture;
+pub(super) struct Capture;
 
 impl log::Log for Capture {
     fn enabled(&self, _: &log::Metadata) -> bool {
@@ -432,7 +432,7 @@ impl log::Log for Capture {
 }
 
 /// The warnings so far that name `name`.
-fn warnings_about(name: &str) -> Vec<String> {
+pub(super) fn warnings_about(name: &str) -> Vec<String> {
     WARNINGS
         .lock()
         .unwrap()
