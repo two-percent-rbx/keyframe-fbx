@@ -905,6 +905,9 @@ pub struct ReadLooks<'s, 'a> {
     pub held: &'s HashMap<usize, BTreeMap<String, Held>>,
     /// The files beside the FBX, by the names its images have.
     pub beside: &'s BTreeMap<String, Vec<u8>>,
+    /// How noisy each node's place is, by the distance of it and its
+    /// ancestors from the origin.
+    pub noise: &'s [generic::Noise],
 }
 
 impl<'a> ReadLooks<'_, 'a> {
@@ -1158,6 +1161,7 @@ fn read_primitive(
         vector(instance, "Scale", 1.0),
         vector(instance, "Offset", 0.0),
     );
+    let noise = scene.noise.get(node).copied().unwrap_or_default();
     let expected = math::add(&frame.position, &math::mul_vec(&frame.rotation, &offset));
     let moved = math::mul_vec(
         &math::transpose(&frame.rotation),
@@ -1166,11 +1170,12 @@ fn read_primitive(
     let mut new_scale = scale;
     let mut new_offset = offset;
     for axis in 0..3 {
-        let native_scale = mesh.size[axis] / f64::from(size[axis]);
-        if !native::agree_number(native_scale, scale[axis].abs()) {
-            new_scale[axis] = native_scale.copysign(scale[axis]);
+        let native_size = mesh.size[axis];
+        let generic_size = f64::from(size[axis]) * scale[axis].abs();
+        if !generic::agree_near(native_size, generic_size, noise) {
+            new_scale[axis] = (native_size / f64::from(size[axis])).copysign(scale[axis]);
         }
-        if !native::agree_number(offset[axis] + moved[axis], offset[axis]) {
+        if !generic::agree_near(moved[axis], 0.0, noise) {
             new_offset[axis] = offset[axis] + moved[axis];
         }
     }
@@ -1201,13 +1206,36 @@ fn read_ribbon(
     for corner in geometry.triangles.iter().flatten() {
         points.insert(corner.vertex, corner.position);
     }
+    let name = dom
+        .get_by_ref(referent)
+        .map(|instance| instance.name.clone())
+        .unwrap_or_default();
     let Some(&last) = points.keys().last() else {
         return Ok(());
     };
-    if last < 3 || last % 2 == 0 {
+    if last < 3 || last % 2 == 0 || points.len() != last + 1 {
+        log::warn!(
+            "{name}'s ribbon has {} vertices where it was written in rings of two, so its edit is \
+             left out",
+            points.len()
+        );
         return Ok(());
     }
+    let positions: Vec<Vec3> = points.values().copied().collect();
+    if scene.stored_hashes.get(&node) != Some(&cards::ribbon_hash(&positions)) {
+        log::warn!(
+            "{name}'s ribbon was edited in Blender beyond its widths, and a ribbon's course is the \
+             library's, so the edit is left out"
+        );
+    }
     let linear = scene.affines[node].linear;
+    let noise = generic::Noise {
+        scale: points
+            .values()
+            .flatten()
+            .fold(0.0f64, |largest, value| largest.max(value.abs())),
+        is_through_bone: false,
+    };
     let width = |first: usize, second: usize| -> Option<f64> {
         let across = math::sub(points.get(&second)?, points.get(&first)?);
         Some(math::length(&math::mul_vec(&linear, &across)))
@@ -1227,7 +1255,7 @@ fn read_ribbon(
         )
         .abs()
         .max(0.001);
-        if !native::agree_number(native, generic) {
+        if !generic::agree_near(native, generic, noise) {
             instance
                 .properties
                 .insert(property.into(), Variant::Float32(native as f32));

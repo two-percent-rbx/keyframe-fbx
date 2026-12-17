@@ -185,6 +185,16 @@ fn coordinate_tolerance(a: &Frame, b: &Frame, noise: Noise) -> f64 {
     (steps * f64::from(largest.next_up() - largest)).max(NOISE_FLOOR)
 }
 
+/// Whether two numbers read from a place are one within float32 noise: four
+/// steps (sixteen through a bone) at the size of the largest of them and of
+/// the noise's scale, so a number worked out far from the origin is allowed
+/// the noise of the distance, and at least `NOISE_FLOOR`.
+pub fn agree_near(a: f64, b: f64, noise: Noise) -> bool {
+    let steps = if noise.is_through_bone { 16.0 } else { 4.0 };
+    let largest = a.abs().max(b.abs()).max(noise.scale.abs()) as f32;
+    (a - b).abs() <= (steps * f64::from(largest.next_up() - largest)).max(NOISE_FLOOR)
+}
+
 /// Whether two places' turns are one, within 0.000005 radians.
 fn is_same_turn(a: &Frame, b: &Frame) -> bool {
     let turn = math::mul(&math::transpose(&a.rotation), &b.rotation);
@@ -940,7 +950,12 @@ pub fn nodes_with_assets(
                              MeshContent ({content}), which is kept"
                         );
                     }
-                    customs.push((MESH_HASH.to_owned(), Custom::Text(native::hash(&mesh))));
+                    let hash = if card == Card::Beam {
+                        cards::ribbon_hash(&mesh.positions)
+                    } else {
+                        native::hash(&mesh)
+                    };
+                    customs.push((MESH_HASH.to_owned(), Custom::Text(hash)));
                     geometry = Some((format!("#{}", node + 1), mesh));
                 }
                 _ => {}
@@ -3023,6 +3038,7 @@ pub fn read(
             referents: &referents,
             worlds: &worlds,
             parents: &parents,
+            noise: &scales,
         },
         &mut dom,
         database,
@@ -3043,6 +3059,7 @@ pub fn read(
             ids: &ids,
             held: &held_images,
             beside,
+            noise: &scales,
         },
         &mut dom,
         database,

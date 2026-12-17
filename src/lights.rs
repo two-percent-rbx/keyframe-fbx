@@ -6,6 +6,7 @@
 
 use super::{
     export::{object_name, p, properties},
+    generic::{self, Noise},
     looks,
     math::{self, Frame, Mat3, Vec3},
     native,
@@ -376,6 +377,8 @@ pub struct ReadLights<'a, 'b> {
     pub worlds: &'a [Frame],
     /// Each instance's parent, by node.
     pub parents: &'a HashMap<usize, Option<usize>>,
+    /// How noisy each node's place is.
+    pub noise: &'a [Noise],
 }
 
 /// The first number of a light's or camera's attribute of the class, as a
@@ -455,11 +458,12 @@ fn read_light(
         }
     }
     let expected = light_frame(&parent_frame, kind, face, size);
+    let noise = scene.noise.get(node).copied().unwrap_or_default();
     let is_moved = expected
         .position
         .iter()
         .zip(&own.position)
-        .any(|(a, b)| (a - b).abs() > 0.001);
+        .any(|(a, b)| !generic::agree_near(*a, *b, noise));
     if is_moved {
         warn!(
             "{name} was moved in Blender, and a light has no place of its own, so it stays where \

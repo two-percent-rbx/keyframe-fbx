@@ -318,6 +318,29 @@ fn ribbon(instance: &Instance, ends: &Ends) -> shapes::Mesh {
     mesh
 }
 
+/// The hash of a ribbon's centreline: the middles of its rings, in order.
+/// A ribbon's widths are edited natively, so its mesh hash leaves them out
+/// and sees an edit to where it runs.
+pub fn ribbon_hash(positions: &[Vec3]) -> String {
+    let middles: Vec<Vec3> = positions
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|[first, second]| math::scale(&math::add(first, second), 0.5))
+        .collect();
+    let triangles: Vec<[(Vec3, [f64; 2]); 3]> = middles
+        .windows(2)
+        .map(|pair| {
+            [
+                (pair[0], [0.0; 2]),
+                (pair[1], [0.0; 2]),
+                (pair[1], [0.0; 2]),
+            ]
+        })
+        .collect();
+    shapes::hash(&triangles)
+}
+
 /// A trail's quad: the two attachments and the points a stud behind them
 /// along the first's Z axis.
 fn trail(ends: &Ends) -> shapes::Mesh {

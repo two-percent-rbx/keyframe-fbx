@@ -412,3 +412,68 @@ fn a_primitive_scaled_and_a_ribbon_widened_in_blender_come_back_as_edited() {
     assert!((number_of(&tree, &["Start", "Arc"], "Width0") - 4.0).abs() < 1e-3);
     assert!((number_of(&tree, &["Start", "Arc"], "Width1") - 0.5).abs() < 1e-3);
 }
+
+static WARNINGS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+struct Capture;
+
+impl log::Log for Capture {
+    fn enabled(&self, _: &log::Metadata) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record) {
+        if record.level() == log::Level::Warn {
+            WARNINGS.lock().unwrap().push(record.args().to_string());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+/// The warnings so far that name `name`.
+fn warnings_about(name: &str) -> Vec<String> {
+    WARNINGS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|warning| warning.contains(name))
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn a_ribbon_edited_along_its_course_is_left_out_with_a_warning() {
+    let _ = log::set_logger(&Capture);
+    log::set_max_level(log::LevelFilter::Warn);
+    let (dom, model) = generated();
+    let mut nodes = super::generic::nodes(&dom, &[model], super::tree_tests::bundled()).unwrap();
+    let Value::I32(id) = property(model_named(&mut nodes, "Arc"), super::generic::ID).props[4]
+    else {
+        panic!("roblox_id is an int")
+    };
+    let geometry = super::tree_tests::section(&mut nodes, "Objects")
+        .iter_mut()
+        .find(|node| {
+            node.name == "Geometry" && super::tree_tests::name_of(node) == format!("#{id}")
+        })
+        .unwrap();
+    let Value::F64Array(points) = &mut geometry
+        .children
+        .iter_mut()
+        .find(|child| child.name == "Vertices")
+        .unwrap()
+        .props[0]
+    else {
+        panic!("a mesh's vertices are doubles")
+    };
+    // The middle rings, moved up Blender's Z.
+    for vertex in 4..8 {
+        points[vertex * 3 + 2] += 1.5;
+    }
+    let tree = read_back(&nodes);
+    assert_eq!(number_of(&tree, &["Start", "Arc"], "Width0"), 2.0);
+    assert_eq!(number_of(&tree, &["Start", "Arc"], "Width1"), 0.5);
+    let found = warnings_about("Arc's ribbon was edited");
+    assert_eq!(found.len(), 1, "{found:?}");
+}

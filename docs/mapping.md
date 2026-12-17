@@ -1129,13 +1129,20 @@ warns when written and keeps the generic `FieldOfView`; the clip planes are igno
 imports as `hide_viewport` and keeps (run: every such part came back hidden, every other not). The shapes:
 `Torso`, `Brick`, `BlockMesh` a block; `Sphere` a ball; `Wedge`, `RightAngleRamp`, `CornerWedge` the part shapes of
 those names; `Cylinder`, `Head`, `CylinderMesh` a cylinder along Y; `Prism` and `ParallelRamp` a triangular prism, its
-ridge along X over the middle of the top; `Pyramid` a square pyramid. **Inferred**: Roblox's own `Head`, `Prism`,
-`Pyramid`, `ParallelRamp` and `RightAngleRamp` meshes weren't read, so these are the nearest shape. The mesh's bounds
+ridge along X over the middle of the top; `Pyramid` a square pyramid. `Prism`, `Pyramid`, `ParallelRamp`,
+`RightAngleRamp` and `CornerWedge` are deprecated `MeshType`s (the `MeshType` enum's documentation page), kept for old
+places, and their shapes here are **inferred** from their names, as Roblox's own meshes weren't read. `Head` and `Torso`
+are **approximations**: Roblox's head is a rounded cylinder and its torso tapers, where these are a plain cylinder and
+a box. **Unverified in Studio: `MeshType` `Cylinder` is drawn along Y here, like `CylinderMesh`**; a `Cylinder` part runs
+along X, and Roblox's `SpecialMesh` `Cylinder` may too. The Studio open at the time held another place, not a
+fresh Baseplate, so nothing was inserted or looked at; it is a one-line change in `mesh_type_shape` (`src/cards.rs`) once
+seen. The mesh's bounds
 are the size exactly (run: a sphere, pyramid, prism, wedge, corner wedge, brick, torso, head, cylinder and `BlockMesh`
-each had the extents of `Size` times `Scale`, and the offset was the middle of the bounds). Coming back, an unedited
-hash leaves the card alone; where the hash is unchanged and the size or middle of the bounds differ, `Scale` is the
+each had the extents of `Size` times `Scale`, and the offset was the middle of the bounds). Coming back, a changed
+hash is warned of and left out; where the hash is unchanged and the size or middle of the bounds differ, `Scale` is the
 bounds over the part's `Size` and `Offset` the generic one moved by the difference, each axis that agrees with the
-generic value keeping it. Scaling the card's object scales about the part's middle, so `Offset` scales with it: an object
+generic value keeping it. Each comparison allows the noise of the card's distance from the origin, as a part's place is
+compared (a sphere or a head turned 23 degrees at (5000, 50, 3500) comes back with no `Offset` through Blender; run). Scaling the card's object scales about the part's middle, so `Offset` scales with it: an object
 scaled 2 on Blender's X changed `Scale` x by 2 and `Offset` x by 2 (run). A change to the shape (an edit of vertices
 that isn't a scale) is warned of and left out, as before.
 
@@ -1148,7 +1155,14 @@ is the quad of its two attachments and the points a stud behind them along the f
 at rest). Where either attachment isn't in the tree, either is the one-stud quad of before. Coming back, `Width0` and
 `Width1` are the first ring's and last ring's width where either differs from the generic one (run: the first ring's
 two vertices pulled apart in Blender gave a new `Width0`, with `Width1` unchanged; the node scaled 1.5 across, edited in
-the FBX, gave both widths 1.5 times); the curve, the segments and a `Trail`'s card are ignored. Run: unedited, both come back exactly.
+the FBX, gave both widths 1.5 times); the curve and the segments are ignored, and a ribbon edited along its course (the middles of its rings moved, or its
+vertices added) is warned of and left out: a `Beam`'s `roblox_mesh_hash` is the hash of the middles of its rings, so
+a width edit that keeps the middles doesn't change it. A `Trail`'s card is ignored, with the warning of a card's edit.
+Run: unedited, both come back exactly, at (5000, 50, 3500) too.
+
+Lights, cameras and ribbons far from the origin: a light's `is_moved` and a card's reads allow the noise of the distance
+of its place and its ancestors', as parts' do. Run: a model of 11 lights and 6 cameras and one of 11 primitives, 3 beams
+and parts, at (1000, 50, 700) and (5000, 50, 3500), came back with no difference, directly and through Blender.
 
 **`CharacterMesh`.** A card as a file mesh is (the mesh file for `MeshContent`, centred on its bounds, a placeholder box
 where none was given), hanging from the R6 part its `BodyPart` names (`Head`, `Torso`, `Left Arm`, `Right Arm`,
