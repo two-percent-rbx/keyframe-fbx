@@ -434,7 +434,7 @@ fn three_parts_and(
             name,
             dom.insert(
                 model,
-                part("Part", name, turned([index as f32 * 3.0, 1.0, 0.0], 0.0)),
+                part("Part", name, turned([index as f32 * 3.0, 0.0, 0.0], 0.0)),
             ),
         );
     }
@@ -1048,6 +1048,60 @@ fn the_legacy_joints_the_vehicle_seat_and_the_camera_come_back_the_same_through_
             &fbx_to_tree(&twice, &BTreeMap::new(), "unused").unwrap(),
         );
     }
+}
+
+#[test]
+fn two_places_near_the_origin_agree_within_the_floor() {
+    let at = |x: f64| super::math::Frame {
+        rotation: super::math::IDENTITY,
+        position: [x, 0.0, -0.0],
+    };
+    let noise = generic::Noise::default();
+    assert!(generic::agree_at(&at(0.0), &at(-0.0), noise));
+    assert!(generic::agree_at(&at(0.0), &at(-6.8e-21), noise));
+    assert!(generic::agree_at(&at(0.0), &at(0.000_009), noise));
+    assert!(!generic::agree_at(&at(0.0), &at(0.000_02), noise));
+    assert!(!generic::agree_at(&at(0.0), &at(0.001), noise));
+}
+
+/// `A`, `B` and `C` jointed by a `Motor6D` and a `Motor` from `A`, the root,
+/// which `at` puts at the origin, or at -0.0, through Blender twice.
+fn assert_an_assembly_at_the_origin_comes_back_the_same(at: [f32; 3]) {
+    let (dom, model) = three_parts_and(
+        &[("Motor6D", "AB", "A", "B"), ("Motor", "AC", "A", "C")],
+        |dom, model| {
+            let root = child(dom, model, &["A"]);
+            dom.get_by_ref_mut(root)
+                .unwrap()
+                .properties
+                .insert("CFrame".into(), turned(at, 0.0).into());
+        },
+    );
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    let once = through_blender(&fbx);
+    assert_same(
+        &dom,
+        model,
+        &fbx_to_tree(&once, &BTreeMap::new(), "unused").unwrap(),
+    );
+    let twice = through_blender(&once);
+    assert_same(
+        &dom,
+        model,
+        &fbx_to_tree(&twice, &BTreeMap::new(), "unused").unwrap(),
+    );
+}
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn an_assembly_whose_root_is_at_the_origin_comes_back_the_same_through_blender() {
+    assert_an_assembly_at_the_origin_comes_back_the_same([0.0, 0.0, 0.0]);
+}
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn an_assembly_whose_root_is_at_minus_zero_comes_back_the_same_through_blender() {
+    assert_an_assembly_at_the_origin_comes_back_the_same([-0.0, 0.0, -0.0]);
 }
 
 #[test]

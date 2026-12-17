@@ -1381,10 +1381,25 @@ are within float32 noise: a place when each coordinate is within four float32 st
 coordinate of the two places and of the places of the FBX ancestors it was worked out through (a place under one far
 from the origin is as noisy as that one, even where it is near the origin itself), or sixteen steps where a bone is
 among those ancestors (Blender rebuilds a bone from its head, tail and roll in float32: a jointed part 6.6 studs out
-came back 2.5e-6 studs off its joint, about five steps, run in slice 2), a turn within 0.000005 radians (the exact level of [`conversion.md`](conversion.md),
-Thinning keys), and any other number within four float32 steps of the larger of the two. Where they agree the generic
+came back 2.5e-6 studs off its joint, about five steps, run in slice 2), and never less than 0.00001 studs; a turn
+within 0.000005 radians (the exact level of [`conversion.md`](conversion.md), Thinning keys), and any other number
+within four float32 steps of the larger of the two, and never less than 0.00001 either. Where they agree the generic
 value is written, so a tree that only passed through Blender comes back with the values it had, not Blender's float
 noise. Where they don't, the rule for the property decides:
+
+**The floor.** A float32 step shrinks with the value, so four steps at the origin are a few times 1e-45 and a root part
+at (0, 0, 0) or (-0.0, 0.0, -0.0), as Omni Forge's forms stand, came back off by about 1e-21 studs from Blender's matrix
+products and was taken as moved (run: an assembly of a `Motor6D` and a `Motor` from a root at the origin and at -0.0,
+twice through Blender, came back with every part's `CFrame` replaced by Blender's noise). Decision: a coordinate or a
+size within 0.00001 studs of its generic value agrees whatever its size. The figure is 5.5 times the 0.0000018 studs one
+trip moved a frame by (see Animations, and [`conversion.md`](conversion.md), `to-fbx` measured), above the 0.0000025
+studs of a jointed part 6.6 studs out and the sixteen steps allowed under a bone at that size (about 0.0000076), and a
+fifth of the unedited level of animations (0.00005 studs), so an edit Blender shows, a thousandth of a stud or more,
+still wins. Turns have no such problem: their 0.000005 radians is a fixed angle, not a multiple of a step. Nothing else
+scales a tolerance by a value: Conflicts' other numbers are fixed (`compare`'s 0.001 studs, 0.1 degrees and 0.000001,
+the clip levels), the mesh hash is of the float32 values themselves with no tolerance (an axis with no extent is left
+at 0 in it), and the check that a transform is the one written (`SAME_TRANSFORM`) is 0.0001 of the larger of the value
+and 1.
 
 | Property | Native form | Wins |
 |---|---|---|

@@ -101,3 +101,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The delivery test that checks the API key is never logged keeps only the
   records of its own thread, as the logger is global and the tests run in
   parallel.
+- A part at the origin, or at -0.0, in an assembly with a bone came back with
+  Blender's float noise in its `CFrame` (and its parts jointed to it), as four
+  float32 steps of a value near zero are nothing. Places and sizes now agree
+  within 0.00001 studs whatever their size; Conflicts says why that figure.

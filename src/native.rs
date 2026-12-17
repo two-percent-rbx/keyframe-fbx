@@ -792,10 +792,11 @@ const PHYSICS: [&str; 8] = [
 ];
 
 /// Whether two numbers are one within float32 noise: four float32 steps of
-/// the larger (`docs/mapping.md`, Conflicts).
+/// the larger, and at least `generic::NOISE_FLOOR` (`docs/mapping.md`,
+/// Conflicts).
 fn agree_number(a: f64, b: f64) -> bool {
     let larger = a.abs().max(b.abs()) as f32;
-    (a - b).abs() <= 4.0 * f64::from(larger.next_up() - larger)
+    (a - b).abs() <= (4.0 * f64::from(larger.next_up() - larger)).max(generic::NOISE_FLOOR)
 }
 
 fn default_of(database: &ReflectionDatabase, class: &str, property: &str) -> Option<Variant> {

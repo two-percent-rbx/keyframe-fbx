@@ -158,10 +158,17 @@ impl Noise {
     }
 }
 
+/// The least distance in studs within which two coordinates are one, however
+/// near zero they are: float32 steps shrink with the value, so at the origin
+/// four of them are nothing, and Blender's noise isn't (`docs/mapping.md`,
+/// Conflicts).
+pub const NOISE_FLOOR: f64 = 0.000_01;
+
 /// Whether two places are one within float32 noise: each coordinate within
 /// four float32 steps at the size of the largest, the noise's scale counted
-/// among them, or sixteen where a bone is among their ancestors, and their
-/// turns within 0.000005 radians (`docs/mapping.md`, Conflicts).
+/// among them, or sixteen where a bone is among their ancestors, and at
+/// least `NOISE_FLOOR`; and their turns within 0.000005 radians
+/// (`docs/mapping.md`, Conflicts).
 pub fn agree_at(a: &Frame, b: &Frame, noise: Noise) -> bool {
     let scale = noise.scale;
     let steps = if noise.is_through_bone { 16.0 } else { 4.0 };
@@ -175,7 +182,7 @@ pub fn agree_at(a: &Frame, b: &Frame, noise: Noise) -> bool {
         .position
         .iter()
         .zip(&b.position)
-        .all(|(a, b)| (a - b).abs() <= steps * step);
+        .all(|(a, b)| (a - b).abs() <= (steps * step).max(NOISE_FLOOR));
     let turn = math::mul(&math::transpose(&a.rotation), &b.rotation);
     let sine = math::length(&[
         turn[2][1] - turn[1][2],
