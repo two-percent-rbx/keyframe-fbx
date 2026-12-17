@@ -847,6 +847,16 @@ pub fn nodes_with_assets(
                                     let (_, points) =
                                         native::file_geometry_with_points(&file, size);
                                     customs.extend(skin_customs(&file, skin, &points));
+                                    let off = skins_off_their_joints(&layout, skin, &file);
+                                    if !off.is_empty() {
+                                        warn!(
+                                            "{path}'s mesh ({uri}) has the bones {} off the \
+                                             joints they are named after: their clusters bind \
+                                             at the joints, as an animation poses them there, \
+                                             and their records are kept as they were",
+                                            off.join(", ")
+                                        );
+                                    }
                                 } else if file.is_skinned {
                                     let why = if file.skin.is_some() {
                                         "a weld holds it, and a skin hangs from an armature"
@@ -1375,6 +1385,36 @@ pub fn nodes_with_assets(
         objects,
         connections,
     ))
+}
+
+/// The names of a skin's bones that are on a joint's or a root's bone and
+/// whose records are more than float32 noise from it.
+fn skins_off_their_joints(
+    layout: &native::Layout,
+    skin: &native::SkinLayout,
+    file: &mesh_file::Mesh,
+) -> Vec<String> {
+    let file_skin = file
+        .skin
+        .as_ref()
+        .expect("a skinned part's file has its skin");
+    let part_world = layout.nodes[skin.part].world;
+    let mut off = Vec::new();
+    for (at, &bone) in skin.bones.iter().enumerate() {
+        if skin.is_linked[at] {
+            continue;
+        }
+        let joint = part_world.inverse().mul(&layout.nodes[bone].world);
+        let scale = joint
+            .position
+            .iter()
+            .chain(&skin.records[at].position)
+            .fold(0.0f64, |largest, value| largest.max(value.abs()));
+        if !skins::is_same_record(&skin.records[at], &joint, scale) {
+            off.push(file_skin.bones[at].name.clone());
+        }
+    }
+    off
 }
 
 /// A skinned part's mesh's `roblox_skin` and `roblox_skin_hash`: its file's
@@ -2826,6 +2866,13 @@ pub fn read(
             stored_hash,
             scale: scales[index].scale,
         });
+        if read.over_four > 0 {
+            warn!(
+                "{} of {}'s vertices are moved by more than four bones, so they keep the four \
+                 largest, as Roblox takes four",
+                read.over_four, object.name
+            );
+        }
         if read.unweighted > 0 {
             warn!(
                 "{} of {}'s vertices have no weight, so its own bone moves them",

@@ -325,6 +325,9 @@ pub struct ReadOut {
     pub is_unchanged: bool,
     /// How many points no cluster moves.
     pub unweighted: usize,
+    /// How many points more than four bones move, which keep the four
+    /// largest.
+    pub over_four: usize,
 }
 
 /// A record as a frame, its rotation made one.
@@ -449,6 +452,11 @@ pub fn read(skin: &ReadSkin) -> ReadOut {
     let unweighted = (0..point_count)
         .filter(|&point| is_used[point] && found[point][0].1 == 0)
         .count();
+    let over_four = (0..point_count)
+        .filter(|&point| {
+            is_used[point] && weights[point].iter().filter(|&&(_, w)| w > 0.0).count() > 4
+        })
+        .count();
     let envelopes_by_point: Vec<mesh::Envelope> = found
         .into_iter()
         .map(|found| {
@@ -468,5 +476,6 @@ pub fn read(skin: &ReadSkin) -> ReadOut {
         bytes: mesh::write_skinned(skin.triangles, &envelopes, &bones),
         is_unchanged,
         unweighted,
+        over_four,
     }
 }
