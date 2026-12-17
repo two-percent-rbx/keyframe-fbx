@@ -300,6 +300,32 @@ mod tests {
     }
 
     #[test]
+    fn an_image_is_fetched_byte_for_byte_without_the_key() {
+        // A PNG's signature holds a line break and the rest binary bytes.
+        let image: Vec<u8> = b"\x89PNG\r\n\x1a\n"
+            .iter()
+            .copied()
+            .chain((0..=255).rev())
+            .collect();
+        let served = image.clone();
+        let (url, seen) = serve(move |path, port| match path {
+            "/v1/assetId/40" => (200, vec![], location(port, "/files/40")),
+            "/files/40" => (200, vec![], served.clone()),
+            _ => (500, vec![], vec![]),
+        });
+        let bytes = Delivery::at(&url)
+            .allowing_http()
+            .fetch(40, "a key")
+            .unwrap();
+        assert_eq!(bytes, image);
+        assert_eq!(
+            seen.recv().unwrap(),
+            ("/v1/assetId/40".to_owned(), Some("a key".to_owned()))
+        );
+        assert_eq!(seen.recv().unwrap(), ("/files/40".to_owned(), None));
+    }
+
+    #[test]
     fn forbidden_missing_and_failed_assets_say_why() {
         let (url, _seen) = serve(|path, _| match path {
             "/v1/assetId/1" => (401, vec![], vec![]),

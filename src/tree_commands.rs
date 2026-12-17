@@ -4,7 +4,7 @@
 
 use crate::delivery::{API_KEY_VARIABLE, Fetch};
 use anyhow::{Context, bail};
-use rbx_fbx::{AssetKey, Assets, Tree};
+use rbx_fbx::{AssetKey, AssetKind, Assets, Tree};
 use std::{
     collections::BTreeMap,
     ffi::OsStr,
@@ -46,8 +46,8 @@ pub struct Exported {
 pub struct Export<'a> {
     pub input: &'a Path,
     pub output: Option<&'a Path>,
-    /// The folder of mesh files by asset id, `<id>.mesh`, which a mesh
-    /// downloaded is saved into.
+    /// The folder of assets by id, `<id>.mesh` and `<id>.png` (or `.jpg`,
+    /// `.tga`, `.bmp`), which an asset downloaded is saved into.
     pub assets: Option<&'a Path>,
     /// The Open Cloud API key, from `--api-key` or the environment.
     pub key: Option<&'a str>,
@@ -93,29 +93,28 @@ pub fn export(export: &Export, fetch: &dyn Fetch) -> anyhow::Result<Exported> {
 
     let mut exported = Exported::default();
     let mut assets = Assets::new();
-    let mut unkeyed = Vec::new();
+    let mut unkeyed: Vec<(String, AssetKind)> = Vec::new();
+    let mut missing_kinds: Vec<AssetKind> = Vec::new();
     for request in rbx_fbx::assets_needed(&dom, &roots) {
         let AssetKey::Uri(uri) = &request.key else {
             continue;
         };
+        let kind = request.kind;
+        let mut miss = |why: String| {
+            exported.missing.push((uri.clone(), why));
+            missing_kinds.push(kind);
+        };
         let Some(id) = asset_id(uri) else {
-            exported
-                .missing
-                .push((uri.clone(), "it names no asset id to download".to_owned()));
+            miss("it names no asset id to download".to_owned());
             continue;
         };
-        let cached = export
-            .assets
-            .map(|folder| folder.join(format!("{id}.mesh")));
-        if let Some(path) = &cached
-            && path.is_file()
+        if let Some(folder) = export.assets
+            && let Some(path) = cached(folder, id, kind)
         {
             let bytes =
-                fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
-            if let Err(error) = rbx_fbx::check_mesh(&bytes) {
-                exported
-                    .missing
-                    .push((uri.clone(), format!("{}: {error}", path.display())));
+                fs::read(&path).with_context(|| format!("Failed to read {}", path.display()))?;
+            if let Err(error) = check(kind, &bytes) {
+                miss(format!("{}: {error}", path.display()));
                 continue;
             }
             exported.cached.push(id);
@@ -123,56 +122,74 @@ pub fn export(export: &Export, fetch: &dyn Fetch) -> anyhow::Result<Exported> {
             continue;
         }
         let Some(key) = export.key else {
-            unkeyed.push(uri.clone());
+            unkeyed.push((uri.clone(), kind));
             continue;
         };
         let bytes = match fetch.fetch(id, key) {
             Ok(bytes) => bytes,
             Err(error) => {
-                exported
-                    .missing
-                    .push((uri.clone(), format!("it couldn't be downloaded: {error}")));
+                miss(format!("it couldn't be downloaded: {error}"));
                 continue;
             }
         };
-        if let Some(path) = &cached {
-            fs::create_dir_all(path.parent().unwrap()).with_context(|| {
-                format!("Failed to create {}", path.parent().unwrap().display())
-            })?;
-            fs::write(path, &bytes)
+        let checked = check(kind, &bytes);
+        if let Some(folder) = export.assets {
+            // A file downloaded that the library can't read is kept in the
+            // cache too, so that it isn't downloaded again.
+            let extension = match (kind, &checked) {
+                (AssetKind::Mesh, _) => "mesh",
+                (AssetKind::Image, Ok(extension)) => extension,
+                (AssetKind::Image, Err(_)) => UNREADABLE,
+            };
+            let path = folder.join(format!("{id}.{extension}"));
+            fs::create_dir_all(folder)
+                .with_context(|| format!("Failed to create {}", folder.display()))?;
+            fs::write(&path, &bytes)
                 .with_context(|| format!("Failed to write {}", path.display()))?;
         }
         exported.downloaded.push(id);
-        // A file downloaded that the library can't read is kept in the
-        // cache, so that it isn't downloaded again, and is a placeholder.
-        if let Err(error) = rbx_fbx::check_mesh(&bytes) {
-            exported.missing.push((uri.clone(), error.to_string()));
+        if let Err(error) = checked {
+            miss(error.to_string());
             continue;
         }
         assets.0.insert(request.key.clone(), bytes);
     }
-    if !unkeyed.is_empty() {
-        for uri in &unkeyed {
-            exported.missing.push((
-                uri.clone(),
-                "it isn't in the assets folder and no API key was given".to_owned(),
-            ));
-        }
+    let unkeyed_meshes = unkeyed
+        .iter()
+        .filter(|(_, kind)| *kind == AssetKind::Mesh)
+        .count();
+    let unkeyed_images = unkeyed.len() - unkeyed_meshes;
+    for (uri, kind) in unkeyed {
+        exported.missing.push((
+            uri,
+            "it isn't in the assets folder and no API key was given".to_owned(),
+        ));
+        missing_kinds.push(kind);
+    }
+    if unkeyed_meshes > 0 {
         log::warn!(
-            "{} meshes aren't in the assets folder, and without an Open Cloud API key (--api-key \
-             or {API_KEY_VARIABLE}) they aren't downloaded",
-            unkeyed.len()
+            "{unkeyed_meshes} meshes aren't in the assets folder, and without an Open Cloud API \
+             key (--api-key or {API_KEY_VARIABLE}) they aren't downloaded"
         );
     }
-    for (uri, why) in &exported.missing {
-        log::warn!("The mesh {uri} is a placeholder box: {why}");
+    if unkeyed_images > 0 {
+        log::warn!(
+            "{unkeyed_images} images aren't in the assets folder, and without an Open Cloud API \
+             key (--api-key or {API_KEY_VARIABLE}) they aren't downloaded"
+        );
+    }
+    for ((uri, why), kind) in exported.missing.iter().zip(&missing_kinds) {
+        match kind {
+            AssetKind::Mesh => log::warn!("The mesh {uri} is a placeholder box: {why}"),
+            AssetKind::Image => log::warn!("The image {uri} keeps its URI: {why}"),
+        }
     }
 
     let bytes = rbx_fbx::tree_to_fbx(&dom, &roots, &assets)
         .with_context(|| format!("Failed to export {}", input.display()))?;
     write(&output, &bytes)?;
     println!(
-        "{} -> {}: {} meshes from the assets folder, {} downloaded, {} placeholders",
+        "{} -> {}: {} assets from the assets folder, {} downloaded, {} missing",
         input.display(),
         output.display(),
         exported.cached.len(),
@@ -180,6 +197,35 @@ pub fn export(export: &Export, fetch: &dyn Fetch) -> anyhow::Result<Exported> {
         exported.missing.len()
     );
     Ok(exported)
+}
+
+/// The extension a download that is no image the library embeds is kept
+/// under in the assets folder.
+const UNREADABLE: &str = "bin";
+
+/// The extensions an image is cached under, by what it is.
+const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "tga", "bmp", UNREADABLE];
+
+/// The file of an asset in the assets folder: `<id>.mesh` for a mesh, and
+/// `<id>.png`, `.jpg`, `.tga` or `.bmp` for an image, or `<id>.bin` for a
+/// download that is none of them.
+fn cached(folder: &Path, id: u64, kind: AssetKind) -> Option<PathBuf> {
+    let extensions: &[&str] = match kind {
+        AssetKind::Mesh => &["mesh"],
+        AssetKind::Image => &IMAGE_EXTENSIONS,
+    };
+    extensions
+        .iter()
+        .map(|extension| folder.join(format!("{id}.{extension}")))
+        .find(|path| path.is_file())
+}
+
+/// Whether the library reads an asset's bytes, and an image's extension.
+fn check(kind: AssetKind, bytes: &[u8]) -> Result<&'static str, rbx_fbx::Error> {
+    match kind {
+        AssetKind::Mesh => rbx_fbx::check_mesh(bytes).map(|()| "mesh"),
+        AssetKind::Image => rbx_fbx::check_image(bytes),
+    }
 }
 
 fn is_extension(path: &Path, extension: &str) -> bool {
@@ -583,5 +629,182 @@ mod tests {
         assert_eq!(beside_path(folder, "../secret.png"), None);
         assert_eq!(beside_path(folder, "/etc/passwd"), None);
         assert_eq!(beside_path(folder, "C:\\Users\\x.png"), None);
+    }
+
+    /// A PNG of one pixel of `red`.
+    fn image(red: u8) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, 1, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[red, 0, 0, 255]).unwrap();
+        writer.finish().unwrap();
+        bytes
+    }
+
+    /// A model file of a block with a `Decal` on each face, each with its
+    /// image's URI.
+    fn decals_file(folder: &Path, uris: &[&str]) -> PathBuf {
+        let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+        let model = dom.insert(
+            dom.root_ref(),
+            InstanceBuilder::new("Model").with_name("Signs"),
+        );
+        let wall = dom.insert(model, InstanceBuilder::new("Part").with_name("Wall"));
+        for (at, uri) in uris.iter().enumerate() {
+            dom.insert(
+                wall,
+                InstanceBuilder::new("Decal")
+                    .with_name(format!("Sign{at}"))
+                    .with_property("Face", rbx_dom_weak::types::Enum::from_u32(at as u32))
+                    .with_property("TextureContent", Content::from_uri(*uri)),
+            );
+        }
+        let mut bytes = Vec::new();
+        rbx_binary::to_writer(&mut bytes, &dom, &[model]).unwrap();
+        let path = folder.join("signs.rbxm");
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    const IMAGE_URIS: [&str; 4] = [
+        "rbxassetid://11",
+        "rbxassetid://12",
+        "rbxassetid://13",
+        "rbxassetid://14",
+    ];
+
+    fn image_fake() -> Fake {
+        Fake {
+            answers: HashMap::from([
+                (12, Ok(image(12))),
+                (
+                    13,
+                    Ok(b"<roblox>an asset that is no image</roblox>".to_vec()),
+                ),
+                (14, Err(FetchError::Forbidden)),
+            ]),
+            asked: RefCell::new(Vec::new()),
+        }
+    }
+
+    #[test]
+    fn export_reads_and_downloads_images_as_it_does_meshes() {
+        let folder = tempfile::tempdir().unwrap();
+        let input = decals_file(folder.path(), &IMAGE_URIS);
+        let cache = folder.path().join("cache");
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join("11.png"), image(11)).unwrap();
+        let fetch = image_fake();
+        let exported = export(
+            &Export {
+                input: &input,
+                output: None,
+                assets: Some(&cache),
+                key: Some("the key"),
+            },
+            &fetch,
+        )
+        .unwrap();
+        assert_eq!(exported.cached, [11]);
+        assert_eq!(exported.downloaded, [12, 13]);
+        let missing: Vec<(&str, &str)> = exported
+            .missing
+            .iter()
+            .map(|(uri, why)| (uri.as_str(), why.as_str()))
+            .collect();
+        assert_eq!(missing.len(), 2, "{missing:?}");
+        assert!(missing[0].0 == IMAGE_URIS[2] && missing[0].1.contains("no PNG"));
+        assert!(missing[1].0 == IMAGE_URIS[3] && missing[1].1.contains("legacy-asset manage"));
+        let asked = fetch.asked.borrow();
+        assert_eq!(
+            asked.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            [12, 13, 14]
+        );
+        assert!(asked.iter().all(|(_, key)| key == "the key"));
+        // An image is saved under what it is, and a download that is none
+        // under .bin, so that it isn't downloaded again.
+        assert_eq!(fs::read(cache.join("12.png")).unwrap(), image(12));
+        assert!(cache.join("13.bin").is_file());
+        assert!(!cache.join("13.png").exists());
+        assert!(!cache.join("14.png").exists() && !cache.join("14.bin").exists());
+
+        let again = image_fake();
+        let exported = export(
+            &Export {
+                input: &input,
+                output: None,
+                assets: Some(&cache),
+                key: Some("the key"),
+            },
+            &again,
+        )
+        .unwrap();
+        assert_eq!(
+            again
+                .asked
+                .borrow()
+                .iter()
+                .map(|(id, _)| *id)
+                .collect::<Vec<_>>(),
+            [14]
+        );
+        assert_eq!(exported.cached, [11, 12]);
+
+        // Imported, each image held is a file with the URI it had.
+        let fbx = folder.path().join("signs.fbx");
+        let tree = import(&Import {
+            input: &fbx,
+            output: None,
+            files: None,
+        })
+        .unwrap();
+        let files = folder.path().join("signs.files");
+        let json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(files.join("files.json")).unwrap()).unwrap();
+        let listed = json["files"].as_array().unwrap();
+        assert_eq!(listed.len(), 2);
+        for (at, entry) in listed.iter().enumerate() {
+            assert_eq!(entry["instance"], format!("/Signs/Wall/Sign{at}"));
+            assert_eq!(entry["property"], "TextureContent");
+            assert_eq!(entry["previous"], IMAGE_URIS[at]);
+            assert_eq!(entry["is_unchanged"], true);
+            let name = entry["file"].as_str().unwrap();
+            assert_eq!(name, format!("{}.TextureContent.png", at + 3));
+            assert_eq!(fs::read(files.join(name)).unwrap(), image(11 + at as u8));
+        }
+        assert_eq!(tree.files().len(), 2);
+    }
+
+    #[test]
+    fn without_a_key_no_image_is_downloaded() {
+        let folder = tempfile::tempdir().unwrap();
+        let input = decals_file(folder.path(), &IMAGE_URIS);
+        let fetch = image_fake();
+        let exported = export(
+            &Export {
+                input: &input,
+                output: None,
+                assets: None,
+                key: None,
+            },
+            &fetch,
+        )
+        .unwrap();
+        assert!(fetch.asked.borrow().is_empty());
+        assert_eq!(exported.missing.len(), IMAGE_URIS.len());
+        assert!(
+            exported
+                .missing
+                .iter()
+                .all(|(_, why)| why.contains("no API key"))
+        );
+    }
+
+    #[test]
+    fn the_assets_listed_name_images_too() {
+        let folder = tempfile::tempdir().unwrap();
+        let input = decals_file(folder.path(), &IMAGE_URIS[..2]);
+        assert_eq!(list_assets(&input).unwrap(), &IMAGE_URIS[..2]);
     }
 }

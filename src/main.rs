@@ -99,9 +99,11 @@ enum Command {
     ///
     /// Every instance becomes a node with its class and every property as
     /// custom properties; parts are meshes and joints bones, as
-    /// docs/mapping.md says. A MeshPart's mesh is read from the assets
-    /// folder, <ID>.mesh by its asset id, or downloaded with your Open Cloud
-    /// API key and saved there; a mesh neither gives is a placeholder box.
+    /// docs/mapping.md says. A MeshPart's or file mesh's mesh and each
+    /// image a material holds are read from the assets folder by asset id,
+    /// <ID>.mesh and <ID>.png (or .jpg, .tga, .bmp), or downloaded with your
+    /// Open Cloud API key and saved there; a mesh neither gives is a
+    /// placeholder box, and an image keeps its URI.
     Export {
         /// An .rbxm or .rbxmx file
         input: PathBuf,
@@ -110,14 +112,15 @@ enum Command {
         #[arg(short, long)]
         output: Option<PathBuf>,
 
-        /// The folder of mesh files by asset id, <ID>.mesh, which a mesh
-        /// downloaded is saved into
+        /// The folder of assets by asset id, <ID>.mesh and <ID>.png (or
+        /// .jpg, .tga, .bmp), which an asset downloaded is saved into; a
+        /// download that is no image is kept as <ID>.bin
         #[arg(long, value_name = "DIR")]
         assets: Option<PathBuf>,
 
-        /// The Open Cloud API key to download meshes with, which needs
-        /// legacy-asset manage; RBX_FBX_API_KEY without it, which keeps the
-        /// key out of the command line. Without either, no mesh is
+        /// The Open Cloud API key to download meshes and images with, which
+        /// needs legacy-asset manage; RBX_FBX_API_KEY without it, which keeps
+        /// the key out of the command line. Without either, nothing is
         /// downloaded.
         #[arg(long, value_name = "KEY")]
         api_key: Option<String>,
@@ -129,9 +132,9 @@ enum Command {
     },
     /// Build a Roblox model from an FBX that export wrote, or any FBX
     ///
-    /// Writes the .rbxm and, for each mesh the FBX holds, a .mesh file named
-    /// after its instance's id and property (12.MeshContent.mesh), the
-    /// property left empty, with files.json: each file's instance, property,
+    /// Writes the .rbxm and, for each mesh and image the FBX holds, a file
+    /// named after its instance's id and property (12.MeshContent.mesh,
+    /// 40.ColorMapContent.png), the property left empty, with files.json: each file's instance, property,
     /// previous URI and whether it is unchanged, for a tool to fill the ids
     /// from.
     Import {
