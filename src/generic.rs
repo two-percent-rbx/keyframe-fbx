@@ -165,25 +165,22 @@ impl Noise {
 /// Conflicts).
 pub const NOISE_FLOOR: f64 = 0.000_01;
 
-/// Whether two places are one within float32 noise: each coordinate within
-/// four float32 steps at the size of the largest, the noise's scale counted
-/// among them, or sixteen where a bone is among their ancestors, and at
-/// least `NOISE_FLOOR`; and their turns within 0.000005 radians
-/// (`docs/mapping.md`, Conflicts).
-pub fn agree_at(a: &Frame, b: &Frame, noise: Noise) -> bool {
-    let scale = noise.scale;
+/// How far apart two places' coordinates may be and still be one: four
+/// float32 steps at the size of the largest coordinate of the two, the
+/// noise's scale counted among them, or sixteen where a bone is among their
+/// ancestors, and at least `NOISE_FLOOR` (`docs/mapping.md`, Conflicts).
+fn coordinate_tolerance(a: &Frame, b: &Frame, noise: Noise) -> f64 {
     let steps = if noise.is_through_bone { 16.0 } else { 4.0 };
-    let largest = a
-        .position
-        .iter()
-        .chain(&b.position)
-        .fold(scale.abs(), |largest, value| largest.max(value.abs())) as f32;
-    let step = f64::from(largest.next_up() - largest);
-    let is_near = a
-        .position
-        .iter()
-        .zip(&b.position)
-        .all(|(a, b)| (a - b).abs() <= (steps * step).max(NOISE_FLOOR));
+    let largest =
+        a.position
+            .iter()
+            .chain(&b.position)
+            .fold(noise.scale.abs(), |largest, value| largest.max(value.abs())) as f32;
+    (steps * f64::from(largest.next_up() - largest)).max(NOISE_FLOOR)
+}
+
+/// Whether two places' turns are one, within 0.000005 radians.
+fn is_same_turn(a: &Frame, b: &Frame) -> bool {
     let turn = math::mul(&math::transpose(&a.rotation), &b.rotation);
     let sine = math::length(&[
         turn[2][1] - turn[1][2],
@@ -191,7 +188,50 @@ pub fn agree_at(a: &Frame, b: &Frame, noise: Noise) -> bool {
         turn[1][0] - turn[0][1],
     ]) / 2.0;
     let cosine = (turn[0][0] + turn[1][1] + turn[2][2] - 1.0) / 2.0;
-    is_near && sine.atan2(cosine).abs() <= 0.000_005
+    sine.atan2(cosine).abs() <= 0.000_005
+}
+
+/// Whether two places are one within float32 noise: each coordinate within
+/// `coordinate_tolerance` and their turns within 0.000005 radians
+/// (`docs/mapping.md`, Conflicts).
+pub fn agree_at(a: &Frame, b: &Frame, noise: Noise) -> bool {
+    let tolerance = coordinate_tolerance(a, b, noise);
+    a.position
+        .iter()
+        .zip(&b.position)
+        .all(|(a, b)| (a - b).abs() <= tolerance)
+        && is_same_turn(a, b)
+}
+
+/// A place read from the FBX as a `CFrame`, where it disagrees with the
+/// generic one, part by part: each coordinate of its position that agrees
+/// with the generic value's, and its turn where that agrees, keep the
+/// generic value exactly, and only what disagrees is `native`'s. A place
+/// moved along one axis in Blender keeps the others as they were.
+/// With no generic value, the place is `native`'s.
+pub fn merged_cframe(generic: Option<&CFrame>, native: &Frame, noise: Noise) -> CFrame {
+    let read = to_model::cframe(native);
+    let Some(&stored) = generic else {
+        return read;
+    };
+    let generic = sanitised(&stored);
+    let tolerance = coordinate_tolerance(&generic, native, noise);
+    let agrees: [bool; 3] = std::array::from_fn(|axis| {
+        (generic.position[axis] - native.position[axis]).abs() <= tolerance
+    });
+    let pick = |axis: usize, stored: f32, read: f32| if agrees[axis] { stored } else { read };
+    CFrame::new(
+        rbx_dom_weak::types::Vector3::new(
+            pick(0, stored.position.x, read.position.x),
+            pick(1, stored.position.y, read.position.y),
+            pick(2, stored.position.z, read.position.z),
+        ),
+        if is_same_turn(&generic, native) {
+            stored.orientation
+        } else {
+            read.orientation
+        },
+    )
 }
 
 /// An instance's path from the top of its DOM, as a Ref to an instance
@@ -2221,7 +2261,14 @@ pub fn read(
                     Place::Attachment => parent_world.inverse().mul(&worlds[index]),
                     Place::Part | Place::Model => worlds[index],
                 };
-                let cframe = to_model::cframe(&native);
+                // No value is the origin, the generic place.
+                let stored = match values.get(&property) {
+                    Some(Variant::CFrame(cframe) | Variant::OptionalCFrame(Some(cframe))) => {
+                        *cframe
+                    }
+                    _ => to_model::cframe(&Frame::IDENTITY),
+                };
+                let cframe = merged_cframe(Some(&stored), &native, above[index]);
                 values.insert(
                     property,
                     match place {

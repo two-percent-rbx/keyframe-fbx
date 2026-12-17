@@ -1446,7 +1446,12 @@ came back 2.5e-6 studs off its joint, about five steps, run in slice 2), and nev
 within 0.000005 radians (the exact level of [`conversion.md`](conversion.md), Thinning keys), and any other number
 within four float32 steps of the larger of the two, and never less than 0.00001 either. Where they agree the generic
 value is written, so a tree that only passed through Blender comes back with the values it had, not Blender's float
-noise. Where they don't, the rule for the property decides:
+noise. A value of several parts is decided part by part: each coordinate of a place's position, its turn, each axis of
+a size and each channel of a colour that agrees keeps its generic value exactly, and only what disagrees takes the
+native form's, so a part moved or scaled along one axis in Blender keeps the others as they were stored, not Blender's
+noise in them. That holds wherever a place or a size is written native: a part's `CFrame` and `Size`, an `Attachment`'s
+or a `Bone`'s `CFrame`, a `Model`'s `WorldPivotData`, and a joint's `C0` and `C1` (each against its own stored value,
+on the part it is stored on). Where they don't agree, the rule for the property decides:
 
 **The floor.** A float32 step shrinks with the value, so four steps at the origin are a few times 1e-45 and a root part
 at (0, 0, 0) or (-0.0, 0.0, -0.0), as Omni Forge's forms stand, came back off by about 1e-21 studs from Blender's matrix

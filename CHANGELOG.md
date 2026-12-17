@@ -135,3 +135,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Blender's float noise in its `CFrame` (and its parts jointed to it), as four
   float32 steps of a value near zero are nothing. Places and sizes now agree
   within 0.00001 studs whatever their size; Conflicts says why that figure.
+- A place or a size edited in Blender along one axis came back with
+  Blender's float noise in its other coordinates, its turn or its other axes,
+  as the whole value was taken from Blender once any part of it changed. Each
+  coordinate, the turn and each axis that agrees now keeps its stored value:
+  a part's `CFrame` and `Size`, an `Attachment`'s or `Bone`'s `CFrame`, a
+  `Model`'s `WorldPivotData`, and a joint's `C0` and `C1`.

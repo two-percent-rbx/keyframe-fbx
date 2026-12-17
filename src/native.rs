@@ -1070,20 +1070,23 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
             continue;
         };
         let name = name_of(dom, part);
-        let size = match value(dom, part, "Size") {
-            Some(Variant::Vector3(size))
-                if [size.x, size.y, size.z]
-                    .iter()
-                    .zip(&mesh.size)
-                    .all(|(generic, native)| agree_number(f64::from(*generic), *native)) =>
-            {
-                size
-                // Kept as it was.
-            }
-            _ => {
-                let [x, y, z] = mesh.size.map(|value| value as f32);
-                rbx_dom_weak::types::Vector3::new(x, y, z)
-            }
+        // Each axis that agrees with the generic size keeps it.
+        let size = {
+            let generic = match value(dom, part, "Size") {
+                Some(Variant::Vector3(size)) => Some([size.x, size.y, size.z]),
+                _ => None,
+            };
+            let [x, y, z] = std::array::from_fn(|axis| match generic {
+                Some(generic) if agree_number(f64::from(generic[axis]), mesh.size[axis]) => {
+                    generic[axis]
+                }
+                _ => mesh.size[axis] as f32,
+            });
+            rbx_dom_weak::types::Vector3::new(x, y, z)
+        };
+        let stored_cframe = match value(dom, part, "CFrame") {
+            Some(Variant::CFrame(cframe)) => Some(cframe),
+            _ => None,
         };
         let is_unchanged = scene.stored_hashes.get(&part) == Some(&mesh.hash);
         let is_mesh_part = is_a(part, "MeshPart");
@@ -1092,7 +1095,11 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
         if !resolved.is_generic {
             instance.properties.insert(
                 "CFrame".into(),
-                Variant::CFrame(to_model::cframe(&resolved.frame)),
+                Variant::CFrame(generic::merged_cframe(
+                    stored_cframe.as_ref(),
+                    &resolved.frame,
+                    scale(&[part]),
+                )),
             );
         }
         instance
@@ -1244,7 +1251,18 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
             let generic = generic_frame(dom, bone, property);
             let is_generic = generic_part == Some(part)
                 && generic::agree_at(&world(part).mul(&generic), &joint, scale(&[part, bone]));
-            (!is_generic).then_some(native)
+            if is_generic {
+                return None;
+            }
+            let stored = match value(dom, bone, property) {
+                Some(Variant::CFrame(cframe)) if generic_part == Some(part) => Some(cframe),
+                _ => None,
+            };
+            Some(generic::merged_cframe(
+                stored.as_ref(),
+                &native,
+                scale(&[part, bone]),
+            ))
         };
         let c1 = side(dom, part1, generic_parts.1, "C1");
         let c0 = part0.and_then(|part0| side(dom, part0, generic_parts.0, "C0"));
@@ -1254,18 +1272,14 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
             .properties
             .insert("Part1".into(), Variant::Ref(scene.referents[&part1]));
         if let Some(c1) = c1 {
-            instance
-                .properties
-                .insert("C1".into(), Variant::CFrame(to_model::cframe(&c1)));
+            instance.properties.insert("C1".into(), Variant::CFrame(c1));
         }
         if let Some(part0) = part0 {
             instance
                 .properties
                 .insert("Part0".into(), Variant::Ref(scene.referents[&part0]));
             if let Some(c0) = c0 {
-                instance
-                    .properties
-                    .insert("C0".into(), Variant::CFrame(to_model::cframe(&c0)));
+                instance.properties.insert("C0".into(), Variant::CFrame(c0));
             }
         }
     }
@@ -1308,10 +1322,13 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
             }
             let c1 = generic_frame(dom, weld, "C1");
             let c0 = world(part0).inverse().mul(&world(part1)).mul(&c1);
+            let stored = match value(dom, weld, "C0") {
+                Some(Variant::CFrame(cframe)) => Some(cframe),
+                _ => None,
+            };
+            let c0 = generic::merged_cframe(stored.as_ref(), &c0, scale(&[part0, part1]));
             let instance = dom.get_by_ref_mut(scene.referents[&weld]).unwrap();
-            instance
-                .properties
-                .insert("C0".into(), Variant::CFrame(to_model::cframe(&c0)));
+            instance.properties.insert("C0".into(), Variant::CFrame(c0));
             continue;
         }
         let name = name_of(dom, part);

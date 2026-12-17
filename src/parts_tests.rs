@@ -816,6 +816,165 @@ fn a_part_moved_in_blender_moves_what_is_jointed_to_it() {
     }
 }
 
+/// A model of one block, `Box`, turned and off the axes, jointed to
+/// nothing.
+fn one_box() -> (WeakDom, Ref) {
+    let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+    let model = dom.insert(
+        dom.root_ref(),
+        InstanceBuilder::new("Model").with_name("Crate"),
+    );
+    dom.insert(
+        model,
+        shaped("Box", 1, tilted([3.7, 1.3, -2.9], 10.0, 20.0))
+            .with_property("Size", Vector3::new(1.3, 2.7, 0.9)),
+    );
+    as_read(&dom, model)
+}
+
+/// The values of a part's `Size` and `CFrame`, each number as it is stored.
+fn size_and_place(dom: &WeakDom, root: Ref, name: &str) -> ([f32; 3], [f32; 12]) {
+    let part = dom.get_by_ref(child(dom, root, &[name])).unwrap();
+    let Some(Variant::Vector3(size)) = part.properties.get(&"Size".into()) else {
+        panic!("{name} has a Size")
+    };
+    let cframe = cframe_of(dom, root, &[name]);
+    let (position, turn) = (cframe.position, cframe.orientation);
+    (
+        [size.x, size.y, size.z],
+        [
+            position.x, position.y, position.z, turn.x.x, turn.x.y, turn.x.z, turn.y.x, turn.y.y,
+            turn.y.z, turn.z.x, turn.z.y, turn.z.z,
+        ],
+    )
+}
+
+#[test]
+fn a_part_scaled_and_moved_along_one_axis_keeps_the_others_as_stored() {
+    let (dom, model) = one_box();
+    let tree = edited(&dom, &[model], |nodes| {
+        // Doubled along one axis, moved a stud along another, and off by
+        // float noise on the rest and in its turn.
+        let mesh = model_named(nodes, "Box");
+        let scaling = property(mesh, "Lcl Scaling");
+        for (at, factor) in [(4, 2.0), (5, 1.000_000_1), (6, 0.999_999_9)] {
+            let Value::F64(value) = scaling.props[at] else {
+                panic!("a scaling is three doubles")
+            };
+            scaling.props[at] = Value::F64(value * factor);
+        }
+        let translation = property(mesh, "Lcl Translation");
+        for (at, offset) in [(4, 1e-7), (5, -1e-7), (6, 1.0)] {
+            let Value::F64(value) = translation.props[at] else {
+                panic!("a translation is three doubles")
+            };
+            translation.props[at] = Value::F64(value + offset);
+        }
+        let rotation = property(mesh, "Lcl Rotation");
+        let Value::F64(value) = rotation.props[4] else {
+            panic!("a rotation is three doubles")
+        };
+        rotation.props[4] = Value::F64(value + 0.000_01);
+    });
+    let (size, place) = size_and_place(tree.dom(), tree.roots()[0], "Box");
+    let (size_was, place_was) = size_and_place(&dom, model, "Box");
+    let changed = |now: &[f32], was: &[f32]| {
+        now.iter()
+            .zip(was)
+            .enumerate()
+            .filter(|(_, (now, was))| now.to_bits() != was.to_bits())
+            .map(|(at, _)| at)
+            .collect::<Vec<_>>()
+    };
+    let resized = changed(&size, &size_was);
+    assert_eq!(resized.len(), 1, "{size:?} {size_was:?}");
+    let axis = resized[0];
+    assert!(
+        (size[axis] - 2.0 * size_was[axis]).abs() < 1e-4,
+        "{size:?} {size_was:?}"
+    );
+    let moved = changed(&place, &place_was);
+    assert_eq!(moved.len(), 1, "{place:?} {place_was:?}");
+    assert!(moved[0] < 3, "{place:?} {place_was:?}");
+    assert!(
+        ((place[moved[0]] - place_was[moved[0]]).abs() - 1.0).abs() < 1e-4,
+        "{place:?} {place_was:?}"
+    );
+}
+
+/// Doubles `Box` along its object's X and moves it along its parent's Z,
+/// and moves the attachment `Grip` along its part's X.
+const ONE_AXIS: &str = r#"
+box = bpy.data.objects["Box"]
+box.scale.x *= 2.0
+box.location.z += 1.0
+bpy.data.objects["Grip"].location.x += 0.5
+bpy.context.view_layer.update()
+"#;
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn a_part_scaled_and_moved_along_one_axis_in_blender_keeps_the_others_as_stored() {
+    let (mut dom, model) = one_box();
+    let plate = dom.insert(model, shaped("Plate", 1, turned([-4.1, 0.7, 2.3], 35.0)));
+    dom.insert(
+        plate,
+        InstanceBuilder::new("Attachment")
+            .with_name("Grip")
+            .with_property("CFrame", tilted([0.3, 0.6, -0.2], 15.0, 40.0)),
+    );
+    let (dom, model) = as_read(&dom, model);
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    let again = through_blender_with(&fbx, ONE_AXIS);
+    let tree = fbx_to_tree(&again, &BTreeMap::new(), "unused").unwrap();
+    let root = tree.roots()[0];
+    let changed = |now: &[f32], was: &[f32]| {
+        now.iter()
+            .zip(was)
+            .enumerate()
+            .filter(|(_, (now, was))| now.to_bits() != was.to_bits())
+            .map(|(at, _)| at)
+            .collect::<Vec<_>>()
+    };
+    let (size, place) = size_and_place(tree.dom(), root, "Box");
+    let (size_was, place_was) = size_and_place(&dom, model, "Box");
+    let resized = changed(&size, &size_was);
+    assert_eq!(resized.len(), 1, "{size:?} {size_was:?}");
+    assert!(
+        (size[resized[0]] - 2.0 * size_was[resized[0]]).abs() < 1e-4,
+        "{size:?} {size_was:?}"
+    );
+    let moved = changed(&place, &place_was);
+    assert_eq!(moved.len(), 1, "{place:?} {place_was:?}");
+    assert!(moved[0] < 3, "{place:?} {place_was:?}");
+
+    // The attachment moved along one of its part's axes, and its part, and
+    // everything else, is as it was.
+    let grip = |dom: &WeakDom, root: Ref| {
+        let attachment = instance_named(dom, child(dom, root, &["Plate"]), "Grip");
+        let Some(Variant::CFrame(cframe)) = attachment.properties.get(&"CFrame".into()) else {
+            panic!("Grip has a CFrame")
+        };
+        let (position, turn) = (cframe.position, cframe.orientation);
+        [
+            position.x, position.y, position.z, turn.x.x, turn.x.y, turn.x.z, turn.y.x, turn.y.y,
+            turn.y.z, turn.z.x, turn.z.y, turn.z.z,
+        ]
+    };
+    let (now, was) = (grip(tree.dom(), root), grip(&dom, model));
+    let moved = changed(&now, &was);
+    assert_eq!(moved.len(), 1, "{now:?} {was:?}");
+    assert!(moved[0] < 3, "{now:?} {was:?}");
+    let comparison = compare_models(&dom, model, tree.dom(), root);
+    for difference in &comparison.differences {
+        assert!(
+            ["Box", "Plate.Grip"].contains(&difference.path.as_str()),
+            "{:#?}",
+            comparison.differences
+        );
+    }
+}
+
 #[test]
 fn a_part_moved_off_its_bone_gets_a_new_joint() {
     let (dom, model) = r15();
@@ -1160,6 +1319,13 @@ fn blender_s_edits_come_back_as_the_mapping_says() {
         &value(neck, "C1"),
         &times(&turned([0.0, -1.0, 0.0], 0.0), &value(neck_was, "C1"))
     ));
+    // Only C1's height changed: its turn and the rest are as stored.
+    let (c1, c1_was) = (value(neck, "C1"), value(neck_was, "C1"));
+    assert_eq!(c1.orientation, c1_was.orientation);
+    assert_eq!(
+        (c1.position.x, c1.position.z),
+        (c1_was.position.x, c1_was.position.z)
+    );
 
     // The renamed bone's joint keeps its name and parts.
     let hand = child(tree.dom(), root, &["LeftHand"]);
