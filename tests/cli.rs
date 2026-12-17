@@ -522,3 +522,150 @@ fn compare_rejects_a_missing_file_and_a_file_that_is_no_model() {
     fs::write(&text, "not a model").unwrap();
     assert!(compare(&text).contains("Failed to compare"));
 }
+
+/// The watch as a model whose `MeshPart`s name uploaded meshes,
+/// `rbxassetid://<n>` from 1 in name order, with the mesh files by id in
+/// `cache`, but for the last part's.
+fn watch_with_ids(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf, Vec<String>) {
+    let built = dir.join("built").join("watch.rbxm");
+    build_model("rigged_watch", &built);
+    let meshes = dir.join("built").join("meshes");
+    let mut dom = rbx_binary::from_reader(fs::read(&built).unwrap().as_slice()).unwrap();
+    let mut parts: Vec<(String, rbx_dom_weak::types::Ref)> = dom
+        .descendants()
+        .filter(|instance| instance.class == "MeshPart")
+        .map(|part| (part.name.clone(), part.referent()))
+        .collect();
+    parts.sort_by(|a, b| a.0.cmp(&b.0));
+    let cache = dir.join("cache");
+    fs::create_dir_all(&cache).unwrap();
+    let mut uris = Vec::new();
+    for (at, (name, part)) in parts.iter().enumerate() {
+        let id = at + 1;
+        let uri = format!("rbxassetid://{id}");
+        dom.get_by_ref_mut(*part).unwrap().properties.insert(
+            rbx_dom_weak::ustr("MeshContent"),
+            rbx_dom_weak::types::Content::from_uri(uri.as_str()).into(),
+        );
+        if at + 1 < parts.len() {
+            fs::copy(
+                meshes.join(format!("{name}.mesh")),
+                cache.join(format!("{id}.mesh")),
+            )
+            .unwrap();
+        }
+        uris.push(uri);
+    }
+    let model = dom.root().children()[0];
+    let mut bytes = Vec::new();
+    rbx_binary::to_writer(&mut bytes, &dom, &[model]).unwrap();
+    let input = dir.join("watch.rbxm");
+    fs::write(&input, bytes).unwrap();
+    (input, cache, uris)
+}
+
+#[test]
+fn export_lists_the_assets_a_model_asks_for() {
+    let dir = TempDir::new().unwrap();
+    let (input, _, uris) = watch_with_ids(dir.path());
+    let output = rbx_fbx()
+        .arg("export")
+        .arg(&input)
+        .arg("--list-assets")
+        .assert()
+        .success();
+    let stdout = String::from_utf8(output.get_output().stdout.clone()).unwrap();
+    let mut listed: Vec<&str> = stdout.lines().collect();
+    listed.sort();
+    let mut expected: Vec<&str> = uris.iter().map(String::as_str).collect();
+    expected.sort();
+    assert_eq!(listed, expected);
+    assert!(!dir.path().join("watch.fbx").exists());
+}
+
+#[test]
+fn export_and_import_give_the_model_back_with_its_files_unchanged() {
+    let dir = TempDir::new().unwrap();
+    let (input, cache, uris) = watch_with_ids(dir.path());
+    let fbx = dir.path().join("fbx").join("watch.fbx");
+    let output = rbx_fbx()
+        .env_remove("RBX_FBX_API_KEY")
+        .arg("export")
+        .arg(&input)
+        .arg("-o")
+        .arg(&fbx)
+        .arg("--assets")
+        .arg(&cache)
+        .assert()
+        .success();
+    // The mesh not in the cache isn't downloaded without a key, and is a
+    // placeholder.
+    let stderr = String::from_utf8(output.get_output().stderr.clone()).unwrap();
+    assert!(
+        stderr.contains("1 meshes aren't in the assets folder")
+            && stderr.contains("RBX_FBX_API_KEY"),
+        "{stderr}"
+    );
+    assert!(stderr.contains(&format!("The mesh {} is a placeholder box", uris[11])));
+
+    let back = dir.path().join("back.rbxm");
+    let files = dir.path().join("files");
+    rbx_fbx()
+        .arg("import")
+        .arg(&fbx)
+        .arg("-o")
+        .arg(&back)
+        .arg("--files")
+        .arg(&files)
+        .assert()
+        .success();
+    let json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(files.join("files.json")).unwrap()).unwrap();
+    let listed = json["files"].as_array().unwrap();
+    assert_eq!(listed.len(), 11);
+    let mut previous: Vec<&str> = Vec::new();
+    for entry in listed {
+        assert_eq!(entry["property"], "MeshContent");
+        assert_eq!(entry["is_unchanged"], true, "{entry}");
+        assert!(
+            entry["instance"]
+                .as_str()
+                .unwrap()
+                .starts_with("/rigged_watch/")
+        );
+        let name = entry["file"].as_str().unwrap();
+        assert!(
+            fs::read(files.join(name))
+                .unwrap()
+                .starts_with(b"version 2.00\n")
+        );
+        previous.push(entry["previous"].as_str().unwrap());
+    }
+    previous.sort();
+    let mut expected: Vec<&str> = uris[..11].iter().map(String::as_str).collect();
+    expected.sort();
+    assert_eq!(previous, expected);
+
+    // Mesh ids aside, the model is the one exported.
+    let output = rbx_fbx()
+        .arg("compare")
+        .arg(&input)
+        .arg(&back)
+        .assert()
+        .success();
+    let stdout = String::from_utf8(output.get_output().stdout.clone()).unwrap();
+    assert!(
+        stdout.contains("no differences past the tolerances"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn import_rejects_a_file_that_is_no_fbx() {
+    let dir = TempDir::new().unwrap();
+    let input = dir.path().join("text.fbx");
+    fs::write(&input, "not an fbx").unwrap();
+    let output = rbx_fbx().arg("import").arg(&input).assert().code(1);
+    let stderr = String::from_utf8(output.get_output().stderr.clone()).unwrap();
+    assert!(stderr.contains("Failed to read"), "{stderr}");
+}

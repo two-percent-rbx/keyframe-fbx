@@ -968,16 +968,50 @@ tree `fbx_to_model(fbx, name)` builds where the file has a mesh, its one root th
 none, the `KeyframeSequence` `fbx_to_keyframe_sequence(fbx, name)` builds, as its one root. Decision: a caller needn't
 know which kind of file it was handed, and a file of today means what it meant.
 
-Warnings go to `log`, as today. The command line gets two commands:
+Warnings go to `log`, as today. The command line has two commands, built in slice 3 (`src/tree_commands.rs`):
 
 ```sh
-rbx-fbx export model.rbxm -o model.fbx --assets cache       # cache/<id>.mesh, cache/<id>.png, ... by asset id
-rbx-fbx export model.rbxm --list-assets                      # the ids it would ask for, one a line
+rbx-fbx export model.rbxm -o model.fbx --assets cache       # cache/<id>.mesh by asset id
+rbx-fbx export model.rbxm --list-assets                      # the URIs it would ask for, one a line
 rbx-fbx import model.fbx -o model.rbxm --files files        # files/<id>.<property>.<ext>, ids left empty
 ```
 
-`import` writes a `files.json` beside the files with each one's instance path, property, previous URI and
-`is_unchanged`, for a tool such as asphalt to fill the ids from.
+`export` reads each asset the tree asks for from `--assets`, `<id>.mesh` by the asset id its URI names
+(`rbxassetid://<id>`, or a `roblox.com` asset URL with `id=<id>`), and downloads one that isn't there with the user's
+own Open Cloud API key, saving it there. Decision: `--list-assets` prints the URIs, not ids, since a URI such as
+`rbxasset://` names no id; a URI with no id is warned of and its part is a placeholder. The command line never relies
+on a Studio plugin or Studio's saved login. The key is `--api-key`, or else the environment variable
+`RBX_FBX_API_KEY`, which keeps it out of the command line; it is never printed, and isn't read through `clap`'s `env`,
+which could show it in `--help`. It needs legacy-asset manage, as asphalt's does to download, and access to the asset.
+A download goes through Roblox's asset delivery API as asphalt's does: `GET
+https://apis.roblox.com/asset-delivery-api/v1/assetId/<id>` with the key in `x-api-key`, no redirect followed, so the key
+reaches no other host; the JSON answer's `location` is fetched without the key. A 429 is waited out (its `retry-after`,
+or a backoff) up to four tries. A 401 or 403 says the key can't download it, a 404 that Roblox has no such asset, and a
+file the library can't read (`check_mesh`) is kept in the cache, so that it isn't downloaded again; each of these, and
+every mesh left undownloaded for want of a key, is warned of with its URI, and its part is a placeholder. The HTTP
+client (`ureq`) and `serde_json` are behind the `cli` feature: the library downloads nothing.
+
+`import` reads the files `fbx_files_needed` names beside the FBX, each kept to a plain path under its folder (an
+absolute path or one with `..` is warned of and not read), writes the `.rbxm` and, into `--files` (the output's name
+with `.files` without it), each file of `Tree::files` and a `files.json` for a tool such as asphalt to fill the ids from:
+
+```json
+{
+  "files": [
+    {
+      "file": "12.MeshContent.mesh",
+      "instance": "/Watch/WristDial",
+      "property": "MeshContent",
+      "previous": "rbxassetid://1234",
+      "is_unchanged": true
+    }
+  ],
+  "unresolved": [{ "instance": "/Watch/Weld", "property": "Part1", "reference": "/Workspace/Map/Floor" }]
+}
+```
+
+`instance` is `Tree::path`, `previous` is null for a file with no URI before it, and `unresolved` lists
+`Tree::unresolved`.
 
 ## The Blender round trip
 
@@ -1229,13 +1263,15 @@ The design is built in slices, each one useful alone and tested before the next.
    clip) converts as before: omni-forge's `watch.fbx` gives a byte-identical `.rbxm` and `.mesh` files.
 3. **Assets.** Built (`src/mesh_file.rs`, the mesh files; `src/native.rs` and `src/generic.rs`, the meshes both ways).
    `assets_needed`, `MeshPart` meshes from `.mesh` files of 1.00 to 7.00 (see Mesh
-   files), mesh hashes taken with UVs, `roblox_ids`, the files coming back, unchanged or not. The command line's `export` and
-   `import` are still to come. Tested (`src/mesh_file_tests.rs`, `src/assets_tests.rs`) on a file made to
+   files), mesh hashes taken with UVs, `roblox_ids`, the files coming back, unchanged or not, and the command line's
+   `export` and `import` (`src/main.rs`, `src/tree_commands.rs`, `src/delivery.rs`). Tested (`src/mesh_file_tests.rs`,
+   `src/assets_tests.rs`, the command line's own tests and `tests/cli.rs`) on a file made to
    each version's layout, 7.00's with `draco-core`'s encoder, and (ignored, with `RBX_FBX_MESHES`) every mesh of a
    Studio cache; on a model of the watch's meshes, a 7.00 mesh two parts share, a part with no file and one with a
    file that doesn't read, tree to FBX to tree, unchanged and with a vertex moved; and through headless Blender 5.3
    (ignored), twice, with a real mesh of each version Roblox served added, every mesh unchanged and its URI back, and
-   with a vertex moved in Blender, that mesh a new file. Images (`TextureContent` and the rest) wait for slice 4.
+   with a vertex moved in Blender, that mesh a new file; and the command line against a fetcher put in its place (a
+   key missing, 403, 404, a version it can't read) and its download against a local server, never Roblox. Images (`TextureContent` and the rest) wait for slice 4.
 4. **Materials and images.** Looks, one per part, `SurfaceAppearance`s, clothing on the body parts it covers, and
    cards. Tested through Blender on an R15 character wearing a `Shirt`, `Pants` and a `ShirtGraphic`.
 5. **Animations.** Takes on the tree's armatures, the stored sequence, the matching of takes, and `to-fbx`'s half

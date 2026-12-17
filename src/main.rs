@@ -9,6 +9,9 @@ use anyhow::{Context, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use walkdir::WalkDir;
 
+mod delivery;
+mod tree_commands;
+
 #[derive(Parser)]
 #[command(
     version,
@@ -92,6 +95,58 @@ enum Command {
         #[arg(long, value_name = "PREFIX")]
         mesh_prefix: Option<String>,
     },
+    /// Export a Roblox model's tree as an FBX that Blender opens
+    ///
+    /// Every instance becomes a node with its class and every property as
+    /// custom properties; parts are meshes and joints bones, as
+    /// docs/mapping.md says. A MeshPart's mesh is read from the assets
+    /// folder, <ID>.mesh by its asset id, or downloaded with your Open Cloud
+    /// API key and saved there; a mesh neither gives is a placeholder box.
+    Export {
+        /// An .rbxm or .rbxmx file
+        input: PathBuf,
+
+        /// The .fbx to write; beside the input without it
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+
+        /// The folder of mesh files by asset id, <ID>.mesh, which a mesh
+        /// downloaded is saved into
+        #[arg(long, value_name = "DIR")]
+        assets: Option<PathBuf>,
+
+        /// The Open Cloud API key to download meshes with, which needs
+        /// legacy-asset manage; RBX_FBX_API_KEY without it, which keeps the
+        /// key out of the command line. Without either, no mesh is
+        /// downloaded.
+        #[arg(long, value_name = "KEY")]
+        api_key: Option<String>,
+
+        /// Print the URI of each asset the tree asks for, one a line, and
+        /// write nothing
+        #[arg(long)]
+        list_assets: bool,
+    },
+    /// Build a Roblox model from an FBX that export wrote, or any FBX
+    ///
+    /// Writes the .rbxm and, for each mesh the FBX holds, a .mesh file named
+    /// after its instance's id and property (12.MeshContent.mesh), the
+    /// property left empty, with files.json: each file's instance, property,
+    /// previous URI and whether it is unchanged, for a tool to fill the ids
+    /// from.
+    Import {
+        /// An .fbx file
+        input: PathBuf,
+
+        /// The .rbxm to write; beside the input without it
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+
+        /// The folder to write the files and files.json into; the output's
+        /// name with .files without it
+        #[arg(long, value_name = "DIR")]
+        files: Option<PathBuf>,
+    },
     /// Compare a built model with the one it replaces
     ///
     /// Both are .rbxm or .rbxmx files holding one model. Prints each
@@ -161,6 +216,43 @@ fn main() -> ExitCode {
             meshes,
             mesh_prefix,
         } => to_model(&input, output.as_deref(), &meshes, mesh_prefix.as_deref()),
+        Command::Export {
+            input,
+            output,
+            assets,
+            api_key,
+            list_assets,
+        } => {
+            if list_assets {
+                tree_commands::list_assets(&input).map(|uris| {
+                    for uri in uris {
+                        println!("{uri}");
+                    }
+                })
+            } else {
+                let key = tree_commands::api_key(api_key);
+                tree_commands::export(
+                    &tree_commands::Export {
+                        input: &input,
+                        output: output.as_deref(),
+                        assets: assets.as_deref(),
+                        key: key.as_deref(),
+                    },
+                    &delivery::Delivery::new(),
+                )
+                .map(|_| ())
+            }
+        }
+        Command::Import {
+            input,
+            output,
+            files,
+        } => tree_commands::import(&tree_commands::Import {
+            input: &input,
+            output: output.as_deref(),
+            files: files.as_deref(),
+        })
+        .map(|_| ()),
         Command::Compare { expected, built } => compare(&expected, &built),
     };
 

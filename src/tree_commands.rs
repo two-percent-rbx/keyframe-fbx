@@ -1,0 +1,587 @@
+//! The command line's `export` and `import`: a model file to an FBX of its
+//! tree with the meshes it uses, and back, the files written beside it with
+//! a `files.json` for a tool to fill the ids from (`docs/mapping.md`, API).
+
+use crate::delivery::{API_KEY_VARIABLE, Fetch};
+use anyhow::{Context, bail};
+use rbx_fbx::{AssetKey, Assets, Tree};
+use std::{
+    collections::BTreeMap,
+    ffi::OsStr,
+    fs,
+    path::{Component, Path, PathBuf},
+};
+
+/// The asset id a URI names, as Roblox writes one: `rbxassetid://12`, or a
+/// roblox.com asset URL with `id=12`.
+pub fn asset_id(uri: &str) -> Option<u64> {
+    let uri = uri.trim();
+    if let Some(id) = uri.strip_prefix("rbxassetid://") {
+        return id.parse().ok();
+    }
+    let (address, query) = uri.split_once('?')?;
+    if !address.to_ascii_lowercase().contains("roblox.com/") {
+        return None;
+    }
+    query
+        .split('&')
+        .find_map(|pair| {
+            pair.strip_prefix("id=")
+                .or_else(|| pair.strip_prefix("ID="))
+        })
+        .and_then(|id| id.parse().ok())
+}
+
+/// What `export` did with each asset the tree asks for.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Exported {
+    /// The asset ids read from the cache folder.
+    pub cached: Vec<u64>,
+    /// The asset ids downloaded.
+    pub downloaded: Vec<u64>,
+    /// Each URI left a placeholder, and why.
+    pub missing: Vec<(String, String)>,
+}
+
+pub struct Export<'a> {
+    pub input: &'a Path,
+    pub output: Option<&'a Path>,
+    /// The folder of mesh files by asset id, `<id>.mesh`, which a mesh
+    /// downloaded is saved into.
+    pub assets: Option<&'a Path>,
+    /// The Open Cloud API key, from `--api-key` or the environment.
+    pub key: Option<&'a str>,
+}
+
+/// The key from `--api-key`, or else from the environment; never printed.
+pub fn api_key(given: Option<String>) -> Option<String> {
+    given
+        .or_else(|| std::env::var(API_KEY_VARIABLE).ok())
+        .filter(|key| !key.trim().is_empty())
+}
+
+/// The URIs of the assets the model file's tree asks for, one a line.
+pub fn list_assets(input: &Path) -> anyhow::Result<Vec<String>> {
+    let dom = read_model(input)?;
+    let roots = dom.root().children().to_vec();
+    Ok(rbx_fbx::assets_needed(&dom, &roots)
+        .into_iter()
+        .filter_map(|request| match request.key {
+            AssetKey::Uri(uri) => Some(uri),
+            AssetKey::Instance(_) => None,
+        })
+        .collect())
+}
+
+fn read_model(input: &Path) -> anyhow::Result<rbx_dom_weak::WeakDom> {
+    let data = fs::read(input).with_context(|| format!("Failed to read {}", input.display()))?;
+    rbx_fbx::read_model_file(&data).with_context(|| format!("Failed to read {}", input.display()))
+}
+
+pub fn export(export: &Export, fetch: &dyn Fetch) -> anyhow::Result<Exported> {
+    let input = export.input;
+    let output = match export.output {
+        Some(output) if is_extension(output, "fbx") => output.to_path_buf(),
+        Some(output) => bail!("{}: an output file ends in .fbx", output.display()),
+        None => input.with_extension("fbx"),
+    };
+    let dom = read_model(input)?;
+    let roots = dom.root().children().to_vec();
+    if roots.is_empty() {
+        bail!("{} holds no instance", input.display());
+    }
+
+    let mut exported = Exported::default();
+    let mut assets = Assets::new();
+    let mut unkeyed = Vec::new();
+    for request in rbx_fbx::assets_needed(&dom, &roots) {
+        let AssetKey::Uri(uri) = &request.key else {
+            continue;
+        };
+        let Some(id) = asset_id(uri) else {
+            exported
+                .missing
+                .push((uri.clone(), "it names no asset id to download".to_owned()));
+            continue;
+        };
+        let cached = export
+            .assets
+            .map(|folder| folder.join(format!("{id}.mesh")));
+        if let Some(path) = &cached
+            && path.is_file()
+        {
+            let bytes =
+                fs::read(path).with_context(|| format!("Failed to read {}", path.display()))?;
+            if let Err(error) = rbx_fbx::check_mesh(&bytes) {
+                exported
+                    .missing
+                    .push((uri.clone(), format!("{}: {error}", path.display())));
+                continue;
+            }
+            exported.cached.push(id);
+            assets.0.insert(request.key.clone(), bytes);
+            continue;
+        }
+        let Some(key) = export.key else {
+            unkeyed.push(uri.clone());
+            continue;
+        };
+        let bytes = match fetch.fetch(id, key) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                exported
+                    .missing
+                    .push((uri.clone(), format!("it couldn't be downloaded: {error}")));
+                continue;
+            }
+        };
+        if let Some(path) = &cached {
+            fs::create_dir_all(path.parent().unwrap()).with_context(|| {
+                format!("Failed to create {}", path.parent().unwrap().display())
+            })?;
+            fs::write(path, &bytes)
+                .with_context(|| format!("Failed to write {}", path.display()))?;
+        }
+        exported.downloaded.push(id);
+        // A file downloaded that the library can't read is kept in the
+        // cache, so that it isn't downloaded again, and is a placeholder.
+        if let Err(error) = rbx_fbx::check_mesh(&bytes) {
+            exported.missing.push((uri.clone(), error.to_string()));
+            continue;
+        }
+        assets.0.insert(request.key.clone(), bytes);
+    }
+    if !unkeyed.is_empty() {
+        for uri in &unkeyed {
+            exported.missing.push((
+                uri.clone(),
+                "it isn't in the assets folder and no API key was given".to_owned(),
+            ));
+        }
+        log::warn!(
+            "{} meshes aren't in the assets folder, and without an Open Cloud API key (--api-key \
+             or {API_KEY_VARIABLE}) they aren't downloaded",
+            unkeyed.len()
+        );
+    }
+    for (uri, why) in &exported.missing {
+        log::warn!("The mesh {uri} is a placeholder box: {why}");
+    }
+
+    let bytes = rbx_fbx::tree_to_fbx(&dom, &roots, &assets)
+        .with_context(|| format!("Failed to export {}", input.display()))?;
+    write(&output, &bytes)?;
+    println!(
+        "{} -> {}: {} meshes from the assets folder, {} downloaded, {} placeholders",
+        input.display(),
+        output.display(),
+        exported.cached.len(),
+        exported.downloaded.len(),
+        exported.missing.len()
+    );
+    Ok(exported)
+}
+
+fn is_extension(path: &Path, extension: &str) -> bool {
+    path.extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|found| found.eq_ignore_ascii_case(extension))
+}
+
+fn write(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("Failed to create {}", parent.display()))?;
+    }
+    fs::write(path, bytes).with_context(|| format!("Failed to write {}", path.display()))
+}
+
+pub struct Import<'a> {
+    pub input: &'a Path,
+    pub output: Option<&'a Path>,
+    /// The folder the files and `files.json` go into.
+    pub files: Option<&'a Path>,
+}
+
+/// A file named beside the FBX, kept to a plain path under its folder.
+fn beside_path(folder: &Path, name: &str) -> Option<PathBuf> {
+    let relative = Path::new(name);
+    relative
+        .components()
+        .all(|component| matches!(component, Component::Normal(_)))
+        .then(|| folder.join(relative))
+}
+
+/// The `files.json` of a tree: each file's instance path, property, previous
+/// URI and whether it is unchanged, and each Ref left empty.
+pub fn files_json(tree: &Tree) -> String {
+    let files: Vec<serde_json::Value> = tree
+        .files()
+        .iter()
+        .map(|file| {
+            serde_json::json!({
+                "file": file.name,
+                "instance": tree.path(file.instance),
+                "property": file.property,
+                "previous": file.previous,
+                "is_unchanged": file.is_unchanged,
+            })
+        })
+        .collect();
+    let unresolved: Vec<serde_json::Value> = tree
+        .unresolved()
+        .iter()
+        .map(|unresolved| {
+            serde_json::json!({
+                "instance": tree.path(unresolved.instance),
+                "property": unresolved.property,
+                "reference": unresolved.reference,
+            })
+        })
+        .collect();
+    let mut text = serde_json::to_string_pretty(&serde_json::json!({
+        "files": files,
+        "unresolved": unresolved,
+    }))
+    .expect("JSON of strings and booleans is written");
+    text.push('\n');
+    text
+}
+
+pub fn import(import: &Import) -> anyhow::Result<Tree> {
+    let input = import.input;
+    let name = input
+        .file_stem()
+        .and_then(OsStr::to_str)
+        .with_context(|| format!("{} has no file name", input.display()))?;
+    let output = match import.output {
+        Some(output) if is_extension(output, "rbxm") => output.to_path_buf(),
+        Some(output) => bail!("{}: the output file ends in .rbxm", output.display()),
+        None => input.with_extension("rbxm"),
+    };
+    let data = fs::read(input).with_context(|| format!("Failed to read {}", input.display()))?;
+    let folder = input.parent().unwrap_or(Path::new(""));
+    let mut beside = BTreeMap::new();
+    for file in rbx_fbx::fbx_files_needed(&data)
+        .with_context(|| format!("Failed to read {}", input.display()))?
+    {
+        match beside_path(folder, &file) {
+            Some(path) if path.is_file() => {
+                let bytes = fs::read(&path)
+                    .with_context(|| format!("Failed to read {}", path.display()))?;
+                beside.insert(file, bytes);
+            }
+            Some(path) => log::warn!(
+                "{} names {}, which isn't there",
+                input.display(),
+                path.display()
+            ),
+            None => log::warn!(
+                "{} names the file {file:?} beside it, which isn't a path under its folder, so \
+                 it isn't read",
+                input.display()
+            ),
+        }
+    }
+    let tree = rbx_fbx::fbx_to_tree(&data, &beside, name)
+        .with_context(|| format!("Failed to convert {}", input.display()))?;
+
+    let files = match import.files {
+        Some(files) => files.to_path_buf(),
+        None => output.with_extension("files"),
+    };
+    if import.files.is_some() || !tree.files().is_empty() || !tree.unresolved().is_empty() {
+        fs::create_dir_all(&files)
+            .with_context(|| format!("Failed to create {}", files.display()))?;
+        for file in tree.files() {
+            write(&files.join(&file.name), &file.bytes)?;
+        }
+        write(&files.join("files.json"), files_json(&tree).as_bytes())?;
+    }
+    let bytes = tree
+        .to_rbxm()
+        .with_context(|| format!("Failed to convert {}", input.display()))?;
+    write(&output, &bytes)?;
+    println!(
+        "{} -> {} and {} files in {}",
+        input.display(),
+        output.display(),
+        tree.files().len(),
+        files.display()
+    );
+    Ok(tree)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::delivery::FetchError;
+    use rbx_dom_weak::{
+        InstanceBuilder, WeakDom,
+        types::{Content, Variant, Vector3},
+    };
+    use std::{cell::RefCell, collections::HashMap};
+
+    /// A version 2.00 mesh of one triangle.
+    fn triangle() -> Vec<u8> {
+        let mut bytes = b"version 2.00\n".to_vec();
+        bytes.extend_from_slice(&12u16.to_le_bytes());
+        bytes.extend_from_slice(&[40, 12]);
+        bytes.extend_from_slice(&3u32.to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        for position in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.5]] {
+            for value in position.iter().chain(&[0.0, 0.0, 1.0, 0.5, 0.5]) {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+            bytes.extend_from_slice(&[127, 0, 0, 127, 255, 255, 255, 255]);
+        }
+        for index in [0u32, 1, 2] {
+            bytes.extend_from_slice(&index.to_le_bytes());
+        }
+        bytes
+    }
+
+    /// Answers by id, and counts what it was asked.
+    struct Fake {
+        answers: HashMap<u64, Result<Vec<u8>, FetchError>>,
+        asked: RefCell<Vec<(u64, String)>>,
+    }
+
+    impl Fetch for Fake {
+        fn fetch(&self, id: u64, key: &str) -> Result<Vec<u8>, FetchError> {
+            self.asked.borrow_mut().push((id, key.to_owned()));
+            self.answers
+                .get(&id)
+                .cloned()
+                .unwrap_or(Err(FetchError::NotFound))
+        }
+    }
+
+    fn fake() -> Fake {
+        Fake {
+            answers: HashMap::from([
+                (2, Ok(triangle())),
+                (3, Err(FetchError::Forbidden)),
+                (4, Err(FetchError::NotFound)),
+                (5, Ok(b"version 8.00\nnot yet".to_vec())),
+            ]),
+            asked: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// A model file of a `MeshPart` for each URI, named `Part<n>`.
+    fn model_file(folder: &Path, uris: &[&str]) -> PathBuf {
+        let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+        let model = dom.insert(
+            dom.root_ref(),
+            InstanceBuilder::new("Model").with_name("Gear"),
+        );
+        for (at, uri) in uris.iter().enumerate() {
+            dom.insert(
+                model,
+                InstanceBuilder::new("MeshPart")
+                    .with_name(format!("Part{at}"))
+                    .with_property("Size", Vector3::new(1.0, 1.0, 0.5))
+                    .with_property("InitialSize", Vector3::new(1.0, 1.0, 0.5))
+                    .with_property("MeshContent", Content::from_uri(*uri)),
+            );
+        }
+        let mut bytes = Vec::new();
+        rbx_binary::to_writer(&mut bytes, &dom, &[model]).unwrap();
+        let path = folder.join("gear.rbxm");
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    const URIS: [&str; 6] = [
+        "rbxassetid://1",
+        "http://www.roblox.com/asset/?id=2",
+        "rbxassetid://3",
+        "rbxassetid://4",
+        "rbxassetid://5",
+        "rbxasset://fonts/sword.mesh",
+    ];
+
+    #[test]
+    fn an_asset_id_is_read_from_each_form_of_uri() {
+        assert_eq!(asset_id("rbxassetid://12"), Some(12));
+        assert_eq!(asset_id("http://www.roblox.com/asset/?id=12"), Some(12));
+        assert_eq!(
+            asset_id("https://roblox.com/asset?id=12&version=1"),
+            Some(12)
+        );
+        assert_eq!(asset_id("rbxasset://fonts/sword.mesh"), None);
+        assert_eq!(asset_id("https://example.com/asset?id=12"), None);
+        assert_eq!(asset_id(""), None);
+    }
+
+    #[test]
+    fn export_reads_the_cache_downloads_the_rest_and_says_why_any_is_missing() {
+        let folder = tempfile::tempdir().unwrap();
+        let input = model_file(folder.path(), &URIS);
+        let cache = folder.path().join("cache");
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join("1.mesh"), triangle()).unwrap();
+        let fetch = fake();
+        let exported = export(
+            &Export {
+                input: &input,
+                output: None,
+                assets: Some(&cache),
+                key: Some("the key"),
+            },
+            &fetch,
+        )
+        .unwrap();
+        assert_eq!(exported.cached, [1]);
+        assert_eq!(exported.downloaded, [2, 5]);
+        let missing: Vec<(&str, &str)> = exported
+            .missing
+            .iter()
+            .map(|(uri, why)| (uri.as_str(), why.as_str()))
+            .collect();
+        assert_eq!(missing.len(), 4, "{missing:?}");
+        assert!(missing[0].0 == URIS[2] && missing[0].1.contains("legacy-asset manage"));
+        assert!(missing[1].0 == URIS[3] && missing[1].1.contains("no such asset"));
+        assert!(missing[2].0 == URIS[4] && missing[2].1.contains("version 8.00"));
+        assert!(missing[3].0 == URIS[5] && missing[3].1.contains("no asset id"));
+        // The key went with each download, and each id was asked once.
+        let asked = fetch.asked.borrow();
+        assert_eq!(
+            asked.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            [2, 3, 4, 5]
+        );
+        assert!(asked.iter().all(|(_, key)| key == "the key"));
+        // What was downloaded is in the cache, the file that can't be read
+        // too, so that it isn't downloaded again.
+        assert_eq!(fs::read(cache.join("2.mesh")).unwrap(), triangle());
+        assert!(cache.join("5.mesh").is_file());
+        assert!(!cache.join("3.mesh").exists());
+        assert!(folder.path().join("gear.fbx").is_file());
+
+        // Exported again, nothing is downloaded but what failed.
+        let again = fake();
+        export(
+            &Export {
+                input: &input,
+                output: None,
+                assets: Some(&cache),
+                key: Some("the key"),
+            },
+            &again,
+        )
+        .unwrap();
+        assert_eq!(
+            again
+                .asked
+                .borrow()
+                .iter()
+                .map(|(id, _)| *id)
+                .collect::<Vec<_>>(),
+            [3, 4]
+        );
+    }
+
+    #[test]
+    fn without_a_key_nothing_is_downloaded() {
+        let folder = tempfile::tempdir().unwrap();
+        let input = model_file(folder.path(), &URIS);
+        let fetch = fake();
+        let exported = export(
+            &Export {
+                input: &input,
+                output: Some(&folder.path().join("out.fbx")),
+                assets: None,
+                key: None,
+            },
+            &fetch,
+        )
+        .unwrap();
+        assert!(fetch.asked.borrow().is_empty());
+        assert!(exported.cached.is_empty() && exported.downloaded.is_empty());
+        assert_eq!(exported.missing.len(), URIS.len());
+        for (uri, why) in &exported.missing {
+            let is_downloadable = asset_id(uri).is_some();
+            assert_eq!(why.contains("no API key"), is_downloadable, "{uri}: {why}");
+        }
+        assert!(folder.path().join("out.fbx").is_file());
+    }
+
+    #[test]
+    fn import_writes_the_files_and_files_json() {
+        let folder = tempfile::tempdir().unwrap();
+        let input = model_file(folder.path(), &URIS[..3]);
+        let cache = folder.path().join("cache");
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join("1.mesh"), triangle()).unwrap();
+        export(
+            &Export {
+                input: &input,
+                output: None,
+                assets: Some(&cache),
+                key: Some("key"),
+            },
+            &fake(),
+        )
+        .unwrap();
+        let fbx = folder.path().join("gear.fbx");
+        let output = folder.path().join("back").join("gear.rbxm");
+        let tree = import(&Import {
+            input: &fbx,
+            output: Some(&output),
+            files: None,
+        })
+        .unwrap();
+        assert!(output.is_file());
+        let files = folder.path().join("back").join("gear.files");
+        let json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(files.join("files.json")).unwrap()).unwrap();
+        let listed = json["files"].as_array().unwrap();
+        assert_eq!(listed.len(), 2);
+        for (at, entry) in listed.iter().enumerate() {
+            assert_eq!(entry["instance"], format!("/Gear/Part{at}"));
+            assert_eq!(entry["property"], "MeshContent");
+            assert_eq!(entry["previous"], URIS[at]);
+            assert_eq!(entry["is_unchanged"], true);
+            let name = entry["file"].as_str().unwrap();
+            assert_eq!(name, format!("{}.MeshContent.mesh", at + 2));
+            assert!(
+                fs::read(files.join(name))
+                    .unwrap()
+                    .starts_with(b"version 2.00\n")
+            );
+        }
+        assert_eq!(json["unresolved"], serde_json::json!([]));
+
+        // The placeholder keeps its URI; the parts with files are empty.
+        let dom = rbx_binary::from_reader(fs::read(&output).unwrap().as_slice()).unwrap();
+        let model = dom.get_by_ref(dom.root().children()[0]).unwrap();
+        let content = |at: usize| match dom
+            .get_by_ref(model.children()[at])
+            .unwrap()
+            .properties
+            .get(&"MeshContent".into())
+        {
+            Some(Variant::Content(content)) => content.as_uri().unwrap_or("").to_owned(),
+            _ => String::new(),
+        };
+        assert_eq!(content(0), "");
+        assert_eq!(content(1), "");
+        assert_eq!(content(2), URIS[2]);
+        assert_eq!(tree.files().len(), 2);
+    }
+
+    #[test]
+    fn a_file_beside_the_fbx_stays_under_its_folder() {
+        let folder = Path::new("models");
+        assert_eq!(
+            beside_path(folder, "tree.fbm/shirt.png"),
+            Some(folder.join("tree.fbm/shirt.png"))
+        );
+        assert_eq!(beside_path(folder, "../secret.png"), None);
+        assert_eq!(beside_path(folder, "/etc/passwd"), None);
+        assert_eq!(beside_path(folder, "C:\\Users\\x.png"), None);
+    }
+}

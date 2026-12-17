@@ -103,6 +103,23 @@ Without `--mesh-prefix` the parts' MeshIds are left empty. With it, each part's 
 file's name, such as `rbxasset://models/watch/WristDial.mesh`, which Studio reads from the `models/watch` folder of its
 `content` folder. The model is named after the file. See Models below.
 
+Export a Roblox model's whole tree as an FBX Blender opens, and build the model again from what Blender exports. Every
+instance is a node with its class and properties, parts are meshes and joints bones, and a `MeshPart` is its mesh:
+
+```sh
+rbx-fbx export model.rbxm -o model.fbx --assets cache
+rbx-fbx export model.rbxm --list-assets
+rbx-fbx import model.fbx -o model.rbxm --files files
+```
+
+`export` reads each `MeshPart`'s mesh from `--assets` as `<id>.mesh`, by the asset id in its `MeshContent`, and
+downloads one that isn't there from Roblox's asset delivery API with your Open Cloud API key, saving it there. Give the
+key with `--api-key` or, to keep it out of the command line, in `RBX_FBX_API_KEY`; it needs legacy-asset manage. A mesh
+it can't get is a placeholder box, with a warning that says why. `--list-assets` prints the URIs the model asks for.
+`import` writes the `.rbxm` and, into `--files`, a `.mesh` for each mesh with its `MeshContent` left empty, and a
+`files.json` that says for each file which instance and property it is for, the URI it had and whether it is
+unchanged, so a tool can put the old id back or upload the new file. See [`docs/mapping.md`](docs/mapping.md) (API).
+
 Compare a built model with the one it replaces. It prints each instance and property that differs, with both values, and
 exits with 1 if any does:
 
@@ -244,8 +261,8 @@ carries left behind. Every instance becomes an FBX node, an empty where its clas
 its class, its name and every property as custom properties; the classes Blender can show or edit (parts, joints,
 skins, attachments, animations, materials and their images) get that form as well. [`docs/mapping.md`](docs/mapping.md)
 is the design, with what survives a trip through Blender and what can't; its
-[Summary](docs/mapping.md#summary) has a row for each kind of instance and says what is built today, which is little of
-it.
+[Summary](docs/mapping.md#summary) has a row for each kind of instance and says what is built today: the generic
+layer, parts and joints, and `MeshPart` meshes, with `export` and `import` on the command line.
 
 ## Accuracy
 

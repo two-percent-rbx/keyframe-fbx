@@ -70,3 +70,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   written are read, 1.00 to 5.00 with `rbx_mesh` and 6.00 and 7.00's chunks
   by the library, 7.00's Draco bitstream with `draco-core`. With them
   `check_mesh`, `read_model_file` and `Tree::path`.
+- The `rbx-fbx export` and `rbx-fbx import` commands: a model's tree to an
+  FBX, each mesh read from `--assets` by its asset id or downloaded with the
+  user's Open Cloud API key (`--api-key` or `RBX_FBX_API_KEY`) through
+  Roblox's asset delivery API, and back to a model with its files and a
+  `files.json`.
