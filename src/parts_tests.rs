@@ -902,6 +902,56 @@ fn a_part_scaled_and_moved_along_one_axis_keeps_the_others_as_stored() {
     );
 }
 
+/// Turns `B` and `C` a quarter turn about Blender's Z, Roblox's Y, each
+/// about a corner of its bounds.
+const ABOUT_A_CORNER: &str = r#"
+import math
+from mathutils import Matrix, Vector
+for name in ["B", "C"]:
+    part = bpy.data.objects[name]
+    corner = part.matrix_world @ Vector(part.bound_box[0])
+    turn = Matrix.Translation(corner) @ Matrix.Rotation(math.radians(90.0), 4, "Z") @ Matrix.Translation(-corner)
+    part.matrix_world = turn @ part.matrix_world
+bpy.context.view_layer.update()
+"#;
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn a_jointed_part_turned_about_a_corner_in_blender_is_held_where_it_was_turned_to() {
+    // B welded to A, and C on a Motor6D from A.
+    let (dom, model) = three_parts(&[("Weld", "AB", "A", "B"), ("Motor6D", "AC", "A", "C")]);
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    let again = through_blender_with(&fbx, ABOUT_A_CORNER);
+    let tree = fbx_to_tree(&again, &BTreeMap::new(), "unused").unwrap();
+    let root = tree.roots()[0];
+    for (part, joint) in [("B", "AB"), ("C", "AC")] {
+        let [part0, c0, c1, part1] = joint_places(tree.dom(), root, part, joint);
+        let held = times(&times(&part0, &c0), &inverse(&c1));
+        assert!(near(&held, &part1), "{joint}: {held:?} isn't {part1:?}");
+        // A quarter turn about Y, about a corner: the centre moves by the
+        // corner's distance across, 1 and 1.5 studs, times the square root
+        // of 2.
+        let was = cframe_of(&dom, model, &[part]);
+        let (now, then) = (frame(&part1), frame(&was));
+        let turn = super::math::mul(&super::math::transpose(&then.rotation), &now.rotation);
+        assert!(
+            (turn[0][0].abs() + turn[2][2].abs()) < 1e-5 && (turn[1][1] - 1.0).abs() < 1e-5,
+            "{part}: {turn:?}"
+        );
+        let moved = (0..3)
+            .map(|axis| (now.position[axis] - then.position[axis]).powi(2))
+            .sum::<f64>()
+            .sqrt();
+        let expected = 2f64.sqrt() * (1.0f64 + 1.5 * 1.5).sqrt();
+        assert!((moved - expected).abs() < 1e-3, "{part}: {moved}");
+    }
+    // A, the part both hang from, is as it was.
+    assert_eq!(
+        cframe_of(tree.dom(), root, &["A"]),
+        cframe_of(&dom, model, &["A"])
+    );
+}
+
 /// Doubles `Box` along its object's X and moves it along its parent's Z,
 /// and moves the attachment `Grip` along its part's X.
 const ONE_AXIS: &str = r#"
@@ -973,6 +1023,71 @@ fn a_part_scaled_and_moved_along_one_axis_in_blender_keeps_the_others_as_stored(
             comparison.differences
         );
     }
+}
+
+/// A joint's `Part0`, `C0`, `C1` and `Part1`'s `CFrame`, by the joint's
+/// name, in the tree under `root`.
+fn joint_places(dom: &WeakDom, root: Ref, part1: &str, name: &str) -> [CFrame; 4] {
+    let joint = instance_named(dom, child(dom, root, &[part1]), name);
+    let cframe = |property: &str| match joint.properties.get(&property.into()) {
+        Some(Variant::CFrame(cframe)) => *cframe,
+        _ => CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()),
+    };
+    let Some(Variant::Ref(part0)) = joint.properties.get(&"Part0".into()) else {
+        panic!("{name} has a Part0")
+    };
+    let part0 = dom.get_by_ref(*part0).unwrap();
+    let Some(Variant::CFrame(part0)) = part0.properties.get(&"CFrame".into()) else {
+        panic!("{name}'s Part0 has a CFrame")
+    };
+    [
+        *part0,
+        cframe("C0"),
+        cframe("C1"),
+        cframe_of(dom, root, &[part1]),
+    ]
+}
+
+#[test]
+fn a_weld_s_c0_keeps_what_agrees_when_its_part_moves_along_one_axis() {
+    let (dom, model) = three_parts(&[("Weld", "AB", "A", "B")]);
+    let tree = edited(&dom, &[model], |nodes| {
+        // B's mesh, under A's, a stud along one axis and off by float
+        // noise along the others and in its turn.
+        let mesh = super::tree_tests::section(nodes, "Objects")
+            .iter_mut()
+            .find(|node| {
+                node.name == "Model"
+                    && super::tree_tests::name_of(node) == "B"
+                    && matches!(&node.props[2], Value::String(kind) if kind == b"Mesh")
+            })
+            .unwrap();
+        let translation = property(mesh, "Lcl Translation");
+        for (at, offset) in [(4, 1e-7), (5, -1e-7), (6, 1.0)] {
+            let Value::F64(value) = translation.props[at] else {
+                panic!("a translation is three doubles")
+            };
+            translation.props[at] = Value::F64(value + offset);
+        }
+        let rotation = property(mesh, "Lcl Rotation");
+        let Value::F64(value) = rotation.props[5] else {
+            panic!("a rotation is three doubles")
+        };
+        rotation.props[5] = Value::F64(value + 0.000_01);
+    });
+    let [part0, c0, c1, part1] = joint_places(tree.dom(), tree.roots()[0], "B", "AB");
+    let [_, c0_was, c1_was, _] = joint_places(&dom, model, "B", "AB");
+    assert_eq!(c1, c1_was);
+    assert_eq!(c0.orientation, c0_was.orientation);
+    let (now, was) = (c0.position, c0_was.position);
+    let moved: Vec<f32> = [now.x - was.x, now.y - was.y, now.z - was.z]
+        .into_iter()
+        .filter(|difference| *difference != 0.0)
+        .collect();
+    assert_eq!(moved.len(), 1, "{now:?} {was:?}");
+    assert!((moved[0].abs() - 1.0).abs() < 1e-5, "{now:?} {was:?}");
+    let held = times(&times(&part0, &c0), &inverse(&c1));
+    assert!(near(&held, &part1), "{held:?} isn't {part1:?}");
 }
 
 #[test]
