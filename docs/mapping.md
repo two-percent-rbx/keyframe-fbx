@@ -62,6 +62,8 @@ layer); any other is an empty, at its place where it has one (see Places). Each 
 | `roblox_attributes` | `KString` | the attributes that can't be custom properties of their own | where one can't |
 | `roblox_properties` | `KString` | the properties the database doesn't know for the class, or holds as another type (see Unknown properties) | where it has any |
 | `roblox_ids` | `KString` | the asset ids the native form holds the files of, and each image's hash (see Assets and ids) | where it has any |
+| `roblox_operands` | `int` | 1: the node is a union's operand container (see Unions) | on that container only |
+| `roblox_operand` | `int` | the node's place among its union's operands, from 1 (see Unions) | on each operand only |
 | one per property | as Encodings says | a property's value, named after the property; every serialised property but `Name` | for each property the instance holds |
 | one per attribute | as Encodings says | an attribute's value, named after the attribute | for each attribute |
 
@@ -431,24 +433,34 @@ union or the caller gives, scaled by `Size` over `InitialSize`. Where there is n
 `SolidMeshHolder`, `MeshData`, `PhysicalConfigData` and the rest included, in base64: those are the stored bytes an
 unedited union comes back from.
 
-Under the node is a container (`roblox_class` empty) scaled by `Size` over `InitialSize`, so that the operands, in the
-union's unscaled frame, sit where the solved shape shows them. Each operand is a node under it, hidden
-(`hide_viewport`), its geometry generated as a part's (see Parts) or, for a `MeshPart` operand, as a `MeshPart`'s, with
-its generic properties and `roblox_operand`, its place among the union's operands from 1. Two nodes of one
-`roblox_operand` (a duplicate made in Blender) are settled as Ids settles two of one id, the other an added operand. A `NegateOperation` operand is its wrapped part's shape at the
-negate's place, its class saying it subtracts; a union operand is written as this section says, its own operands one
-level further down. Operands aren't instances of the tree: they have no `roblox_id`, and coming back they become
-`ChildData2` again, never the tree's instances; a node made in Blender under the container is an added operand, read
-as a part. Blender kept an object's `hide_viewport`, its parent, its place and its
-custom properties through two trips (run). Whether a container scaled unevenly over a turned operand shows it as Roblox
-does isn't run.
+Under the node is a container, `roblox_class` empty and `roblox_operands` set to 1, scaled by `Size` over
+`InitialSize`, so that the operands, in the union's unscaled frame, sit where the solved shape shows them. Each operand
+is a node under it, hidden (`hide_viewport`), its geometry generated as a part's (see Parts) or, for a `MeshPart`
+operand, as a `MeshPart`'s, with its generic properties and look and `roblox_operand`, its place among the union's
+operands from 1. Two nodes of one `roblox_operand` (a duplicate made in Blender) are settled as Ids settles two of one
+id, the other an added operand. A `NegateOperation` operand is its wrapped part's shape at the negate's place, its class
+saying it subtracts; a union operand is written as this section says, its own operands under a marked container one
+level further down.
+
+Operands aren't instances of the tree. The nodes under a container marked `roblox_operands`, and only those, are
+operands: they have no `roblox_id`, are never given one, and coming back become `ChildData2` again, never the tree's
+instances; a node made in Blender under the marked container is an added operand, read as a part. The union's own
+children (an `Attachment`, a `Weld`, a `Decal`) hang under its node beside the container, as any part's do, and an
+unmarked container under a union, such as an empty a user grouped its attachments under, is an ordinary container (see
+Parents, order and containers). Blender kept an object's `hide_viewport`, its parent, its place and its custom
+properties through two trips (run). Whether a container scaled unevenly over a turned operand shows it as Roblox does
+isn't run.
+
+Scaled in Blender, the union's node gives its `Size` back as a part's does, from its mesh's bounds (see Conflicts); its
+operands, in the unscaled frame under the container, are unaffected, and so the union isn't re-solved for it, as
+Studio's resize changes none of its union data (above).
 
 **Coming back**, the union is one of three:
 
 | In the FBX | Comes back |
 |---|---|
-| unedited: the solved shape's `roblox_mesh_hash` the same, each operand within Conflicts' noise of its stored place and `Size`, none added or removed | the union from its stored bytes, exactly |
-| operands edited (moved, resized, recoloured, added under the container, deleted) | the union with a new `ChildData2`, the edited operands written by `rbx_binary` in the union's unscaled frame, and its old solved shape and `PhysicalConfigData` kept; flagged for re-solving |
+| unedited: the solved shape's `roblox_mesh_hash` the same, none added or removed, and each operand reading back equal to its stored instance: its place and `Size` within Conflicts' noise, every other property and its look exact | the union from its stored bytes, exactly |
+| operands edited (moved, resized, recoloured in its look or its generic properties, any other property changed, added under the container, deleted) | the union with a new `ChildData2`, the edited operands written by `rbx_binary` in the union's unscaled frame, and its old solved shape and `PhysicalConfigData` kept; flagged for re-solving |
 | the solved shape edited, the operands not | the union from its stored bytes, with a warning that the edit is dropped; delete `roblox_class` to make it a `MeshPart` of the edited shape, whose operand nodes are then dropped with a warning |
 
 Decision: an edited union keeps its old solved shape so that it is still seen and still solid until Roblox solves it
@@ -673,11 +685,16 @@ The material is in a slot of every body part it covers, the parts of the charact
 | `Pants` | `UpperTorso`, `LowerTorso`, `LeftUpperLeg`, `LeftLowerLeg`, `LeftFoot`, `RightUpperLeg`, `RightLowerLeg`, `RightFoot` | `Torso`, `Left Leg`, `Right Leg` |
 | `ShirtGraphic` | `UpperTorso` | `Torso` |
 
-A body part's faces use the top layer, so Blender shows what Roblox draws: the `Shirt` on the torso and arms, the
-`Pants` on the legs (and the torso where there is no `Shirt`). The part's own look stays in a slot of its own, and a
+A body part's faces use the top layer: the `Shirt` on the torso and arms, the `Pants` on the legs (and the torso where
+there is no `Shirt`). The part's own look stays in a slot of its own, and a
 `ShirtGraphic` is in a slot no face uses, as Blender shows one image a channel (below). The template shows right only on
 a body mesh UV-mapped to Roblox's clothing template, as Roblox's R15 and R6 meshes are (read); on a placeholder box it
 is stretched over each face.
+
+A known limit: where a template is transparent, Roblox draws the part's `Color` under it, and Blender doesn't. Its
+importer links the image's alpha to Alpha even where the file linked none (run: the material `Look_Shirt` came back with
+Alpha from `ShirtTemplate.001`), so the body shows through there, not its colour; the Mix node that could lay the
+template over the colour is lost on export (run, below). What comes back is unaffected.
 
 Coming back, clothing is read from any slot of any mesh by its `roblox_class`, one instance for each `roblox_id`
 however many slots hold it, and the faces' assignment is ignored: moving faces between slots in Blender changes
@@ -1002,6 +1019,8 @@ and, through a Normal Map node, Normal:
   image on a channel of the FBX's own was dropped; of two images on `DiffuseColor`, the last came back.
 - Run: the exported `Video` holds an absolute `Path` as well as `FileName`, both with the user's folder, beside its
   `RelativeFilename`, for an embedded image too.
+- Run: each trip adds another copy of an image, named `.001` on (`ShirtTemplate.002` after the first import, `.004` after the second); harmless, as
+  the library reads an image from its `Video`'s `Content`, not by its name.
 
 **What survives, by layer.**
 
@@ -1035,7 +1054,7 @@ noise. Where they don't, the rule for the property decides:
 | `SurfaceAppearance.AlphaMode` | the alpha connection | generic: only `Transparency` has a form |
 | `Part.Shape` | the geometry | generic; the geometry is ignored |
 | a union's solved shape | the union's mesh | generic: the edit is dropped with a warning (see Unions) |
-| a union's operands | the operand nodes | native where any differs past the noise, and the union flagged for re-solving; generic otherwise |
+| a union's operands | the operand nodes | native where any reads back other than its stored instance (place or `Size` past the noise, any other property or its look at all), and the union flagged for re-solving; generic otherwise |
 | clothing's template | the image on its material | see Assets and ids, In; the faces' slots mean nothing |
 | a `KeyframeSequence`'s keyframes | the take | the stored sequence where the take still plays it, the take otherwise |
 | `Loop`, `Priority` of a `KeyframeSequence` | `roblox_looped`, `roblox_priority` on the armature | the `KeyframeSequence` empty's |
