@@ -1201,3 +1201,68 @@ fn an_export_made_posed_keeps_the_pose_as_the_joints_rest() {
         );
     }
 }
+
+#[test]
+fn an_edited_placeholder_is_a_new_mesh() {
+    let (mut dom, model) = parts_model();
+    let gem = instance_named(&dom, model, "Gem").referent();
+    dom.get_by_ref_mut(gem).unwrap().properties.insert(
+        "PhysicsData".into(),
+        Variant::BinaryString(vec![1, 2, 3].into()),
+    );
+    let mut gem_id = 0;
+    let tree = edited(&dom, &[model], |nodes| {
+        // A corner of the box pulled out.
+        let Value::I32(id) = property(model_named(nodes, "Gem"), generic::ID).props[4] else {
+            panic!("roblox_id is an int")
+        };
+        gem_id = id;
+        let geometry = super::tree_tests::section(nodes, "Objects")
+            .iter_mut()
+            .find(|node| {
+                node.name == "Geometry" && super::tree_tests::name_of(node) == format!("#{id}")
+            })
+            .unwrap();
+        let vertices = geometry
+            .children
+            .iter_mut()
+            .find(|child| child.name == "Vertices")
+            .unwrap();
+        let Value::F64Array(points) = &mut vertices.props[0] else {
+            panic!("a mesh's vertices are doubles")
+        };
+        points[0] += 0.5 * points[0].signum();
+    });
+    let root = tree.roots()[0];
+    let gem = instance_named(tree.dom(), root, "Gem");
+    let [file] = tree.files() else {
+        panic!("one file, not {}", tree.files().len())
+    };
+    assert_eq!(file.instance, gem.referent());
+    assert_eq!(file.name, format!("{gem_id}.MeshContent.mesh"));
+    assert_eq!(file.property, "MeshContent");
+    assert_eq!(file.previous.as_deref(), Some("rbxassetid://99"));
+    assert!(file.bytes.starts_with(b"version 2.00\n"));
+    assert_eq!(
+        gem.properties.get(&"MeshContent".into()),
+        Some(&Variant::Content(Content::none()))
+    );
+    // Half a stud wider on X, the size the mesh's bounds give.
+    let Some(Variant::Vector3(size)) = gem.properties.get(&"Size".into()) else {
+        panic!("the Gem has a Size")
+    };
+    assert!((size.x - 2.5).abs() < 1e-5, "{size:?}");
+    assert_eq!(
+        gem.properties.get(&"InitialSize".into()),
+        gem.properties.get(&"Size".into())
+    );
+    let database = bundled();
+    let descriptor = &database.classes["MeshPart"];
+    for property in ["PhysicsData", "PhysicalConfigData", "VertexCount"] {
+        assert_eq!(
+            gem.properties.get(&property.into()),
+            database.find_default_property(descriptor, property),
+            "{property}"
+        );
+    }
+}
