@@ -334,7 +334,8 @@ which tells an original from its duplicate (see Ids); coming back, the name of a
 
 - **`MeshPart`**: the mesh file the caller supplies for its `MeshContent` (see Assets and ids), scaled on each axis by
   `Size` over `InitialSize` and centred on its bounds. Without a file it is a placeholder: a box of its `Size`, with
-  `roblox_placeholder` set to 1, its `MeshContent` kept as a generic property, and a warning that names the id.
+  `roblox_placeholder` set to 1, its `MeshContent` kept as a generic property, and a warning that names the id; an
+  edit to the box in Blender makes it a new mesh (see Assets and ids, In).
 - **`Part`, `WedgePart`, `CornerWedgePart`, `TrussPart`**: a mesh the library generates for the shape, filling `Size`:
   `Block` a box; `Ball` a sphere of 32 segments and 16 rings; `Cylinder` a 32-sided cylinder along X; `Wedge` and
   `WedgePart` a box whose top face is cut from the top back edge to the bottom front edge, as Roblox draws one;
@@ -620,8 +621,12 @@ So each content property comes back one of three ways:
 | a generic URI (never supplied) | that URI |
 | neither (the image or mesh removed in Blender) | empty, no file |
 
-A placeholder mesh (`roblox_placeholder`) has its geometry ignored and keeps its generic `MeshContent`, so a mesh the
-caller didn't supply comes back as it was.
+A placeholder mesh (`roblox_placeholder`) whose hash is the one written out is the library's box: its geometry is
+ignored and it keeps its generic `MeshContent`, so a mesh the caller didn't supply comes back as it was. One whose hash
+changed was modelled over in Blender, and is a new mesh, as an edited `MeshPart`'s is: a `.mesh` file, `MeshContent`
+empty, the generic URI reported as the file's previous one, `InitialSize` the new bounds and no physics data, with a
+warning that the edit replaces a mesh the FBX never held. Decision: the edit is the only geometry the file has for the
+part, and dropping it, warned of or not, would lose work; the caller, told the old URI, can still keep it.
 
 **Mesh hashes.** A mesh made from the caller's file isn't the `.mesh` the library writes back, so the caller can't
 tell by its bytes that it is the same. The library writes, on each mesh node, `roblox_mesh_hash`: the SHA-256 of the
