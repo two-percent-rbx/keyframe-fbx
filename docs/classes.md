@@ -23,7 +23,7 @@ class is decided here.
 
 **Native form.**
 
-- **native, built**: code gives it a form today (slices 1 to 4 and the audit's fixes, see mapping.md, Slices).
+- **native, built**: code gives it a form today (slices 1 to 5 and the audit's fixes, see mapping.md, Slices).
 - **native, planned (slice N)**: mapping.md designs a form (Cards, Clothing, Animations, Skinned meshes, Planned forms)
   and slice N builds it. Until then the class is a generic empty, apart from a part, whose mesh and place are native.
 - **generic only**: no FBX form, or none worth editing in Blender. The class is a node with all its properties as
@@ -32,8 +32,8 @@ class is decided here.
 
 | Native form | Classes |
 |---|---|
-| built | 50 |
-| planned | 23 |
+| built | 54 |
+| planned | 19 |
 | generic only | 275 |
 
 ## Every creatable class
@@ -115,12 +115,12 @@ class is decided here.
 
 ### Animation
 
-22 classes: 0 built, 11 planned, 11 generic only.
+22 classes: 4 built, 7 planned, 11 generic only.
 
 | Class | Native form | Why |
 |---|---|---|
-| `KeyframeSequence` | native, planned (slice 5) | an animation take, plus an empty holding the stored sequence |
-| `Keyframe`, `KeyframeMarker`, `Pose` | native, planned (slice 5) | inside its `KeyframeSequence`'s take and stored sequence, not a node |
+| `KeyframeSequence` | native, built | an animation take, plus an empty holding the stored sequence |
+| `Keyframe`, `KeyframeMarker`, `Pose` | native, built | inside its `KeyframeSequence`'s take and stored sequence, not a node |
 | `EulerRotationCurve`, `FloatCurve`, `MarkerCurve`, `RotationCurve`, `Vector3Curve` | native, planned (slice 9) | a curve of a `CurveAnimation`: inside its take, not a node |
 | `NumberPose` | native, planned (slice 9) | a face (FACS) channel: a blend shape channel's `DeformPercent` curve on the head |
 | `CurveAnimation` | native, planned (slice 9) | the Animation Editor's curve clip: a take as a `KeyframeSequence`'s, the stored clip kept for an unedited round trip |

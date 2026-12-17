@@ -2,9 +2,9 @@
 
 What rbx-fbx is for: a Roblox instance tree in, an FBX scene out, and back, with nothing a Roblox instance carries left
 behind. This is a design, built in the slices Slices lists: slice 1, the generic layer, slice 2, parts and joints,
-slice 3, assets, and slice 4, materials and images, are built (`src/generic.rs`, `src/tree.rs`, `src/native.rs`,
-`src/shapes.rs`, `src/mesh_file.rs`, `src/looks.rs`, `src/cards.rs`), and of the rest only the rows marked as built
-today are code. [`classes.md`](classes.md) says, for each of the 348 creatable
+slice 3, assets, slice 4, materials and images, and slice 5, animations, are built (`src/generic.rs`, `src/tree.rs`,
+`src/native.rs`, `src/shapes.rs`, `src/mesh_file.rs`, `src/looks.rs`, `src/cards.rs`, `src/takes.rs`), and of the rest
+only the rows marked as built today are code. [`classes.md`](classes.md) says, for each of the 348 creatable
 classes, whether it has a native form (built or planned) or is generic only.
 
 The rules in [`conversion.md`](conversion.md) are the parts of this that exist: KeyframeSequence to FBX and back (the
@@ -37,7 +37,7 @@ Words used here:
 | `Attachment` | an empty under its part's mesh | `Attachment` | `to-model` |
 | `Bone` | a bone | `Bone` | no |
 | skinned `MeshPart` | a mesh with an FBX skin on its `Bone`s, hung from its armature | skinned `MeshPart` and `Bone`s | refused |
-| `KeyframeSequence` | an animation take, an empty for its settings, and the original sequence stored on it | the original where the take still plays it, a new fit otherwise | `to-fbx`, `to-keyframes` |
+| `KeyframeSequence` | an animation take, an empty for its settings, and the original sequence stored on it | the original where the take still plays it, a new fit otherwise | `to-fbx`, `to-keyframes`, `tree_to_fbx`, `fbx_to_tree` (slice 5) |
 | `SurfaceAppearance` | the part's FBX material, an image per map | `SurfaceAppearance`, image files | no |
 | a part's `Color`, `Transparency`, `TextureContent` | the part's own material: its colour, alpha and base colour image | the same | `to-model` (`Color`) |
 | `Shirt`, `Pants`, `ShirtGraphic` | an FBX material with the template, in a slot on each body part it covers | the same, image files | no |
@@ -681,6 +681,45 @@ warning.
 
 An FBX with no node that has `roblox_class` is a file of today, a clip or a model, and converts as today (see API).
 
+**As built** (slice 5, `src/takes.rs`), where the code had to say more than the rules above, or other than them:
+
+- **Its one layer is named as the take**, as Blender's exporter names a take's layer. Blender's importer names an
+  action `<object>|<take>` only where the layer's name is the take's, and `<object>|<take>|<layer>` otherwise (read,
+  `import_fbx.py`'s `blen_read_animations`).
+- **One frame rate a file.** A file has one `TimeMode`, so every take of a tree is at one rate: the lowest of the clip
+  rules' rates (60, 120, 300, 600, 1000) that each take's own rate divides. A sequence whose rate shares none with the
+  takes before it in the walk, as one at 1000 a second beside one at 60, is a generic empty, with a warning. A tree
+  with no take writes no `TimeMode`, as before.
+- **Why a sequence can't be a take** is any reason the clip rules refuse it (a pose of no bone, or under another pose
+  than its bone's parent's, no frame rate, a late jump, a weight other than 0 and 1, no pose off rest), a
+  `NumberPose`, no armature (no assembly with bones it is in, and no `Model` above it that has one), or a rate it
+  shares with no other take. A bone is a pose's only where its name is its own in its armature and Blender keeps it: no
+  other bone of the armature has it and it is 63 bytes or fewer. Of several armatures in a `Model`, a sequence under
+  the `Model` takes the `Model`'s own, then the first in the walk.
+- **The take's rest is its frame 0**, as the clip rules have it: Blender writes a bone's static `Lcl` values at the
+  scene's current frame, and a take is played against the pose of its first frame.
+- **Step 2** replays both names the take can have started as, the escaped name and the escaped name with `#` and the
+  empty's id, as the reader can't tell which the writer gave; and it replays with the name of the armature the take is
+  on in the file, as Blender names the action after the object it animates.
+- **Step 3's** "the one of the take's name" is the empty whose instance's name is the take's sequence name (the part
+  after its last `|`, up to a `#`, unescaped).
+- **A take on no bone** (Blender animating an empty or a mesh) is left out, with a warning; one on the bones of more
+  than one armature is read on the first only, with a warning.
+- **A take left over** is named after the part of its name after its last `|`, unescaped, without the `#` and id
+  that the writer gave it.
+- **An edited take that can't be fitted** (it leaves every bone at rest, say) gives back the stored sequence, with a
+  warning.
+- **The stored sequence's `UniqueId`s** are its instances' own; one that is zero, as in a sequence made in code, is
+  given a new one when `rbx_binary` writes it, as any instance the tree writes is.
+- **A fit loses the tags** of the `Keyframe`s and `Pose`s as well as their attributes, and warns of both; a
+  `KeyframeMarker` keeps its own.
+- **Blender's default bake counts as an edit.** Blender's exporter, at its default `bake_anim_simplify_factor` of 1,
+  drops frames that change by less than a thousandth of their value, which moves a frame of a real clip past the
+  unedited level: five of the game's clips (`walk`, `run`, `idle`, `jump`, `combat/block`) on the R15, two trips with
+  the default, all came back fitted again; with the bake settings of [`conversion.md`](conversion.md)'s Fixture
+  (`bake_anim_simplify_factor` 0.000001) all five came back whole (run). Small clips with straight moves came back whole
+  from the default (run, `takes_tests.rs`).
+
 ### Materials
 
 An FBX `Material` is an instance's node (a `SurfaceAppearance` or clothing), a part's look, or a card's.
@@ -1177,7 +1216,8 @@ and the parts model came back through Blender with its hash.
 ## API
 
 The library's functions for the tree, beside today's (`fbx_to_keyframe_sequence`, `keyframe_sequence_to_fbx`,
-`fbx_to_model`). Built in slices 1 to 4 as below, in `src/tree.rs`. From slice 3, `assets_needed` lists each
+`fbx_to_model`). Built in slices 1 to 5 as below, in `src/tree.rs`; slice 5 changes no signature.
+From slice 3, `assets_needed` lists each
 `MeshPart`'s mesh, `tree_to_fbx` holds the mesh files it is handed, and `Tree::files` holds a `MeshContent` `.mesh` for
 each `MeshPart` whose node is a mesh of the tree's own: one from a mesh file, unchanged or not, one whose
 `roblox_class` was deleted in Blender, and a placeholder modelled over. From slice 4, `assets_needed` also lists each
@@ -1407,6 +1447,15 @@ and, through a Normal Map node, Normal:
   after. A replay of that rule in Python gave every take and action name Blender gave, hashes included.
 - Run: with `add_leaf_bones` on (the default), each export adds a leaf bone to each bone without children (`Child_end`,
   then `Child_end_end`). A leaf bone carries no mesh and is ignored, as today.
+- Run (slice 5): an R15 with four `KeyframeSequence`s, two of one name, as takes through two trips with the bake
+  settings of [`conversion.md`](conversion.md)'s Fixture and `bake_anim_use_all_actions`: each action imported as `R15|<take>` and the takes exported as
+  `R15|R15|<take>`, `R15|R15|R15|R15|<take>` after the second, as the replay gives, and every sequence came back byte
+  for byte. One through Blender's default export came back whole too. A key moved in one action came back as a new fit
+  of that take with its marker and named keyframe, the others whole; an action renamed `Strut` was matched by play, and
+  renamed and edited, as the one left, gave its sequence its name.
+- Read, not run: with `bake_anim_use_all_actions`, Blender exports each action on every armature whose bones its curves
+  name (`export_fbx_bin.py`'s `find_validate_action_slot`), so a tree with two rigs of the same bones would get each
+  take on both; the second copy is a take left over, a new sequence under the other rig.
 - Not run: how far Blender moves a transform through a trip (it keeps object transforms in float32), and whether an
   FBX the library writes, rather than Blender, comes back with its geometry arrays the same.
 
@@ -1544,18 +1593,20 @@ Each applies to an FBX with a node that has `roblox_class`; an FBX with none con
   `roblox_looped` and `roblox_priority` on the armature stay the settings of a take with no empty, `Loop` missing still
   false there (a `KeyframeSequence`'s own default is true, so its empty always has `Loop`).
 - **Skinned meshes.** Refused today; here a skin is read (see Skinned meshes).
-- **`to-fbx`'s half turn.** Decision (the owner's): `to-fbx` turns Roblox's world half a turn about Y into the file, as
-  `to-model` and the tree export do, so a clip's rig and a model face the same way in Blender, Roblox's front (-Z) on
-  Blender's front view (-Y). What it changes: the bytes `to-fbx` writes, as a root bone's rest and its curves, which are
-  in the file's world, turn half a turn about the file's Y; a bone under another is in its parent's frame, and its rest
-  and curves don't change (read, `export.rs`). A pose is a bone's motion against its own rest, so the clip a file plays
-  doesn't change: `fbx_to_keyframe_sequence` gives the same sequence from a file `to-fbx` writes now and one it wrote
-  before, and the game's clips, baked by Blender and not by `to-fbx`, convert as they did (checked when built, in
-  slice 5: on the game's clips the two versions' files differ only in the root bone's `Lcl Rotation`, and convert
-  back to byte-identical sequences; the clips themselves convert byte for byte as before). A rig exported by `to-fbx`
-  and built again by `to-model` no longer comes back turned half a turn. The tests that compare poses
-  (`to_fbx_tests.rs`, the round trips) are unchanged; [`conversion.md`](conversion.md)'s `to-fbx` measured says
-  which of its numbers were measured before the turn, and its Units and axes and open questions are rewritten.
+- **`to-fbx`'s half turn.** Decision (the owner's), built in slice 5: `to-fbx` turns Roblox's world half a turn about
+  Y into the file, as `to-model` and the tree export do, so a clip's rig and a model face the same way in Blender,
+  Roblox's front (-Z) on Blender's front view (-Y): imported into Blender, each bone of a clip's R15 and of the R15's
+  tree file has its head at the same place against the root's (run; without the turn the left hand was on -X in the
+  clip and +X in the model). What it changes: the bytes `to-fbx` writes, as a root bone's rest and its curves, which
+  are in the file's world, turn half a turn about the file's Y; a bone under another is in its parent's frame, and its
+  rest and curves don't change. A pose is a bone's motion against its own rest, so the clip a file plays doesn't
+  change: on the game's 53 clips `to-fbx` takes, the files before and after differ only in the root bone's
+  `Lcl Rotation` (no clip keys the root), and `fbx_to_keyframe_sequence` gives byte-identical sequences from both; the
+  game's clips themselves, baked by Blender and not by `to-fbx`, convert byte for byte as before (run). A rig exported
+  by `to-fbx` and built again by `to-model` no longer comes back turned half a turn (inferred, not run). The tests that
+  compare poses (`to_fbx_tests.rs`, the round trips) are unchanged; [`conversion.md`](conversion.md)'s `to-fbx`
+  measured says which of its numbers were measured before the turn, and its Units and axes no longer leave the turn
+  out.
 
 ## Slices
 
@@ -1614,8 +1665,19 @@ The design is built in slices, each one useful alone and tested before the next.
    default export keeping every image's URI, and an export with `path_mode` `COPY` read from its `.fbm` folder. Images are
    generated PNGs, as Studio's cache on this machine held none. omni-forge's `watch.fbx` still gives a byte-identical `.rbxm`
    and `.mesh` files.
-5. **Animations.** Takes on the tree's armatures, the stored sequence, the matching of takes, and `to-fbx`'s half
-   turn (see Changes to the rules today).
+5. **Animations.** Built (`src/takes.rs`, the takes both ways; `src/export.rs`, the clip rules' checks, frames and
+   curves shared with `to-fbx`; `src/scene.rs`, one take of a file read; `src/rig.rs`, the half turn). Takes on the
+   tree's armatures, the stored sequence, the matching of takes and `to-fbx`'s half turn (see Changes to the rules
+   today), as Animations says, with what it says under As built. Tested (`src/takes_tests.rs`) on the names (escaping,
+   the cut form, the id after `#` only of digits, the replay of Blender's naming against the names Blender gave), each
+   step of the matching made the only one that can match (by id, two sequences of one name that play the same; through
+   Blender's naming, two edited takes whose names Blender cut; by play, takes renamed; by name, edited takes on another
+   armature's name; the last one, renamed and edited), takes and empties left over, a sequence that can't be a take,
+   the stored sequence given back byte for byte against a new fit with its markers and named keyframes, and round trips
+   of an R15 with four sequences, two of one name, tree to FBX to tree (`compare_models` and exactly); and through
+   headless Blender 5.3 (ignored), as The Blender round trip says, and a clip from `to-fbx` and its model imported
+   with each bone's head in the same place against the root. omni-forge's 57 clips convert to byte-identical
+   `KeyframeSequence`s and its `watch.fbx` gives a byte-identical `.rbxm` and `.mesh` files, `to-model` and `import`.
 6. **Skins.** `Bone`s, skinned `.mesh` files and FBX skins, hung from the armature. Tested on a skinned R15 body
    through Blender, posed off rest.
 7. **Lights, the camera, the mesh classes, ribbons and `CharacterMesh`.** Planned (see Planned forms), in the order of

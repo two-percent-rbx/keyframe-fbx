@@ -9,6 +9,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - The minimum Rust version is 1.94, which `rbx_mesh` needs.
+- `to-fbx` turns a rig half a turn about Y, as `to-model` and `tree_to_fbx`
+  do, so a clip and its model face the same way in Blender: only a root
+  bone's rest changes, and a clip converts back to the same sequence.
 - A model is read and written with the reflection database the library
   bundles, handed to `rbx_binary` and `rbx_xml`, never a local one from
   `RBX_DATABASE` or `~/.rbxreflection`.
@@ -125,6 +128,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and no service, not 536), `Decal`'s and `Texture`'s properties,
   `CharacterMesh`'s, `MeshPart`'s `JointOffset` and the classes the code
   already takes by `is_a` (`Seat`, `Hat` and the rest).
+- `tree_to_fbx` writes each `KeyframeSequence` it can as a take on its
+  assembly's armature, several to a file, its empty storing the sequence
+  whole (`roblox_sequence`) with `roblox_nlerp` and `roblox_held`.
+  `fbx_to_tree` matches takes to their sequences by id, by replaying
+  Blender's take naming, by the sequence a take plays, by name and as the one
+  left; gives back the stored sequence where the take still plays it, and
+  fits an edited take again, keeping its markers and named keyframes and
+  warning of the attributes and tags of `Keyframe`s and `Pose`s it loses. A
+  take with no sequence becomes a new one under its armature.
 
 ### Fixed
 
