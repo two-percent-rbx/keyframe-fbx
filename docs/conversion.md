@@ -6,6 +6,10 @@ is the poses' hierarchy, and each pose is the bone's motion against its own rest
 is under KeyframeSequence to FBX, and `rbx-fbx to-model`, which builds a Roblox model from an FBX of meshes, is under
 Models.
 
+These rules are the parts that exist of a wider design, any Roblox instance tree to an FBX scene and back, which is
+[`mapping.md`](mapping.md). It changes two of the rules under Models and adds to Clip settings (see its Changes to the
+rules today).
+
 `tests/fixtures/prime.fbx` is a real input, `tests/fixtures/prime.expected.json` the frames its conversion must play
 (see Fixture). Every number below was checked against them (see Proof).
 
@@ -713,6 +717,9 @@ the `Model`'s, including those every instance has, such as `Archivable` (a part 
 when the game clones the model); a property only a `MeshPart` has is every part's, under each part's own: the game's
 watch sets `CanCollide`, `CanQuery`, `CanTouch`, `Massless`, `CastShadow` and `Material` once on its armature, and
 `Material = "Neon"` on each glow. A `Color` set so is taken as it is, over the material's.
+
+[`mapping.md`](mapping.md) plans to accept every serialised property here, the ones the conversion sets included, and
+to take a `Vector3` in Roblox's own axes (Changes to the rules today, there).
 
 Every other custom property is an attribute. A bone with no `Motor6D`, or an empty with no part, has its properties left
 out with a warning. Blender writes a bone's pose-bone properties on its model, and those are read; its edit-bone

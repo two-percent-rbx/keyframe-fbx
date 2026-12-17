@@ -237,6 +237,36 @@ three numbers named `_color` or `_colour` are a `Color3`. For any other name, a 
 object names their types, and it wins over the name: `roblox_types = "green: Color3, grey: Color3"`.
 Properties named `roblox_` aren't attributes. [`docs/conversion.md`](docs/conversion.md) (Models) has the rules.
 
+## Roblox and FBX, both ways
+
+The aim is wider than clips and models: any Roblox instance tree to an FBX scene and back, with nothing an instance
+carries left behind. Every instance becomes an FBX node, an empty where its class has no form Blender can show, holding
+its class, its name and every property as custom properties; the classes Blender can show or edit (parts, joints,
+attachments, animations, materials and their images) get that form as well. [`docs/mapping.md`](docs/mapping.md) is the
+design, with what survives a trip through Blender and what can't. Most of it isn't built yet; the last column says what
+is.
+
+| Roblox | FBX | Back in Roblox | Today |
+|---|---|---|---|
+| any instance | a node; an empty (`Null`) when its class has no native form; `roblox_class`, `roblox_name` and every property as custom properties | the same instance | no |
+| `Model`, `Folder` | an empty; a `Model` at its pivot | the same | `to-model` makes the `Model` |
+| `MeshPart` | a mesh, from the mesh file the caller supplies for its `MeshContent` | `MeshPart`, a new `.mesh` file, no `MeshId` | `to-model` |
+| `Part` (`Block`, `Ball`, `Cylinder`, `Wedge`, `CornerWedge`), `WedgePart`, `CornerWedgePart`, `TrussPart` | a generated mesh, `roblox_class` and `Shape` | the class, sized from the mesh's bounds, its geometry ignored; a `MeshPart` once `roblox_class` is deleted | no |
+| `UnionOperation`, `NegateOperation` | a mesh, from the mesh file the caller supplies | a `MeshPart`, with a warning: Roblox can't rebuild a union | no |
+| `Motor6D`, `AnimationConstraint` | a bone, its part's mesh parented to it | the joint, `C0` and `C1` from the bone's rest | `to-model` (Motor6D), `to-fbx` |
+| `Weld`, `WeldConstraint` | the welded part's mesh parented to the other's, and an empty for the weld | the joint | `to-model` (Weld) |
+| `Attachment` | an empty under its part's mesh | `Attachment` | `to-model` |
+| `Bone` | a bone | `Bone` | no |
+| skinned `MeshPart` | refused | | refused |
+| `KeyframeSequence` | an animation take on the bones, named after it, and an empty for its settings | `KeyframeSequence` | `to-fbx`, `to-keyframes` |
+| `SurfaceAppearance` | the part's FBX material: an image for each of `ColorMap`, `NormalMap`, `RoughnessMap`, `MetalnessMap`; alpha by `AlphaMode` | `SurfaceAppearance`, image files, no ids | no |
+| part `Color`, `Transparency`, `TextureContent` | the part's material: its colour, alpha and base colour image | the same | `to-model` (`Color`) |
+| `Material`, `MaterialVariant` | custom properties (a name) | the same | `to-model` (`Material`) |
+| `Decal`, `Texture` | an empty with custom properties | the same | no |
+| `Humanoid`, scripts, values, lights, sounds, and every other class | an empty with custom properties | the same | no |
+| attributes | a custom property each | attributes | `to-model` |
+| tags | `roblox_tags` | tags | no |
+
 ## Accuracy
 
 KeyframeSequence to FBX to KeyframeSequence was checked on 52 production clips, and so was FBX to KeyframeSequence to FBX.
