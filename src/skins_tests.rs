@@ -186,6 +186,57 @@ fn upper_torso_mesh() -> Vec<u8> {
 /// lower one with a tail of two `Bone`s, and a plain `Part` welded to the
 /// upper one; it is the tree as a file gives it, and the mesh files.
 fn skinned_body() -> (WeakDom, Ref, Assets) {
+    skinned_body_with(None)
+}
+
+/// A pose of a keyframe, turned about X by `degrees`.
+fn pose(name: &str, degrees: f32, weight: f32) -> InstanceBuilder {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    InstanceBuilder::new("Pose")
+        .with_name(name)
+        .with_property(
+            "CFrame",
+            CFrame::new(
+                Vector3::new(0.0, 0.0, 0.0),
+                Matrix3::new(
+                    Vector3::new(1.0, 0.0, 0.0),
+                    Vector3::new(0.0, cos, -sin),
+                    Vector3::new(0.0, sin, cos),
+                ),
+            ),
+        )
+        .with_property("Weight", weight)
+        .with_property("EasingStyle", rbx_dom_weak::types::Enum::from_u32(0))
+        .with_property("EasingDirection", rbx_dom_weak::types::Enum::from_u32(0))
+}
+
+/// A sequence that swings the tail, its two `Bone`s, and turns the waist.
+fn swing() -> InstanceBuilder {
+    InstanceBuilder::new("KeyframeSequence")
+        .with_name("Swing")
+        .with_property("Loop", true)
+        .with_property("Priority", rbx_dom_weak::types::Enum::from_u32(2))
+        .with_children(
+            [(0.0f32, 0.0f32), (0.5, 30.0), (1.0, -20.0)].map(|(time, degrees)| {
+                InstanceBuilder::new("Keyframe")
+                    .with_name("Keyframe")
+                    .with_property("Time", time)
+                    .with_child(
+                        pose("HumanoidRootPart", 0.0, 0.0).with_child(
+                            pose("LowerTorso", 0.0, 0.0)
+                                .with_child(pose("UpperTorso", degrees / 2.0, 1.0))
+                                .with_child(
+                                    pose("Tail", degrees, 1.0)
+                                        .with_child(pose("TailTip", -degrees, 1.0)),
+                                ),
+                        ),
+                    )
+            }),
+        )
+}
+
+/// The skinned body, with the sequence `sequence` in it.
+fn skinned_body_with(sequence: Option<InstanceBuilder>) -> (WeakDom, Ref, Assets) {
     let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
     let model = dom.insert(
         dom.root_ref(),
@@ -281,6 +332,10 @@ fn skinned_body() -> (WeakDom, Ref, Assets) {
         .unwrap()
         .properties
         .insert("PrimaryPart".into(), Variant::Ref(root));
+    if let Some(sequence) = sequence {
+        dom.insert(model, sequence);
+    }
+    let (dom, model) = as_read(&dom, model);
     let (dom, model) = as_read(&dom, model);
     let mut assets = Assets::new();
     assets
@@ -293,17 +348,23 @@ fn skinned_body() -> (WeakDom, Ref, Assets) {
 }
 
 /// Each skinned vertex of a mesh file, by its position at the part's
-/// `Size` around its bounds' centre, rounded, with its weights by bone name.
-fn weights_by_place(bytes: &[u8], size: [f64; 3]) -> BTreeMap<[i64; 3], Vec<(String, u8)>> {
+/// `Size` around its bounds' centre in thousandths and its normal rounded,
+/// with its weights by bone name.
+fn weights_by_place(bytes: &[u8], size: [f64; 3]) -> BTreeMap<[i64; 6], Vec<(String, u8)>> {
     let file = mesh_file::read(bytes).unwrap();
     let skin = file.skin.as_ref().expect("a skin");
     let space = super::native::file_space(&file, size.map(|value| value as f32));
     let mut found = BTreeMap::new();
     for &vertex in file.faces.iter().flatten() {
         let position = file.positions[vertex as usize];
-        let place = [0, 1, 2].map(|axis| {
-            ((f64::from(position[axis]) - space.centre[axis]) * space.scale[axis] * 1000.0).round()
-                as i64
+        let normal = file.normals[vertex as usize];
+        let place = [0, 1, 2, 3, 4, 5].map(|axis| {
+            if axis < 3 {
+                ((f64::from(position[axis]) - space.centre[axis]) * space.scale[axis] * 1000.0)
+                    .round() as i64
+            } else {
+                normal[axis - 3].round() as i64
+            }
         });
         let mut weights: Vec<(String, u8)> = skin.weights[vertex as usize]
             .iter()
@@ -660,4 +721,257 @@ fn a_bone_moved_comes_back_moved_with_its_record() {
     }
     // The tail's tip, which hangs from it, stays where it was in the world.
     assert_skins(&dom, model, &assets, tree, &["LowerTorso"], &[]);
+}
+
+#[test]
+fn a_take_on_bones_plays_on_the_skin_s_armature_and_comes_back() {
+    let (dom, model, assets) = skinned_body_with(Some(swing()));
+    // The take's curves move the waist's bone and the tail's.
+    let mut nodes = generic::nodes_with_assets(&dom, &[model], &assets, bundled()).unwrap();
+    let mut animated: Vec<String> = super::takes_tests::curves_of(&nodes, "Swing")
+        .iter()
+        .map(|curve| {
+            section(&mut nodes, "Objects")
+                .iter()
+                .find(|node| node.name == "Model" && id_of(node) == curve.model)
+                .map(name_of)
+                .unwrap()
+        })
+        .collect();
+    animated.sort();
+    animated.dedup();
+    assert_eq!(animated, ["Tail", "TailTip", "UpperTorso"]);
+    let fbx = writer::write(&nodes);
+    let tree = fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap();
+    assert_skins(&dom, model, &assets, tree, &[], &[]);
+}
+
+/// Puts the body's armature at its rest, as its data's Rest Position does,
+/// for the export.
+const AT_REST: &str = r#"
+bpy.data.objects["Body"].data.pose_position = "REST"
+"#;
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn a_skinned_body_with_a_take_on_its_bones_comes_back_through_blender() {
+    use super::{
+        parts_tests::through_blender_with,
+        takes_tests::{ON_FRAME_10, through_blender_takes},
+    };
+    let (dom, model, assets) = skinned_body_with(Some(swing()));
+    let fbx = tree_to_fbx(&dom, &[model], &assets).unwrap();
+    for (what, again) in [
+        ("default export", super::tree_tests::through_blender(&fbx)),
+        (
+            "default export on frame 10",
+            through_blender_with(&fbx, ON_FRAME_10),
+        ),
+        ("takes' export", through_blender_takes(&fbx, "")),
+        (
+            "takes' export on frame 10",
+            through_blender_takes(&fbx, ON_FRAME_10),
+        ),
+        ("export at rest", through_blender_with(&fbx, AT_REST)),
+    ] {
+        println!("{what}");
+        let tree = fbx_to_tree(&again, &BTreeMap::new(), "unused").unwrap();
+        assert_skins(&dom, model, &assets, tree, &[], &[]);
+    }
+}
+
+/// Moves the tail's bone a quarter stud up in edit mode, which leaves its
+/// tip where it was.
+const TAIL_MOVED: &str = r#"
+body = bpy.data.objects["Body"]
+bpy.context.view_layer.objects.active = body
+bpy.ops.object.mode_set(mode="EDIT")
+bone = body.data.edit_bones["Tail"]
+bone.head.z += 0.25
+bone.tail.z += 0.25
+bpy.ops.object.mode_set(mode="OBJECT")
+"#;
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn a_bone_moved_in_blender_comes_back_moved_with_its_record() {
+    let (dom, model, assets) = skinned_body();
+    let fbx = tree_to_fbx(&dom, &[model], &assets).unwrap();
+    let again = super::parts_tests::through_blender_with(&fbx, TAIL_MOVED);
+    let tree = fbx_to_tree(&again, &BTreeMap::new(), "unused").unwrap();
+    let root = tree.roots()[0];
+    let tail = super::parts_tests::cframe_of(tree.dom(), root, &["LowerTorso", "Tail"]);
+    let was = super::parts_tests::cframe_of(&dom, model, &["LowerTorso", "Tail"]);
+    assert!(
+        (tail.position.y - was.position.y - 0.25).abs() < 1e-4,
+        "{tail:?}"
+    );
+    assert!((tail.position.x - was.position.x).abs() < 1e-4, "{tail:?}");
+    assert!((tail.position.z - was.position.z).abs() < 1e-4, "{tail:?}");
+    let file = tree
+        .files()
+        .iter()
+        .find(|file| tree.dom().get_by_ref(file.instance).unwrap().name == "LowerTorso")
+        .unwrap();
+    let skin = mesh_file::read(&file.bytes).unwrap().skin.unwrap();
+    let given = mesh_file::read(&lower_torso_mesh()).unwrap();
+    let space = super::native::file_space(
+        &given,
+        size_of(&dom, model, "LowerTorso").map(|value| value as f32),
+    );
+    for (bone, was) in skin.bones.iter().zip(&given.skin.as_ref().unwrap().bones) {
+        assert_eq!(bone.name, was.name);
+        let record = super::native::record_frame(&was.cframe, &space);
+        let lift = if bone.name == "Tail" { 0.25 } else { 0.0 };
+        for axis in 0..3 {
+            let moved = if axis == 1 { lift } else { 0.0 };
+            assert!(
+                (f64::from(bone.cframe[9 + axis]) - record.position[axis] - moved).abs() < 1e-4,
+                "{}: {:?} {:?}",
+                bone.name,
+                bone.cframe,
+                record.position
+            );
+        }
+    }
+    assert_skins(&dom, model, &assets, tree, &["LowerTorso"], &[]);
+}
+
+/// Gives the first three vertices of the lower torso wholly to the tail's
+/// tip, as painting them does.
+const REPAINTED: &str = r#"
+mesh = bpy.data.objects["LowerTorso"]
+assert mesh.type == "MESH", mesh.type
+for group in mesh.vertex_groups:
+    group.remove([0, 1, 2])
+mesh.vertex_groups["TailTip"].add([0, 1, 2], 1.0, "REPLACE")
+"#;
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn weights_repainted_in_blender_come_back_as_painted() {
+    let (dom, model, assets) = skinned_body();
+    let fbx = tree_to_fbx(&dom, &[model], &assets).unwrap();
+    let again = super::parts_tests::through_blender_with(&fbx, REPAINTED);
+    let tree = fbx_to_tree(&again, &BTreeMap::new(), "unused").unwrap();
+    let file = tree
+        .files()
+        .iter()
+        .find(|file| tree.dom().get_by_ref(file.instance).unwrap().name == "LowerTorso")
+        .unwrap();
+    let size = size_of(&dom, model, "LowerTorso");
+    let back = weights_by_place(&file.bytes, size);
+    let given = weights_by_place(&lower_torso_mesh(), size);
+    // The first face's three corners, at +X.
+    let painted: Vec<[i64; 6]> = [[1, -1, -1], [1, 1, -1], [1, 1, 1]]
+        .map(|signs| {
+            [0, 1, 2, 3, 4, 5].map(|axis| match axis {
+                0..3 => (f64::from(signs[axis]) * size[axis] / 2.0 * 1000.0).round() as i64,
+                3 => 1,
+                _ => 0,
+            })
+        })
+        .to_vec();
+    for (place, weights) in &given {
+        if painted.contains(place) {
+            assert_eq!(back[place], [("TailTip".to_owned(), 255)], "{place:?}");
+        } else {
+            assert_eq!(&back[place], weights, "{place:?}");
+        }
+    }
+    assert_skins(&dom, model, &assets, tree, &["LowerTorso"], &[]);
+}
+
+/// A skinned mesh Roblox serves of each version that has skins, from
+/// `RBX_FBX_MESHES`, a folder of real `.mesh` files by version, each on a
+/// `MeshPart` of its own with a `Motor6D` from a root part.
+fn real_skinned() -> Option<(WeakDom, Ref, Assets)> {
+    let folder = std::env::var("RBX_FBX_MESHES").ok()?;
+    let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+    let model = dom.insert(
+        dom.root_ref(),
+        InstanceBuilder::new("Model").with_name("Body"),
+    );
+    let mut assets = Assets::new();
+    for version in ["4.00", "4.01", "5.00", "7.00"] {
+        let Ok(entries) = std::fs::read_dir(std::path::Path::new(&folder).join(version)) else {
+            continue;
+        };
+        let mut paths: Vec<_> = entries.map(|entry| entry.unwrap().path()).collect();
+        paths.sort();
+        let Some((file, bytes)) = paths.iter().find_map(|path| {
+            let bytes = std::fs::read(path).ok()?;
+            let file = mesh_file::read(&bytes).ok()?;
+            file.skin.is_some().then_some((file, bytes))
+        }) else {
+            continue;
+        };
+        let offset = assets.0.len() as f32 * 4.0;
+        let extent = super::native::file_extent(&file);
+        let size = Vector3::new(extent[0] as f32, extent[1] as f32, extent[2] as f32);
+        let root = dom.insert(
+            model,
+            InstanceBuilder::new("Part")
+                .with_name(format!("Root{}", version.replace('.', "_")))
+                .with_property("CFrame", at([offset, 3.0, 0.0]))
+                .with_property("Size", Vector3::new(1.0, 1.0, 1.0)),
+        );
+        let uri = format!("rbxassetid://{}", 900 + assets.0.len());
+        let part = dom.insert(
+            model,
+            InstanceBuilder::new("MeshPart")
+                .with_name(format!("Real{}", version.replace('.', "_")))
+                .with_property("CFrame", turned([offset, 2.0, 0.0], 20.0))
+                .with_property("Size", size)
+                .with_property("InitialSize", size)
+                .with_property("MeshContent", Content::from_uri(uri.as_str()))
+                .with_property("HasSkinnedMesh", true),
+        );
+        dom.insert(
+            part,
+            InstanceBuilder::new("Motor6D")
+                .with_name("Joint")
+                .with_property("Part0", root)
+                .with_property("Part1", part)
+                .with_property("C0", at([0.0, -1.0, 0.0]))
+                .with_property("C1", turned([0.0; 3], -20.0)),
+        );
+        assets.0.insert(AssetKey::Uri(uri), bytes);
+    }
+    if assets.0.is_empty() {
+        return None;
+    }
+    let (dom, model) = as_read(&dom, model);
+    Some((dom, model, assets))
+}
+
+#[test]
+#[ignore = "needs RBX_FBX_MESHES, a folder of real .mesh files by version, and Blender 5.3"]
+fn real_skinned_meshes_come_back_unchanged_through_blender() {
+    let (dom, model, assets) = real_skinned().expect("RBX_FBX_MESHES has skinned meshes");
+    let fbx = tree_to_fbx(&dom, &[model], &assets).unwrap();
+    let count = assets.0.len();
+    for fbx in [fbx.clone(), super::tree_tests::through_blender(&fbx)] {
+        let mut tree = fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap();
+        assert_eq!(tree.files().len(), count);
+        let mut fills = Vec::new();
+        for file in tree.files() {
+            let part = tree.dom().get_by_ref(file.instance).unwrap();
+            assert!(file.is_unchanged, "{}", part.name);
+            let given = &assets.0[&AssetKey::Uri(file.previous.clone().unwrap())];
+            let size = size_of(&dom, model, &part.name);
+            assert_eq!(
+                weights_by_place(&file.bytes, size),
+                weights_by_place(given, size),
+                "{}",
+                part.name
+            );
+            fills.push((file.instance, file.previous.clone().unwrap()));
+        }
+        for (instance, uri) in fills {
+            tree.set_content(instance, "MeshContent", &uri);
+        }
+        let found = differences(&dom, model, tree.dom(), tree.roots()[0]);
+        assert!(found.is_empty(), "{}", found.join("\n"));
+    }
 }

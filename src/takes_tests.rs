@@ -207,9 +207,9 @@ fn move_key(nodes: &mut [Node], take: &str, at: &dyn Fn(usize) -> usize, by: f32
 }
 
 /// A curve node of a take.
-struct Animated {
+pub(super) struct Animated {
     /// The model it animates, by id.
-    model: i64,
+    pub(super) model: i64,
     /// The property it animates, as `Lcl Rotation`.
     property: String,
     /// Its curves, by id, with the axis each is on.
@@ -217,7 +217,7 @@ struct Animated {
 }
 
 /// Each curve node of the take.
-fn curves_of(nodes: &[Node], take: &str) -> Vec<Animated> {
+pub(super) fn curves_of(nodes: &[Node], take: &str) -> Vec<Animated> {
     let all = &nodes
         .iter()
         .find(|node| node.name == "Objects")
@@ -927,7 +927,7 @@ bpy.ops.export_scene.fbx(filepath=destination, use_custom_props=True,
 "#;
 
 /// The FBX after a trip through Blender that runs `edit` before exporting.
-fn through_blender_takes(fbx: &[u8], edit: &str) -> Vec<u8> {
+pub(super) fn through_blender_takes(fbx: &[u8], edit: &str) -> Vec<u8> {
     through_blender_simplified(fbx, edit, "0.000001")
 }
 
@@ -1294,7 +1294,7 @@ fn the_rest_is_a_matched_take_s_before_a_new_one_s() {
 
 /// Puts the scene on frame 10, inside each take, as it is after editing an
 /// animation.
-const ON_FRAME_10: &str = r#"
+pub(super) const ON_FRAME_10: &str = r#"
 bpy.context.scene.frame_set(10)
 "#;
 
