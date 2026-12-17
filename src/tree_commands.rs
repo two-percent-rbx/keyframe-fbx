@@ -787,6 +787,64 @@ mod tests {
     }
 
     #[test]
+    fn import_reads_an_image_from_the_fbm_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let input = decals_file(folder.path(), &IMAGE_URIS[..1]);
+        let cache = folder.path().join("cache");
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join("11.png"), image(11)).unwrap();
+        export(
+            &Export {
+                input: &input,
+                output: None,
+                assets: Some(&cache),
+                key: None,
+            },
+            &image_fake(),
+        )
+        .unwrap();
+        // The image's bytes are taken out of the FBX, as an export without
+        // Embed Textures leaves them: its `Video`'s `Content` node, renamed
+        // to a name as long, is no longer read.
+        let fbx = folder.path().join("signs.fbx");
+        let mut bytes = fs::read(&fbx).unwrap();
+        let content = b"\x07ContentR";
+        let found: Vec<usize> = bytes
+            .windows(content.len())
+            .enumerate()
+            .filter(|(_, window)| window == content)
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(found.len(), 1);
+        bytes[found[0] + 7] = b'x';
+        fs::write(&fbx, &bytes).unwrap();
+        let needed = rbx_fbx::fbx_files_needed(&bytes).unwrap();
+        assert_eq!(needed, ["3.TextureContent.png"]);
+        let copied = folder.path().join("signs.fbm");
+        fs::create_dir_all(&copied).unwrap();
+        fs::write(copied.join(&needed[0]), image(99)).unwrap();
+
+        let tree = import(&Import {
+            input: &fbx,
+            output: None,
+            files: None,
+        })
+        .unwrap();
+        let files = folder.path().join("signs.files");
+        let json: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(files.join("files.json")).unwrap()).unwrap();
+        let listed = json["files"].as_array().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["instance"], "/Signs/Wall/Sign0");
+        assert_eq!(listed[0]["property"], "TextureContent");
+        assert_eq!(listed[0]["previous"], IMAGE_URIS[0]);
+        assert_eq!(listed[0]["is_unchanged"], false);
+        let name = listed[0]["file"].as_str().unwrap();
+        assert_eq!(fs::read(files.join(name)).unwrap(), image(99));
+        assert_eq!(tree.files().len(), 1);
+    }
+
+    #[test]
     fn without_a_key_no_image_is_downloaded() {
         let folder = tempfile::tempdir().unwrap();
         let input = decals_file(folder.path(), &IMAGE_URIS);
