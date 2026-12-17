@@ -9,17 +9,19 @@ use super::{
     Sampler, clip_from_scene,
     encoding::{Custom, Raw},
     export::{self, Checked},
-    fit,
+    fit, frame_tick,
     generic::{self, Read, Walked},
-    looks, math, model, names,
+    local_matrix, looks, math,
+    math::{Mat3, Quat, Vec3},
+    model, names,
     native::{self, Layout},
     reader::{Node as ReaderNode, Property},
-    scene::{self, Kind, Objects, Scene},
+    scene::{self, Axis, Kind, Objects, Scene, TICKS_PER_SECOND},
     schema,
     sequence::{self, FRAME_RATES, Sequence},
     write_keyframe_sequence,
 };
-use log::warn;
+use log::{debug, warn};
 use rbx_dom_weak::{
     InstanceBuilder, WeakDom,
     types::{Ref, Variant},
@@ -604,8 +606,8 @@ pub fn read(nodes: &[ReaderNode], objects: &Objects, read: &mut Read) -> anyhow:
                     restore(&mut read.dom, empty)?;
                 } else if let Err(error) = refit(&mut read.dom, take, empty) {
                     warn!(
-                        "The take {} of {name} can't be fitted again, so {name} is the sequence \
-                         it stored: {error:#}",
+                        "The take {} of {name} was edited but can't be fitted again, so the edit \
+                         is dropped and {name} is the sequence it stored: {error:#}",
                         take.name
                     );
                     restore(&mut read.dom, empty)?;
@@ -617,12 +619,85 @@ pub fn read(nodes: &[ReaderNode], objects: &Objects, read: &mut Read) -> anyhow:
             }
         }
     }
+    let armature_names: HashSet<&str> = takes
+        .iter()
+        .map(|take| objects.objects[take.armature].name.as_str())
+        .collect();
     for (at, take) in takes.iter().enumerate() {
-        if !is_taken(&take_of, at) {
-            add_sequence(read, objects, take)?;
+        if is_taken(&take_of, at) {
+            continue;
         }
+        let copied = take_of
+            .iter()
+            .flatten()
+            .map(|&matched| &takes[matched])
+            .find(|matched| {
+                matched.armature != take.armature
+                    && is_blenders_copy(take, matched, &armature_names)
+            });
+        if let Some(matched) = copied {
+            debug!(
+                "The take {} is Blender's copy of {} on another armature, so it's left out",
+                take.name, matched.name
+            );
+            continue;
+        }
+        add_sequence(read, objects, take)?;
     }
     Ok(())
+}
+
+/// The name of a take without the armatures' names Blender put in front of
+/// it: the action's own.
+fn without_armatures<'a>(name: &'a str, armature_names: &HashSet<&str>) -> &'a str {
+    let mut rest = name;
+    while let Some((first, after)) = rest.split_once('|')
+        && armature_names.contains(first)
+    {
+        rest = after;
+    }
+    rest
+}
+
+/// Whether `take` is the copy Blender's exporter writes of `matched`'s action
+/// on another armature with bones of the same names: with all actions on, it
+/// writes each action on every armature it can move, as
+/// `<armature>|<action>`. A copy has the action's name, past the armatures'
+/// names in front, and moves its bones as the action does.
+fn is_blenders_copy(take: &TakeIn, matched: &TakeIn, armature_names: &HashSet<&str>) -> bool {
+    without_armatures(&take.name, armature_names)
+        == without_armatures(&matched.name, armature_names)
+        && plays_alike(&take.scene, &matched.scene)
+}
+
+/// Whether two takes move the bones of one name alike at every frame,
+/// within the unedited level.
+fn plays_alike(scene: &Scene, other: &Scene) -> bool {
+    if (scene.fps - other.fps).abs() > 1e-9 {
+        return false;
+    }
+    let (Ok(sampler), Ok(other_sampler)) = (Sampler::new(scene), Sampler::new(other)) else {
+        return false;
+    };
+    if sampler.count != other_sampler.count {
+        return false;
+    }
+    let other_bone = |name: &str| other.bones.iter().position(|bone| bone.name == name);
+    scene.bones.iter().enumerate().all(|(bone, scene_bone)| {
+        let Some(other_bone) = other_bone(&scene_bone.name) else {
+            return !scene_bone.is_animated();
+        };
+        (0..sampler.count).all(|sample| {
+            let played = sampler.pose(bone, sample);
+            let other_played = other_sampler.pose(other_bone, sample);
+            math::length(&math::sub(&played.translation, &other_played.translation))
+                <= fit::TRANSLATION_TOLERANCE
+                && math::angle_between(
+                    &math::quat_from_mat(&played.rotation),
+                    &math::quat_from_mat(&other_played.rotation),
+                ) <= fit::ROTATION_TOLERANCE
+        })
+    })
 }
 
 /// The takes of the file: each animation stack on the bones of one
@@ -806,7 +881,8 @@ fn read_empties(objects: &Objects, read: &Read) -> Vec<Empty> {
 
 /// Whether a take still plays an empty's stored sequence: its frames at
 /// the take's frame rate, its length, every pose at every frame within the
-/// unedited level, and its held joints the empty's.
+/// unedited level, and its held joints the empty's. A frame Blender's export
+/// left out of a curve is the one exception (see `bone_plays`).
 fn plays(scene: &Scene, empty: &Empty) -> bool {
     let rate = scene.fps.round();
     if (scene.fps - rate).abs() > 1e-9 || !(1.0..=1000.0).contains(&rate) {
@@ -838,20 +914,116 @@ fn plays(scene: &Scene, empty: &Empty) -> bool {
     {
         return false;
     }
-    scene.bones.iter().enumerate().all(|(bone, scene_bone)| {
+    (0..scene.bones.len()).all(|bone| {
         let pose = stored
             .names
             .iter()
-            .position(|name| *name == scene_bone.name);
-        (0..sampler.count).all(|sample| {
-            let played = sampler.pose(bone, sample);
-            let (translation, rotation) = pose
-                .and_then(|pose| framed.sample(pose, sample as f64 / f64::from(rate)))
-                .unwrap_or(sequence::REST);
-            let distance = math::length(&math::sub(&played.translation, &translation));
-            let angle = math::angle_between(&math::quat_from_mat(&played.rotation), &rotation);
-            distance <= fit::TRANSLATION_TOLERANCE && angle <= fit::ROTATION_TOLERANCE
+            .position(|name| *name == scene.bones[bone].name);
+        bone_plays(&sampler, bone, &|sample| {
+            pose.and_then(|pose| framed.sample(pose, sample as f64 / f64::from(rate)))
+                .unwrap_or(sequence::REST)
         })
+    })
+}
+
+/// Whether a value is one Blender's exporter leaves out of a curve beside
+/// the key before it, at its default `bake_anim_simplify_factor` of 1: one
+/// that differs from it by no more than a thousandth of the two's size, or
+/// a ten-thousandth where they're near 0 (`fbx_utils.py`'s `simplify`). The
+/// float32 the file holds the key in is allowed for.
+fn is_left_out_by_blender(value: f64, key: f64) -> bool {
+    const FACTOR: f64 = 0.001;
+    const NEAR_ZERO: f64 = 0.1;
+    const NOISE: f64 = 0.000001;
+    (value - key).abs() <= FACTOR * (value.abs() + key.abs()).max(NEAR_ZERO) + NOISE
+}
+
+/// Whether a bone of a take plays `expected`, the pose at each sample: at
+/// every frame within the unedited level, where each axis of its `Lcl`
+/// curves that has no key at the frame is the value Blender's export would
+/// have left out there. Blender's default export drops a frame that differs
+/// little from the key before it, and the curve between the keys it keeps
+/// strays from the frame past the unedited level: that is no edit. An axis
+/// keyed at the frame is held to the level as it is. Only a bone with
+/// Blender's rotation order and no pre- or post-rotation is read so.
+fn bone_plays(sampler: &Sampler, bone: usize, expected: &dyn Fn(usize) -> (Vec3, Quat)) -> bool {
+    let scene_bone = &sampler.scene.bones[bone];
+    let fps = sampler.scene.fps;
+    let rest_rotation = local_matrix(scene_bone, &scene_bone.rotation.value);
+    let rest_inverse = math::transpose(&rest_rotation);
+    let is_within =
+        |translation: &Vec3, rotation: &Mat3, (to_translation, to_rotation): &(Vec3, Quat)| {
+            math::length(&math::sub(translation, to_translation)) <= fit::TRANSLATION_TOLERANCE
+                && math::angle_between(&math::quat_from_mat(rotation), to_rotation)
+                    <= fit::ROTATION_TOLERANCE
+        };
+    let can_be_left_out = scene_bone.pre_post.is_none() && scene_bone.rotation_order == [0, 1, 2];
+    (0..sampler.count).all(|sample| {
+        let pose = expected(sample);
+        let played = sampler.pose(bone, sample);
+        if is_within(&played.translation, &played.rotation, &pose) {
+            return true;
+        }
+        if !can_be_left_out {
+            return false;
+        }
+        let frame = sample + 1;
+        let tick = frame_tick(frame, fps) as f64;
+        let rotation = math::mul(&rest_rotation, &math::mat_from_quat(&pose.1));
+        let channels = [
+            (
+                &scene_bone.translation,
+                math::add(
+                    &scene_bone.translation.value,
+                    &math::mul_vec(&rest_rotation, &pose.0),
+                ),
+            ),
+            (
+                &scene_bone.rotation,
+                math::euler_xyz(&rotation, Some(&scene_bone.rotation.sample(tick))),
+            ),
+        ];
+        let mut values = [[0.0; 3]; 2];
+        for (channel, (lcl, wanted)) in channels.iter().enumerate() {
+            for axis in 0..3 {
+                values[channel][axis] = match &lcl.axes[axis] {
+                    Axis::Curve(curve) => {
+                        let keyed = curve
+                            .times
+                            .iter()
+                            .rposition(|&time| {
+                                (time as f64 * fps / TICKS_PER_SECOND).round() as usize <= frame
+                            })
+                            .unwrap_or(0);
+                        let key_frame =
+                            (curve.times[keyed] as f64 * fps / TICKS_PER_SECOND).round() as usize;
+                        if key_frame == frame {
+                            curve.sample(tick)
+                        } else if is_left_out_by_blender(
+                            wanted[axis],
+                            f64::from(curve.values[keyed]),
+                        ) {
+                            wanted[axis]
+                        } else {
+                            return false;
+                        }
+                    }
+                    Axis::Held(value) => {
+                        if is_left_out_by_blender(wanted[axis], *value) {
+                            wanted[axis]
+                        } else {
+                            return false;
+                        }
+                    }
+                };
+            }
+        }
+        let translation = math::mul_vec(
+            &rest_inverse,
+            &math::sub(&values[0], &scene_bone.translation.value),
+        );
+        let rotation = math::mul(&rest_inverse, &local_matrix(scene_bone, &values[1]));
+        is_within(&translation, &rotation, &pose)
     })
 }
 

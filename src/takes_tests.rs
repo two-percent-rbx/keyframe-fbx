@@ -236,6 +236,249 @@ fn assert_same(expected: &WeakDom, root: Ref, tree: &super::Tree) {
     assert!(compared.is_match(), "{:?}", compared.differences);
 }
 
+/// Two R15s in a folder, `R15` with Walk and Bend and `Other` with Idle,
+/// as a file gives them.
+fn pair() -> (WeakDom, Ref) {
+    let mut dom = model::read(include_bytes!("../rigs/R15.rbxmx")).unwrap();
+    let model = dom.root().children()[0];
+    let mut copy = model::read(include_bytes!("../rigs/R15.rbxmx")).unwrap();
+    let other = copy.root().children()[0];
+    copy.get_by_ref_mut(other).unwrap().name = "Other".to_owned();
+    let folder = dom.insert(
+        dom.root_ref(),
+        InstanceBuilder::new("Folder").with_name("Pair"),
+    );
+    dom.transfer_within(model, folder);
+    copy.transfer(other, &mut dom, folder);
+    dom.insert(model, sequence("Walk", &WALK));
+    dom.insert(model, marked("Bend"));
+    dom.insert(
+        other,
+        sequence("Idle", &[(0.0, 0.0, 0.0), (0.3, 0.0, 0.6), (0.6, 0.0, 0.0)]),
+    );
+    let (dom, folder) = super::parts_tests::as_read(&dom, folder);
+    super::parts_tests::as_read(&dom, folder)
+}
+
+fn object_id(node: &Node) -> i64 {
+    match node.props[0] {
+        Value::I64(id) => id,
+        _ => panic!("an object has an id"),
+    }
+}
+
+fn connections(nodes: &mut [Node]) -> &mut Node {
+    nodes
+        .iter_mut()
+        .find(|node| node.name == "Connections")
+        .unwrap()
+}
+
+/// What Blender's exporter writes of the take's action on the armature
+/// `onto`: a copy of the take named `name`, on the bones of `onto` of the
+/// names of those it moves.
+fn copy_take(nodes: &mut [Node], take: &str, onto: &str, name: &str) {
+    let links: Vec<(i64, i64, Option<Vec<u8>>)> = connections(nodes)
+        .children
+        .iter()
+        .map(|c| match (&c.props[1], &c.props[2]) {
+            (Value::I64(child), Value::I64(parent)) => (
+                *child,
+                *parent,
+                c.props.get(3).and_then(|property| match property {
+                    Value::String(bytes) => Some(bytes.clone()),
+                    _ => None,
+                }),
+            ),
+            _ => panic!("a connection has ids"),
+        })
+        .collect();
+    let all = objects(nodes).children.clone();
+    let by_id = |id: i64| all.iter().find(|node| object_id(node) == id);
+    let model_name = |node: &Node| match &node.props[1] {
+        Value::String(bytes) => {
+            String::from_utf8_lossy(bytes.split(|&byte| byte == 0).next().unwrap()).into_owned()
+        }
+        _ => panic!("a model has a name"),
+    };
+    let parent_of = |id: i64| {
+        links
+            .iter()
+            .find(|(child, parent, property)| {
+                *child == id
+                    && property.is_none()
+                    && by_id(*parent).is_some_and(|node| node.name == "Model")
+            })
+            .map(|link| link.1)
+    };
+    // The bones under the armature `onto`, by name.
+    let under_onto = |mut id: i64| {
+        while let Some(parent) = parent_of(id) {
+            if model_name(by_id(parent).unwrap()) == onto {
+                return true;
+            }
+            id = parent;
+        }
+        false
+    };
+    let bones: Vec<(String, i64)> = all
+        .iter()
+        .filter(|node| node.name == "Model" && under_onto(object_id(node)))
+        .map(|node| (model_name(node), object_id(node)))
+        .collect();
+    let stack = all
+        .iter()
+        .find(|node| node.name == "AnimationStack" && stack_name(node) == take)
+        .unwrap();
+    let mut next = 1 << 40;
+    let mut new_id = || {
+        next += 1;
+        next
+    };
+    let mut added = Vec::new();
+    let mut added_links = Vec::new();
+    let mut copy_of = |node: &Node, id: i64| {
+        let mut copy = node.clone();
+        copy.props[0] = Value::I64(id);
+        added.push(copy);
+    };
+    let new_stack = new_id();
+    let mut stack_copy = stack.clone();
+    stack_copy.props[1] = export::object_name(name, "AnimStack");
+    stack_copy.props[0] = Value::I64(new_stack);
+    let children_of = |parent: i64| -> Vec<(i64, Option<Vec<u8>>)> {
+        links
+            .iter()
+            .filter(|(_, p, _)| *p == parent)
+            .map(|(c, _, property)| (*c, property.clone()))
+            .collect()
+    };
+    for (layer, _) in children_of(object_id(stack)) {
+        let new_layer = new_id();
+        copy_of(by_id(layer).unwrap(), new_layer);
+        added_links.push((new_layer, new_stack, None));
+        for (curve_node, _) in children_of(layer) {
+            let new_node = new_id();
+            copy_of(by_id(curve_node).unwrap(), new_node);
+            added_links.push((new_node, new_layer, None));
+            for (curve, property) in children_of(curve_node) {
+                let new_curve = new_id();
+                copy_of(by_id(curve).unwrap(), new_curve);
+                added_links.push((new_curve, new_node, property));
+            }
+            let (bone, property) = links
+                .iter()
+                .find(|(child, _, property)| *child == curve_node && property.is_some())
+                .map(|(_, parent, property)| (*parent, property.clone()))
+                .unwrap();
+            let bone_name = model_name(by_id(bone).unwrap());
+            let onto_bone = bones.iter().find(|(name, _)| *name == bone_name).unwrap().1;
+            added_links.push((new_node, onto_bone, property));
+        }
+    }
+    added.push(stack_copy);
+    objects(nodes).children.extend(added);
+    for (child, parent, property) in added_links {
+        let mut props = vec![
+            Value::from(if property.is_some() { "OP" } else { "OO" }),
+            child.into(),
+            parent.into(),
+        ];
+        props.extend(property.map(Value::String));
+        connections(nodes).children.push(Node::new("C", props));
+    }
+}
+
+/// Blender's `bake_anim_simplify_factor` 1 on every curve of the file
+/// (`fbx_utils.py`'s `simplify`): a key is kept where it differs enough from
+/// a key beside it, or from the last key kept, and the first and the last
+/// are kept as `bake_anim_force_startend_keying` keeps them.
+fn simplify(nodes: &mut [Node]) {
+    let is_different = |a: f32, b: f32| {
+        let (a, b) = (f64::from(a), f64::from(b));
+        (a - b).abs() > 0.001 * (a.abs() + b.abs()).max(0.1)
+    };
+    let mut dropped = 0;
+    for node in &mut objects(nodes).children {
+        if node.name != "AnimationCurve" {
+            continue;
+        }
+        let child = |node: &mut Node, name: &str| -> usize {
+            node.children
+                .iter()
+                .position(|child| child.name == name)
+                .unwrap()
+        };
+        let (times_at, values_at, count_at) = (
+            child(node, "KeyTime"),
+            child(node, "KeyValueFloat"),
+            child(node, "KeyAttrRefCount"),
+        );
+        let (Value::I64Array(times), Value::F32Array(values)) = (
+            node.children[times_at].props[0].clone(),
+            node.children[values_at].props[0].clone(),
+        ) else {
+            panic!("a curve has keys");
+        };
+        let last = values.len() - 1;
+        let mut is_kept = vec![false; values.len()];
+        for at in 1..=last {
+            if is_different(values[at - 1], values[at]) {
+                is_kept[at - 1] = true;
+                is_kept[at] = true;
+            }
+        }
+        let mut kept_value = values[0];
+        for at in 1..=last {
+            if is_kept[at] {
+                kept_value = values[at];
+            } else if is_different(kept_value, values[at]) {
+                is_kept[at] = true;
+                kept_value = values[at];
+            }
+        }
+        is_kept[0] = true;
+        is_kept[last] = true;
+        let kept: Vec<usize> = (0..=last).filter(|&at| is_kept[at]).collect();
+        dropped += values.len() - kept.len();
+        node.children[times_at].props[0] =
+            Value::I64Array(kept.iter().map(|&at| times[at]).collect());
+        node.children[values_at].props[0] =
+            Value::F32Array(kept.iter().map(|&at| values[at]).collect());
+        node.children[count_at].props[0] = Value::I32Array(vec![kept.len() as i32]);
+    }
+    assert!(dropped > 0, "Blender would drop no key");
+}
+
+/// A sequence turning slowly, near a quarter turn and eased, as much of a
+/// real clip does, so that Blender's default export drops frames from it.
+fn slow(name: &str) -> InstanceBuilder {
+    let eased = |name: &str, radians: f32| {
+        pose(name, turned_x(radians), 1.0).with_property("EasingStyle", Enum::from_u32(3))
+    };
+    InstanceBuilder::new("KeyframeSequence")
+        .with_name(name)
+        .with_property("Loop", true)
+        .with_property("Priority", Enum::from_u32(2))
+        .with_children([(0.0, 1.2, 1.4), (0.5, 1.21, 1.43), (1.0, 1.23, 1.41)].map(
+            |(time, root, waist): (f32, f32, f32)| {
+                InstanceBuilder::new("Keyframe")
+                    .with_name("Keyframe")
+                    .with_property("Time", time)
+                    .with_child(
+                        pose(
+                            "HumanoidRootPart",
+                            CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()),
+                            0.0,
+                        )
+                        .with_child(
+                            eased("LowerTorso", root).with_child(eased("UpperTorso", waist)),
+                        ),
+                    )
+            },
+        ))
+}
+
 #[test]
 fn a_take_name_escapes_and_reads_back() {
     assert_eq!(escape("Combo#7"), "Combo%237");
@@ -576,17 +819,29 @@ def curves(action):
 EDIT
 bpy.ops.export_scene.fbx(filepath=destination, use_custom_props=True,
     bake_anim_use_all_actions=True, bake_anim_use_nla_strips=False,
-    bake_anim_simplify_factor=0.000001, bake_anim_step=1.0,
+    bake_anim_simplify_factor=SIMPLIFY, bake_anim_step=1.0,
     bake_anim_force_startend_keying=True)
 "#;
 
 /// The FBX after a trip through Blender that runs `edit` before exporting.
 fn through_blender_takes(fbx: &[u8], edit: &str) -> Vec<u8> {
+    through_blender_simplified(fbx, edit, "0.000001")
+}
+
+/// The FBX after a trip through Blender that runs `edit` and exports at the
+/// `bake_anim_simplify_factor` `simplify`.
+fn through_blender_simplified(fbx: &[u8], edit: &str, simplify: &str) -> Vec<u8> {
     let folder = tempfile::tempdir().unwrap();
     let script = folder.path().join("takes.py");
     let source = folder.path().join("tree.fbx");
     let destination = folder.path().join("tree_again.fbx");
-    std::fs::write(&script, TAKES_TRIP.replace("EDIT", edit)).unwrap();
+    std::fs::write(
+        &script,
+        TAKES_TRIP
+            .replace("EDIT", edit)
+            .replace("SIMPLIFY", simplify),
+    )
+    .unwrap();
     std::fs::write(&source, fbx).unwrap();
     run_blender(&script, &[&source, &destination]);
     std::fs::read(destination).unwrap()
@@ -826,4 +1081,147 @@ fn several_takes_come_back_whole_through_blender_s_default_export() {
         model,
         &fbx_to_tree(&once, &BTreeMap::new(), "unused").unwrap(),
     );
+}
+
+#[test]
+fn blenders_copies_of_a_take_on_another_rig_are_left_out() {
+    let (dom, folder) = pair();
+    let (walk, bend, idle) = ("R15|Walk", "R15|Bend", "Other|Idle");
+    // As Blender exports the three actions on both rigs.
+    let tree = edited(&dom, folder, |nodes| {
+        for (take, armature) in [("Walk", "R15"), ("Bend", "R15"), ("Idle", "Other")] {
+            rename_take(nodes, take, &format!("{armature}|{armature}|{take}"));
+        }
+        copy_take(nodes, "R15|R15|Walk", "Other", &format!("Other|{walk}"));
+        copy_take(nodes, "R15|R15|Bend", "Other", &format!("Other|{bend}"));
+        copy_take(nodes, "Other|Other|Idle", "R15", &format!("R15|{idle}"));
+    });
+    assert_same(&dom, folder, &tree);
+
+    // Edited, the copy's edited with the take, and left out still.
+    let tree = edited(&dom, folder, |nodes| {
+        rename_take(nodes, "Walk", "R15|R15|Walk");
+        move_keys(nodes, "R15|R15|Walk", 0.5);
+        copy_take(nodes, "R15|R15|Walk", "Other", &format!("Other|{walk}"));
+    });
+    let found = tree.dom();
+    let root = tree.roots()[0];
+    let rigs = found.get_by_ref(root).unwrap().children().to_vec();
+    let sequences: Vec<(String, String)> = rigs
+        .iter()
+        .flat_map(|&rig| {
+            let rig = found.get_by_ref(rig).unwrap();
+            rig.children()
+                .iter()
+                .map(|&child| found.get_by_ref(child).unwrap())
+                .filter(|child| child.class == "KeyframeSequence")
+                .map(|child| (rig.name.clone(), child.name.clone()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let mut sequences = sequences;
+    sequences.sort();
+    assert_eq!(
+        sequences,
+        [
+            ("Other".to_owned(), "Idle".to_owned()),
+            ("R15".to_owned(), "Bend".to_owned()),
+            ("R15".to_owned(), "Walk".to_owned())
+        ]
+    );
+
+    // A take of the action's name that moves the other rig otherwise is the
+    // user's, and a new sequence.
+    let tree = edited(&dom, folder, |nodes| {
+        copy_take(nodes, "Walk", "Other", "Other|Walk");
+        move_keys(nodes, "Other|Walk", 0.5);
+    });
+    let other = tree.dom().get_by_ref(tree.roots()[0]).unwrap().children()[1];
+    assert_eq!(tree.dom().get_by_ref(other).unwrap().name, "Other");
+    assert_eq!(sequence_named(tree.dom(), other, "Walk").len(), 1);
+}
+
+#[test]
+fn frames_blenders_default_export_leaves_out_are_no_edit() {
+    let (dom, model) = rig(vec![slow("Drift"), sequence("Walk", &WALK)]);
+    let tree = edited(&dom, model, |nodes| simplify(nodes));
+    assert_same(&dom, model, &tree);
+    // A key moved is still an edit.
+    let tree = edited(&dom, model, |nodes| {
+        simplify(nodes);
+        move_keys(nodes, "Drift", 0.01);
+    });
+    let expected = sequence_named(&dom, model, "Drift")[0];
+    let back = sequence_named(tree.dom(), tree.roots()[0], "Drift")[0];
+    assert!(!differences(&dom, expected, tree.dom(), back).is_empty());
+}
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn two_animated_rigs_come_back_whole_from_blender() {
+    let (dom, folder) = pair();
+    let fbx = tree_to_fbx(&dom, &[folder], &Assets::new()).unwrap();
+    let once = through_blender_takes(&fbx, "");
+    // Each action on both rigs.
+    assert_eq!(take_names(&once).len(), 6, "{:?}", take_names(&once));
+    assert_same(
+        &dom,
+        folder,
+        &fbx_to_tree(&once, &BTreeMap::new(), "unused").unwrap(),
+    );
+    let default = super::tree_tests::through_blender(&fbx);
+    assert_same(
+        &dom,
+        folder,
+        &fbx_to_tree(&default, &BTreeMap::new(), "unused").unwrap(),
+    );
+}
+
+/// The R15 with the game clip at `RBX_FBX_CLIP`, an FBX the clip rules read.
+fn game_clip() -> (WeakDom, Ref) {
+    let path = std::env::var("RBX_FBX_CLIP").expect("RBX_FBX_CLIP names a clip's FBX");
+    let fbx = std::fs::read(&path).unwrap();
+    let clip = model::read(&super::fbx_to_keyframe_sequence(&fbx, "Clip").unwrap()).unwrap();
+    let mut dom = model::read(include_bytes!("../rigs/R15.rbxmx")).unwrap();
+    let model = dom.root().children()[0];
+    let mut clip = clip;
+    let sequence = clip.root().children()[0];
+    clip.transfer(sequence, &mut dom, model);
+    let (dom, model) = super::parts_tests::as_read(&dom, model);
+    super::parts_tests::as_read(&dom, model)
+}
+
+/// Run with `RBX_FBX_CLIP` set to one of the game's clips on the R15, as
+/// `omni-forge/assets/animations/humanoid/walk.fbx`.
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH, and RBX_FBX_CLIP, a game clip's FBX"]
+fn a_game_clip_comes_back_whole_from_blenders_default_export() {
+    let (dom, model) = game_clip();
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    let once = through_blender_simplified(&fbx, "", "1.0");
+    assert_same(
+        &dom,
+        model,
+        &fbx_to_tree(&once, &BTreeMap::new(), "unused").unwrap(),
+    );
+    // A key moved a degree is still an edit.
+    let edit = r#"
+moved = 0
+for curve in curves(action("Clip")):
+    if "rotation" in curve.data_path and len(curve.keyframe_points) > 4 and moved == 0:
+        points = curve.keyframe_points
+        points[len(points) // 2].co[1] += 0.0175
+        curve.update()
+        moved += 1
+assert moved == 1, moved
+"#;
+    let tree = fbx_to_tree(
+        &through_blender_simplified(&fbx, edit, "1.0"),
+        &BTreeMap::new(),
+        "unused",
+    )
+    .unwrap();
+    let expected = sequence_named(&dom, model, "Clip")[0];
+    let back = sequence_named(tree.dom(), tree.roots()[0], "Clip")[0];
+    assert!(!differences(&dom, expected, tree.dom(), back).is_empty());
 }
