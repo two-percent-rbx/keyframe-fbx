@@ -27,7 +27,7 @@ Words used here:
 | `Model`, `Folder`, `Tool`, `Accessory` | an empty; a `Model` at its `WorldPivotData` | the same | `to-model` makes the `Model` |
 | `MeshPart` | a mesh, from the mesh file the caller supplies for its `MeshContent` | `MeshPart`, a new `.mesh` file where the mesh changed | `to-model` |
 | `Part` (`Block`, `Ball`, `Cylinder`, `Wedge`, `CornerWedge`), `WedgePart`, `CornerWedgePart`, `TrussPart` | a generated mesh, `roblox_class` and `Shape` | the class, sized from the mesh's bounds, its geometry ignored; a `MeshPart` once `roblox_class` is deleted | no |
-| `UnionOperation`, `NegateOperation` | a mesh, from the mesh file the caller supplies | a `MeshPart`, with a warning: Roblox can't rebuild a union | no |
+| `UnionOperation`, `IntersectOperation`, `NegateOperation` | a mesh of its solved shape, its operands as hidden meshes under it | the union: as it was where nothing was edited, with new operands and flagged for re-solving where they were | no |
 | `Motor6D` | a bone, its part's mesh parented to it unless the part is skinned | `Motor6D` | `to-model`, `to-fbx` |
 | `AnimationConstraint` | a bone between its two attachments | `AnimationConstraint` | `to-fbx` |
 | `Weld`, `ManualWeld`, `Snap`, `WeldConstraint`, `RigidConstraint` | the welded part's mesh parented to the other's, and an empty for the weld | the joint | `to-model` (`Weld`) |
@@ -36,8 +36,9 @@ Words used here:
 | skinned `MeshPart` | a mesh with an FBX skin on its `Bone`s, hung from its armature | skinned `MeshPart` and `Bone`s | refused |
 | `KeyframeSequence` | an animation take, an empty for its settings, and the original sequence stored on it | the original where the take still plays it, a new fit otherwise | `to-fbx`, `to-keyframes` |
 | `SurfaceAppearance` | the part's FBX material, an image per map | `SurfaceAppearance`, image files | no |
-| a part's `Color`, `Transparency`, `TextureContent` | the part's material: its colour, alpha and base colour image | the same | `to-model` (`Color`) |
-| `Decal`, `Texture`, `Shirt`, `Pants`, `ShirtGraphic`, `MaterialVariant`, `TerrainDetail`, `ParticleEmitter`, `Beam`, `Trail`, `SpecialMesh` | a card (a mesh for `SpecialMesh`) with its images | the same, image files | no |
+| a part's `Color`, `Transparency`, `TextureContent` | the part's own material: its colour, alpha and base colour image | the same | `to-model` (`Color`) |
+| `Shirt`, `Pants`, `ShirtGraphic` | an FBX material with the template, in a slot on each body part it covers | the same, image files | no |
+| `Decal`, `Texture`, `MaterialVariant`, `TerrainDetail`, `ParticleEmitter`, `Beam`, `Trail`, `SpecialMesh` | a card (a mesh for `SpecialMesh`) with its images | the same, image files | no |
 | `Humanoid`, scripts, values, lights, sounds, GUIs and every other class | an empty with custom properties | the same | `tree_to_fbx`, `fbx_to_tree` |
 | attributes | a custom property each | attributes | `to-model`, `tree_to_fbx`, `fbx_to_tree` |
 | tags | `roblox_tags` | tags | `tree_to_fbx`, `fbx_to_tree` |
@@ -389,10 +390,8 @@ which tells an original from its duplicate (see Ids); coming back, the name of a
   frame and bounds, and its geometry ignored, with a warning where its hash changed (see Mesh hashes). Delete
   `roblox_class` in Blender to make it a `MeshPart` of that geometry; the shape classes' own properties a `MeshPart`
   lacks (`Shape`, `FormFactor`, `style`) are then left out with a warning, not made attributes.
-- **`UnionOperation`, `NegateOperation`**: the mesh file the caller supplies for the union, keyed by the instance (a
-  union made in the place has no id of a mesh). Coming back it is a `MeshPart` of the geometry, with a warning: Roblox
-  can't rebuild a union from a mesh. The union's own properties a `MeshPart` doesn't have (`ChildData2`, `MeshData2`,
-  `AssetId`, `SolidMeshHolder` and the rest) are named in the warning and left out.
+- **`UnionOperation`, `IntersectOperation`, `NegateOperation`**: a mesh of the shape Roblox solved, with its operands
+  under it (see Unions).
 
 A mesh hangs from another mesh only where a weld joins them, as today, so a part whose parent is a part it isn't
 welded to is under the node of its nearest ancestor that is no part, with `roblox_parent`.
@@ -401,6 +400,71 @@ welded to is under the node of its nearest ancestor that is no part, with `roblo
 `AeroMeshData`, `UnscaledCofm`, `UnscaledVolume`, `UnscaledVolInertiaDiags`, `UnscaledVolInertiaOffDiags` and
 `VertexCount`. Where the mesh's hash changed they no longer fit it, and they are left out, for Roblox to work out again;
 that Roblox does so on load isn't checked in Studio (see Open questions). Where the hash is the same they come back.
+
+### Unions
+
+Decision: a union comes back as a union, edited or not. A `PartOperation` (`UnionOperation`, `IntersectOperation`,
+`NegateOperation`) holds two things: the parts it was made of, and the shape Roblox solved from them. Neither is a
+mesh file Blender can read as it is, and Roblox's solver isn't public, so rbx-fbx never solves one: it carries both,
+shows them, and hands an edited union back to Roblox to solve.
+
+**The operands.** `ChildData2` (a `SharedString`, as Studio saves a union now) or `ChildData` (a `BinaryString`, older)
+is an ordinary binary `.rbxm` of the operand parts, which `rbx_binary` reads (run: all 35 unions of omni-forge's
+`assets/models/cinder.rbxm`). A `NegateOperation` among them holds its own `ChildData2`, wrapping the part it negates;
+a union among them holds its own operands, and so on down. An operand's `CFrame` is in the union's own frame at
+`InitialSize`, unscaled, and a negate's operand is in the negate's (Studio, a union made with `GeometryService`; run).
+So resizing a union in Studio changes only its `Size`, `CFrame` and the rest of its place: `ChildData2`,
+`SolidMeshHolder` and `PhysicalConfigData` stayed the same, byte for byte (run).
+
+**The solved shape**, in one of three forms:
+
+- `SolidMeshHolder`, as Studio solves a union now: a `NetAssetRef` whose blob is tagged `SolidMesh`. Its positions and
+  normals are plain float32s, its extents equal to `InitialSize` (run, on `cinder.rbxm`); its triangle indices are
+  packed in a form not yet decoded (see Open questions).
+- `MeshData`, older: an XOR'd `CSGMDL` mesh, which `rbx_mesh` reads (read).
+- A published union: its mesh fields empty and its `AssetId` (or `Content`) naming a `SolidModel` asset, which the
+  caller fetches (see Assets of every class).
+
+The node is a mesh with `roblox_class`, at the union's `CFrame`, its geometry the solved shape from whichever form the
+union or the caller gives, scaled by `Size` over `InitialSize`. Where there is none, it is a placeholder box of its
+`Size` with `roblox_placeholder`, as a `MeshPart`'s. Every property of the union is generic as well, `ChildData2`,
+`SolidMeshHolder`, `MeshData`, `PhysicalConfigData` and the rest included, in base64: those are the stored bytes an
+unedited union comes back from.
+
+Under the node is a container (`roblox_class` empty) scaled by `Size` over `InitialSize`, so that the operands, in the
+union's unscaled frame, sit where the solved shape shows them. Each operand is a node under it, hidden
+(`hide_viewport`), its geometry generated as a part's (see Parts) or, for a `MeshPart` operand, as a `MeshPart`'s, with
+its generic properties and `roblox_operand`, its place among the union's operands from 1. Two nodes of one
+`roblox_operand` (a duplicate made in Blender) are settled as Ids settles two of one id, the other an added operand. A `NegateOperation` operand is its wrapped part's shape at the
+negate's place, its class saying it subtracts; a union operand is written as this section says, its own operands one
+level further down. Operands aren't instances of the tree: they have no `roblox_id`, and coming back they become
+`ChildData2` again, never the tree's instances; a node made in Blender under the container is an added operand, read
+as a part. Blender kept an object's `hide_viewport`, its parent, its place and its
+custom properties through two trips (run). Whether a container scaled unevenly over a turned operand shows it as Roblox
+does isn't run.
+
+**Coming back**, the union is one of three:
+
+| In the FBX | Comes back |
+|---|---|
+| unedited: the solved shape's `roblox_mesh_hash` the same, each operand within Conflicts' noise of its stored place and `Size`, none added or removed | the union from its stored bytes, exactly |
+| operands edited (moved, resized, recoloured, added under the container, deleted) | the union with a new `ChildData2`, the edited operands written by `rbx_binary` in the union's unscaled frame, and its old solved shape and `PhysicalConfigData` kept; flagged for re-solving |
+| the solved shape edited, the operands not | the union from its stored bytes, with a warning that the edit is dropped; delete `roblox_class` to make it a `MeshPart` of the edited shape, whose operand nodes are then dropped with a warning |
+
+Decision: an edited union keeps its old solved shape so that it is still seen and still solid until Roblox solves it
+again. Studio doesn't solve a union on load: one whose `ChildData2` was rewritten with an operand moved drew and
+collided as the old shape, and one whose mesh fields were emptied was invisible and still solid as the old shape,
+which `PhysicalConfigData` holds (run). Studio loaded a union whose `ChildData2` `rbx_binary` wrote again, with no
+error, and one written again unedited behaved as the original (run).
+
+A union flagged for re-solving has the tag `RbxFbxResolve` and is listed by `Tree::unsolved()` (and in `files.json`
+by the command line). Until it is solved again these are stale: the solved shape (`SolidMeshHolder`, `MeshData`,
+`MeshData2`, `AssetId`), the collision (`PhysicalConfigData`, `PhysicsData`, `AeroMeshData`), `TriangleCount`, the mass
+properties (`UnscaledCofm`, `UnscaledVolume`, `UnscaledVolInertiaDiags`, `UnscaledVolInertiaOffDiags`), and
+`InitialSize` and `Size` where an operand moved past the old bounds. The re-solve is Roblox's: Separate and Union in
+Studio, or `GeometryService:UnionAsync` in a plugin, which then removes the tag. The command line never depends on a
+plugin: it writes the union, flagged, and the caller decides. Whether Studio's Separate then Union of a written union
+puts the operands where they were moved and solves them right isn't checked yet (see Open questions).
 
 ### Skinned meshes
 
@@ -561,7 +625,7 @@ An FBX with no node that has `roblox_class` is a file of today, a clip or a mode
 
 ### Materials
 
-An FBX `Material` is an instance's node, a part's look, or a card's.
+An FBX `Material` is an instance's node (a `SurfaceAppearance` or clothing), a part's look, or a card's.
 
 - **`SurfaceAppearance`**: the `Material` on its part's mesh, named after it, carrying its `roblox_class` and generic
   properties. Its maps are images (see Assets and ids), on the connections Blender's exporter and importer use for a
@@ -581,15 +645,50 @@ An FBX `Material` is an instance's node, a part's look, or a card's.
   generic. Coming back, the part's `Color` is never read from a `SurfaceAppearance`'s material.
 - **A part's look**: a `Material` with no `roblox_class`, holding the part's `Color` as `DiffuseColor` (linear, as
   today), its `Transparency` as `TransparencyFactor`, and its `TextureContent` image, for a `MeshPart` with no
-  `SurfaceAppearance`, on `DiffuseColor`. Parts with the same `Color`, `Transparency`, `Material`, `MaterialVariant`
-  and image share one, named after the material and the colour (`Plastic #A3A2A5`). Decision: one look is one
-  material in Blender, so recolouring it recolours every part that has it, as a creator expects of a palette.
+  `SurfaceAppearance`, on `DiffuseColor`. Each part has its own, named after the part. Decision (the owner's): one
+  material per part, so recolouring one part in Blender recolours that part alone. A part duplicated in Blender shares
+  its material with the original, as Blender's duplicate keeps material links by default (read), so recolouring
+  either then recolours both; each comes back with the colour of the material in its slot.
+- **Clothing** (`Shirt`, `Pants`, `ShirtGraphic`): see Clothing.
 
 A `MeshPart` with a `SurfaceAppearance` has it as its material and no look: Roblox draws the `SurfaceAppearance` over
 `TextureContent`, which stays generic and isn't asked for.
 
 `Material` (the enum) and `MaterialVariant` (a name; the variant itself lives in `MaterialService`) are generic
 properties of a part.
+
+### Clothing
+
+Decision (the owner's): clothing is a texture on the body, not a mesh of its own. A `Shirt`, `Pants` or `ShirtGraphic`
+is one FBX `Material`, the instance's node as a `SurfaceAppearance` is, carrying `roblox_class`, `roblox_parent` (a
+material has no FBX parent), its generic properties, and its template on Base Color (`DiffuseColor`):
+`ShirtTemplateContent`, `PantsTemplateContent`, `ShirtGraphic.TextureContent`.
+
+The material is in a slot of every body part it covers, the parts of the character it is under (the `Model` with the
+`Humanoid`), by name (read: Roblox's documentation and the DevForum, not run):
+
+| Clothing | R15 | R6 |
+|---|---|---|
+| `Shirt` | `UpperTorso`, `LowerTorso`, `LeftUpperArm`, `LeftLowerArm`, `LeftHand`, `RightUpperArm`, `RightLowerArm`, `RightHand` | `Torso`, `Left Arm`, `Right Arm` |
+| `Pants` | `UpperTorso`, `LowerTorso`, `LeftUpperLeg`, `LeftLowerLeg`, `LeftFoot`, `RightUpperLeg`, `RightLowerLeg`, `RightFoot` | `Torso`, `Left Leg`, `Right Leg` |
+| `ShirtGraphic` | `UpperTorso` | `Torso` |
+
+A body part's faces use the top layer, so Blender shows what Roblox draws: the `Shirt` on the torso and arms, the
+`Pants` on the legs (and the torso where there is no `Shirt`). The part's own look stays in a slot of its own, and a
+`ShirtGraphic` is in a slot no face uses, as Blender shows one image a channel (below). The template shows right only on
+a body mesh UV-mapped to Roblox's clothing template, as Roblox's R15 and R6 meshes are (read); on a placeholder box it
+is stretched over each face.
+
+Coming back, clothing is read from any slot of any mesh by its `roblox_class`, one instance for each `roblox_id`
+however many slots hold it, and the faces' assignment is ignored: moving faces between slots in Blender changes
+nothing. A clothing material that lost every slot is gone, as its instance is. A `Shirt`, `Pants` or `ShirtGraphic`
+with no body to wear it (not under a character, or under one with none of the parts above) is a generic empty with its
+template's URI, and its image isn't asked for. So no clothing is a card.
+
+Layers stay separate materials. Decision: a composite of the layers in one image can't be edited back into its layers.
+In Blender (run, below), each material keeps one image a channel: a Mix node into Base Color lost its image, two
+images on `DiffuseColor` kept the last, an image on a channel of the FBX's own was dropped, and a UV Map node was lost,
+falling back to the mesh's first UVs.
 
 ### Cards
 
@@ -604,15 +703,12 @@ read as a part welded to it.
 |---|---|---|
 | `Decal` | a quad on its part's `Face`, filling it | `TextureContent` on Base Color; `NormalMapContent`, `RoughnessMapContent`, `MetalnessMapContent` as SurfaceAppearance's |
 | `Texture` | the same, its UVs tiled by `StudsPerTileU` and `StudsPerTileV` and offset by `OffsetStudsU` and `OffsetStudsV` | as `Decal` |
-| `Shirt`, `Pants` | a quad of the template's aspect, one stud high, at its parent's place | `ShirtTemplateContent`, `PantsTemplateContent` |
-| `ShirtGraphic` | as `Shirt` | `TextureContent` |
 | `MaterialVariant`, `TerrainDetail` | a quad of `StudsPerTile` | `ColorMapContent`, `NormalMapContent`, `RoughnessMapContent`, `MetalnessMapContent`, `EmissiveMaskContent` |
 | `ParticleEmitter`, `Beam`, `Trail` | a quad one stud across at its parent's place | `TextureContent` |
 | `SpecialMesh`, `FileMesh`, `CharacterMesh` | the mesh file for its `MeshContent`, scaled by `Scale` and moved by `Offset` | `TextureContent` on Base Color |
 
-`Shirt.ShirtTemplate`, `Pants.PantsTemplate` and `ShirtGraphic.Graphic` are the older `ContentId` beside each
-`Content`, and go with it (see Assets and ids, Paired ids). A `SpecialMesh` card is a mesh like a `MeshPart`'s: an edit
-gives it a new mesh file.
+Clothing is no card (see Clothing). A `SpecialMesh` card is a mesh like a `MeshPart`'s: an edit gives it a new mesh
+file.
 
 ### Assets of every class
 
@@ -620,8 +716,8 @@ The database has 66 `Content` and 14 `ContentId` properties. By class:
 
 | Asked for as a file | Properties |
 |---|---|
-| a mesh | `MeshPart.MeshContent`; a union (by the instance); `FileMesh.MeshContent` (`SpecialMesh`), `CharacterMesh.MeshContent` |
-| an image | `MeshPart.TextureContent` (where it has no `SurfaceAppearance`); `SurfaceAppearance`'s five maps; `Decal`'s and `Texture`'s four; `MaterialVariant`'s and `TerrainDetail`'s five; `Shirt.ShirtTemplateContent`, `Pants.PantsTemplateContent`, `ShirtGraphic.TextureContent`; `ParticleEmitter`, `Beam`, `Trail` `TextureContent`; `FileMesh.TextureContent`; `CharacterMesh.BaseTextureContent` and `OverlayTextureContent` |
+| a mesh | `MeshPart.MeshContent`; a published union's `PartOperation.AssetId`, its `SolidModel` (a union with its solved shape in `SolidMeshHolder` or `MeshData` needs none); `FileMesh.MeshContent` (`SpecialMesh`), `CharacterMesh.MeshContent` |
+| an image | `MeshPart.TextureContent` (where it has no `SurfaceAppearance`); `SurfaceAppearance`'s five maps; `Decal`'s and `Texture`'s four; `MaterialVariant`'s and `TerrainDetail`'s five; `Shirt.ShirtTemplateContent`, `Pants.PantsTemplateContent`, `ShirtGraphic.TextureContent`, where the clothing has a body to wear it; `ParticleEmitter`, `Beam`, `Trail` `TextureContent`; `FileMesh.TextureContent`; `CharacterMesh.BaseTextureContent` and `OverlayTextureContent` |
 
 Not asked for, generic URIs only, each for its reason:
 
@@ -630,15 +726,16 @@ Not asked for, generic URIs only, each for its reason:
   `ScreenshotHud.CameraButtonIconContent`), cursors (`ClickDetector`, `DragDetector`, `UIDragDetector`, `Mouse`,
   `UserInputService`), `BackpackItem.TextureContent` (a tool's icon), and `Sky`'s eight images (a sky is the place's,
   not a model's).
-- **Not an image or a mesh**: `Animation.AnimationContent` (see Open questions), `Sound.AudioContent`,
+- **Not an image or a mesh**: `Animation.AnimationContent` (decision, the owner's: an `Animation` keeps its id and
+  isn't fetched as a take), `Sound.AudioContent`,
   `AudioPlayer.AudioContent`, `VideoFrame.VideoContent`, `VideoPlayer.VideoContent`, `PackageLink.PackageContent`,
   `BaseScript.LinkedSource` and `ModuleScript.LinkedSource`.
 - **Layered clothing's cages**: `BaseWrap.CageMeshContent`, `WrapLayer.ReferenceMeshContent`,
   `WrapTextureTransfer.ReferenceCageMeshContent`, and the ids `BaseWrap.HSRAssetId`, `BaseWrap.TemporaryCageMeshId`,
   `WrapLayer.TemporaryReferenceId` (see Open questions).
-- **Packs and legacy ids**: `Decal`, `MaterialVariant`, `SurfaceAppearance` and `TerrainDetail` `TexturePack`,
-  `PartOperation.AssetId` (the union's mesh is asked for by the instance) and `FloorWire.Texture`. The four older ids
-  serialised beside a `Content` of the same image aren't asked for either; they go with it (see Paired ids).
+- **Packs and legacy ids**: `Decal`, `MaterialVariant`, `SurfaceAppearance` and `TerrainDetail` `TexturePack`, and
+  `FloorWire.Texture`. The four older ids serialised beside a `Content` of the same image aren't asked for either; they
+  go with it (see Paired ids).
 
 ## Assets and ids
 
@@ -668,9 +765,11 @@ already gives the `Content` its value (see Database versions).
 
 Images are embedded in the FBX, in the `Video` node's `Content`. Decision: the FBX moves and imports as one file;
 Blender imports an embedded image packed and exports it embedded again with `embed_textures`, byte for byte, and a file
-beside the FBX would carry a path, which Blender writes absolute (`FileName`, the user's folder in it) as well as
-relative. The library writes no `FileName`, only a `RelativeFilename` of the image's name. Coming back, it reads an
-image from `Content`, or else from `RelativeFilename` beside the FBX (Blender's export without `embed_textures` puts
+beside the FBX would carry a path, which Blender writes absolute (`FileName` and `Path`, the user's folder in each)
+as well as relative, even for an embedded image (run). The library writes neither, only a `RelativeFilename` of the
+image's name. Coming back, it never reads `FileName` or `Path`, and never puts them in a `Tree`, a warning or
+`files.json`, so no user's folder leaves the FBX through it; it reads an image from `Content`, or else from
+`RelativeFilename` beside the FBX (Blender's export without `embed_textures` puts
 them in `<file>.fbm/`), which the library lists for the caller to read. Two `Video`s of one file, which Blender writes
 when one image is on two channels, share the bytes of whichever has them.
 
@@ -768,6 +867,8 @@ impl Tree {
     pub fn roots(&self) -> &[Ref];
     pub fn files(&self) -> &[TreeFile];
     pub fn unresolved(&self) -> &[UnresolvedRef];
+    /// The unions whose operands were edited in Blender, for Roblox to solve again (see Unions). From slice 7.
+    pub fn unsolved(&self) -> &[Ref];
     /// Sets a content property the library left empty, as `Model::set_mesh_id` does today,
     /// and the older id paired with it (see Paired ids).
     pub fn set_content(&mut self, instance: Ref, property: &str, uri: &str);
@@ -886,6 +987,22 @@ and, through a Normal Map node, Normal:
 - Not run: how far Blender moves a transform through a trip (it keeps object transforms in float32), and whether an
   FBX the library writes, rather than Blender, comes back with its geometry arrays the same.
 
+**Unions** (operands as hidden meshes under a union's mesh):
+
+- Run: hidden child objects (`hide_viewport`) came back hidden, under the same parent, at the same place, with their
+  custom properties, through two trips.
+
+**Clothing** (materials with images on body meshes, `embed_textures` and `use_custom_props` on, two trips):
+
+- Run: a material's custom properties came back, and so did an image's, which the exporter writes on the image's
+  `Video` as `A+U` properties.
+- Run: a material in a slot no face uses came back, with its image and its custom properties.
+- Run: an image's alpha into Alpha came back linked by the importer.
+- Run: a Mix node into Base Color lost its image; a UV Map node was lost, the image falling back to the first UVs; an
+  image on a channel of the FBX's own was dropped; of two images on `DiffuseColor`, the last came back.
+- Run: the exported `Video` holds an absolute `Path` as well as `FileName`, both with the user's folder, beside its
+  `RelativeFilename`, for an embedded image too.
+
 **What survives, by layer.**
 
 | | Survives | Doesn't |
@@ -917,6 +1034,9 @@ noise. Where they don't, the rule for the property decides:
 | content (`MeshContent`, `TextureContent`, maps) | the files | see Assets and ids, In |
 | `SurfaceAppearance.AlphaMode` | the alpha connection | generic: only `Transparency` has a form |
 | `Part.Shape` | the geometry | generic; the geometry is ignored |
+| a union's solved shape | the union's mesh | generic: the edit is dropped with a warning (see Unions) |
+| a union's operands | the operand nodes | native where any differs past the noise, and the union flagged for re-solving; generic otherwise |
+| clothing's template | the image on its material | see Assets and ids, In; the faces' slots mean nothing |
 | a `KeyframeSequence`'s keyframes | the take | the stored sequence where the take still plays it, the take otherwise |
 | `Loop`, `Priority` of a `KeyframeSequence` | `roblox_looped`, `roblox_priority` on the armature | the `KeyframeSequence` empty's |
 | everything else | none | generic |
@@ -925,7 +1045,9 @@ noise. Where they don't, the rule for the property decides:
 
 Each is a warning unless it says otherwise, and the converter carries on.
 
-- **A union.** It comes back a `MeshPart`; its union data is named and left out.
+- **A union's solved shape edited in Blender.** Dropped; the union comes back from its stored bytes. A union whose
+  operands were edited comes back with its old shape and collision until Roblox solves it again (see Unions).
+- **Clothing's faces.** Which faces use which clothing slot isn't read back; the layers are what Roblox draws.
 - **A part's shape, or a card, edited in Blender.** The geometry of a `Part`, `WedgePart`, `CornerWedgePart`,
   `TrussPart` or card is ignored; a changed hash is warned of.
 - **A skinned vertex of more than four bones**, and a skinned mesh's FACS data once its mesh is edited.
@@ -972,6 +1094,18 @@ Each applies to an FBX with a node that has `roblox_class`; an FBX with none con
   `roblox_looped` and `roblox_priority` on the armature stay the settings of a take with no empty, `Loop` missing still
   false there (a `KeyframeSequence`'s own default is true, so its empty always has `Loop`).
 - **Skinned meshes.** Refused today; here a skin is read (see Skinned meshes).
+- **`to-fbx`'s half turn.** Decision (the owner's): `to-fbx` turns Roblox's world half a turn about Y into the file, as
+  `to-model` and the tree export do, so a clip's rig and a model face the same way in Blender, Roblox's front (-Z) on
+  Blender's front view (-Y). What it changes: the bytes `to-fbx` writes, as a root bone's rest and its curves, which are
+  in the file's world, turn half a turn about the file's Y; a bone under another is in its parent's frame, and its rest
+  and curves don't change (read, `export.rs`). A pose is a bone's motion against its own rest, so the clip a file plays
+  doesn't change: `fbx_to_keyframe_sequence` gives the same sequence from a file `to-fbx` writes now and one it wrote
+  before, and the game's clips, baked by Blender and not by `to-fbx`, convert as they did (inferred, from the clip
+  rules; to check when built). A rig exported by `to-fbx` and built again by `to-model` no longer comes back turned
+  half a turn. The tests that compare poses (`to_fbx_tests.rs`, the round trips) are unchanged; the comparison of
+  `to-fbx`'s files with the script's in [`conversion.md`](conversion.md) (`to-fbx` measured) compares rests in the
+  world, and is turned with them or measured against the turned script files (inferred). `conversion.md`'s Units and
+  axes and its open question on the half turn are rewritten when this is built, in slice 5.
 
 ## Slices
 
@@ -993,27 +1127,24 @@ The design is built in slices, each one useful alone and tested before the next.
    `tests/fixtures/rigged_watch.fbx`, through Blender, and against `to-model` for the joints.
 3. **Assets.** `assets_needed`, `MeshPart` meshes from `.mesh` files, mesh hashes, `roblox_ids`, the files coming back,
    and the command line.
-4. **Materials and images.** Looks, `SurfaceAppearance`s and cards.
-5. **Animations.** Takes on the tree's armatures, the stored sequence, the matching of takes.
+4. **Materials and images.** Looks, one per part, `SurfaceAppearance`s, clothing on the body parts it covers, and
+   cards. Tested through Blender on an R15 character wearing a `Shirt`, `Pants` and a `ShirtGraphic`.
+5. **Animations.** Takes on the tree's armatures, the stored sequence, the matching of takes, and `to-fbx`'s half
+   turn (see Changes to the rules today).
 6. **Skins.** `Bone`s, skinned `.mesh` files and FBX skins, hung from the armature. Tested on a skinned R15 body
    through Blender, posed off rest.
-7. **Unions.** Once Open questions settles how a caller gets a union's mesh.
+7. **Unions.** The solved shape from `SolidMeshHolder`, `MeshData` or the caller's `SolidModel`, the operands from
+   `ChildData2` and `ChildData` as hidden meshes, the three ways back, the `RbxFbxResolve` tag and `Tree::unsolved`.
+   Tested on omni-forge's `cinder.rbxm` (35 unions) unedited, byte for byte, and with an operand moved, the written
+   `ChildData2` read back by `rbx_binary` with the operand moved in the union's frame. Needs `SolidMeshHolder`'s
+   triangle indices decoded first (see Open questions), else its unions are placeholders.
 
 ## Open questions
 
-Need the owner's decision:
-
-- **Unions.** Roblox serves a published union's `AssetId` as a CSG asset, not a `.mesh`, so how a caller gets a
-  union's mesh is open (a Studio plugin can make one). And whether an unedited union, its generic data whole and its
-  mesh hash the same, should come back as the union rather than a `MeshPart`.
-- **Shared looks.** Whether one material for every part of a look is what creators want in Blender, or one a part.
-- **Cards.** Whether cards for clothing, `MaterialVariant`s and effects are worth the clutter in Blender, against
-  carrying their images in a base64 custom property, which survives a trip but can't be seen or edited there.
-- **`Animation` instances.** Whether an `Animation`'s `AnimationContent` should be asked for as a clip and become a
-  take, as a `KeyframeSequence` does.
-- **The half turn.** `to-model` turns the file half a turn about Y into Roblox's world and `to-fbx` doesn't (see
-  [`conversion.md`](conversion.md), Open questions). The tree export follows `to-model`; whether `to-fbx` should turn
-  too.
+Settled by the owner: unions come back as unions (see Unions); one material per part (see Materials); clothing is a
+texture on the body, not a card (see Clothing); an `Animation` keeps its id and isn't fetched; `to-fbx` takes the half
+turn (see Changes to the rules today). Cards for `MaterialVariant`s, `TerrainDetail`s and effects stay as Cards says;
+the owner's decision on cards was about clothing.
 
 To check when built:
 
@@ -1030,3 +1161,11 @@ To check when built:
 - **Transforms through Blender.** How far a part's place moves through an import and an export, against the float32
   noise Conflicts allows.
 - **Layered clothing.** Whether a `WrapLayer`'s and `WrapTarget`'s cages should be meshes in Blender, to edit there.
+- **Re-solving a written union.** Whether Studio's Separate and then Union of a union whose `ChildData2` rbx-fbx wrote
+  puts its operands where they were moved and solves them right (a Studio check, which the owner may run by hand).
+- **`SolidMeshHolder`'s triangles.** Its positions and normals are plain, but its triangle indices are packed in a form
+  not yet decoded; until they are, a union solved so is a placeholder box in Blender.
+- **A scaled operand container.** Whether an operand turned under a container scaled unevenly shows in Blender where
+  Roblox puts it.
+- **The clothing template on body meshes.** Whether a template lines up on Roblox's R15 and R6 body meshes in Blender
+  as Roblox draws it (read, not run), and how a `Shirt` and `Pants` on the torso are layered where both cover it.
