@@ -660,59 +660,58 @@ pub fn read_images(
     files
 }
 
-/// Whether two colours, sRGB, are one as `Color3uint8`s, each channel
-/// rounded to a byte.
-fn same_bytes(a: Vec3, b: Vec3) -> bool {
-    a.iter()
-        .zip(&b)
-        .all(|(a, b)| (a * 255.0).round() == (b * 255.0).round())
-}
-
 /// Reads a material's colour into an instance's colour property, where it
-/// disagrees with the generic value: a `Color3uint8` by its bytes, a
-/// `Color3` within float32 noise of the linear value the writer wrote, or of
-/// 1 for a channel past 1, as Blender clamps it, and unclamped.
+/// disagrees with the generic value, channel by channel: a channel that
+/// agrees keeps its generic value and one that doesn't takes the
+/// material's. A `Color3uint8`'s channel agrees by its byte; a `Color3`'s
+/// within float32 noise of the linear value the writer wrote, or of 1 where
+/// that is past 1, as Blender clamps it, so a tint past 1 survives an edit
+/// to another channel. A `Color3` is read unclamped.
 pub fn read_colour(
     database: &ReflectionDatabase,
     instance: &mut Instance,
     property: &str,
     linear_colour: Vec3,
 ) {
-    let native = linear_colour.map(srgb);
-    let generic = colour_of(
-        database,
-        &instance.class,
-        instance.properties.get(&property.into()),
-        property,
-    );
-    match instance.properties.get(&property.into()) {
-        Some(Variant::Color3(_)) => {
-            // Blender's Base Color stops at 1, so a tint past 1 that comes
-            // back at 1 is the tint.
-            if linear_colour.iter().zip(&generic).all(|(a, b)| {
-                let written = linear(*b);
-                native::agree_number(*a, written)
-                    || (written > 1.0 && native::agree_number(*a, 1.0))
-            }) {
-                return;
-            }
-            let [r, g, b] = native.map(|channel| channel as f32);
-            instance
-                .properties
-                .insert(property.into(), Variant::Color3(Color3::new(r, g, b)));
+    let value = instance
+        .properties
+        .get(&property.into())
+        .cloned()
+        .or_else(|| default_of(database, &instance.class, property));
+    let generic = colour_of(database, &instance.class, value.as_ref(), property);
+    let is_color3 = matches!(value, Some(Variant::Color3(_)));
+    let native = if is_color3 {
+        linear_colour.map(srgb)
+    } else {
+        linear_colour.map(|channel| srgb(channel).min(1.0))
+    };
+    let agrees: [bool; 3] = std::array::from_fn(|axis| {
+        if is_color3 {
+            let written = linear(generic[axis]);
+            native::agree_number(linear_colour[axis], written)
+                || (written > 1.0 && native::agree_number(linear_colour[axis], 1.0))
+        } else {
+            (native[axis] * 255.0).round() == (generic[axis] * 255.0).round()
         }
-        _ => {
-            let native = native.map(|channel| channel.min(1.0));
-            if same_bytes(native, generic) {
-                return;
-            }
-            let [r, g, b] = native.map(|channel| (channel * 255.0).round() as u8);
-            instance.properties.insert(
-                property.into(),
-                Variant::Color3uint8(Color3uint8::new(r, g, b)),
-            );
-        }
+    });
+    if agrees.iter().all(|&agrees| agrees) {
+        return;
     }
+    let colour: Vec3 = std::array::from_fn(|axis| {
+        if agrees[axis] {
+            generic[axis]
+        } else {
+            native[axis]
+        }
+    });
+    let value = if is_color3 {
+        let [r, g, b] = colour.map(|channel| channel as f32);
+        Variant::Color3(Color3::new(r, g, b))
+    } else {
+        let [r, g, b] = colour.map(|channel| (channel * 255.0).round() as u8);
+        Variant::Color3uint8(Color3uint8::new(r, g, b))
+    };
+    instance.properties.insert(property.into(), value);
 }
 
 /// Reads a material's transparency into an instance's `Transparency`, where

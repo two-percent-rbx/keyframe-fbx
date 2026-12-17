@@ -1120,6 +1120,35 @@ fn a_part_s_colour_and_material_survive_blender() {
     assert_same(&dom, model, &tree);
 }
 
+/// Blender's script: the `Sticker` material's Base Color green set to 0.
+const STICKER_GREEN_OFF: &str = r#"
+for node in bpy.data.materials["Sticker"].node_tree.nodes:
+    if node.type == 'BSDF_PRINCIPLED':
+        colour = list(node.inputs["Base Color"].default_value)
+        colour[1] = 0.0
+        node.inputs["Base Color"].default_value = colour
+"#;
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn a_tint_past_one_survives_an_edit_to_another_channel_in_blender() {
+    let (dom, model, assets) = carded();
+    let again = through_blender_embedding(
+        &tree_to_fbx(&dom, &[model], &assets).unwrap(),
+        STICKER_GREEN_OFF,
+    );
+    let tree = fbx_to_tree(&again, &BTreeMap::new(), "unused").unwrap();
+    let sticker = found(tree.dom(), tree.roots()[0], "Sticker");
+    assert_eq!(
+        sticker.properties.get(&"Color3".into()),
+        Some(&Variant::Color3(Color3::new(2.0, 0.0, 1.0)))
+    );
+    assert_eq!(
+        sticker.properties.get(&"Transparency".into()),
+        Some(&Variant::Float32(0.5))
+    );
+}
+
 #[test]
 #[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
 fn a_surface_appearance_s_maps_survive_blender() {
@@ -1295,6 +1324,25 @@ fn a_tint_past_one_comes_back_as_it_was() {
         sticker.properties.get(&"Color3".into()),
         Some(&Variant::Color3(Color3::new(2.0, 0.25, 1.0)))
     );
+}
+
+#[test]
+fn a_tint_past_one_survives_an_edit_to_another_channel() {
+    let (dom, model, assets) = carded();
+    // Red as written, past 1, and as Blender writes it back, clamped to 1.
+    for red in [looks::linear(2.0), 1.0] {
+        let tree = edited_with(&dom, &[model], &assets, |nodes| {
+            let colour = property(material(nodes, "Sticker"), "DiffuseColor");
+            colour.props[4] = Value::F64(red);
+            colour.props[5] = Value::F64(0.0);
+        });
+        let sticker = found(tree.dom(), tree.roots()[0], "Sticker");
+        assert_eq!(
+            sticker.properties.get(&"Color3".into()),
+            Some(&Variant::Color3(Color3::new(2.0, 0.0, 1.0))),
+            "{red}"
+        );
+    }
 }
 
 #[test]

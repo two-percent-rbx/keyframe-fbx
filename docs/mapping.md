@@ -716,7 +716,8 @@ asked for (decision, from building slice 4: Roblox draws a `SurfaceAppearance` o
 material is in the slots of the meshes it covers, which such an instance has none of).
 
 Coming back, a look's `DiffuseColor` is the part's `Color` and its `TransparencyFactor` its `Transparency` where they
-disagree with the generic values (a `Color3uint8` compared by its bytes), as a place is. A look is the first material in
+disagree with the generic values (a `Color3uint8` compared by its bytes, channel by channel, a channel that agrees
+keeping its generic value), as a place is. A look is the first material in
 the mesh's slots with no `roblox_class`; a mesh with none keeps its generic values.
 
 `Material` (the enum) and `MaterialVariant` (a name; the variant itself lives in `MaterialService`) are generic
@@ -787,8 +788,11 @@ file.
 
 **What a `Decal` or `Texture` holds beyond its images** (read, the database: 728's `Decal` also serialises `Color3`,
 `Transparency`, `UVOffset`, `UVScale`, `Rotation`, `ZIndex` and `AutoLocalize`). `Color3` is the card's material colour
-(`DiffuseColor`, unclamped: a tint past 1 is written past 1, and compared in linear space coming back; Blender's Base
-Color stops at 1, so a tint past 1 that comes back at 1 is kept, and Blender can't set one) and `Transparency` its
+(`DiffuseColor`, unclamped: a tint past 1 is written past 1, and compared in linear space coming back, channel by
+channel, each channel that agrees keeping its generic value; Blender's Base Color stops at 1, so a channel past 1 that
+comes back at 1 is kept, through an edit to another channel too, and Blender can't set one. So lowering a channel past
+1 to exactly 1 in Blender can't be seen, as Blender stores Base Color capped at 1 either way; anything below 1 is seen)
+and `Transparency` its
 `TransparencyFactor`; `UVOffset`, `UVScale` and `Rotation` are the card's UVs, as
 a `Texture`'s tiling is (on top of it, for a `Texture`). Each is also a generic property, and coming back each is native
 where it disagrees (a colour or alpha edited in Blender; the UVs are the card's geometry, which is ignored, so those

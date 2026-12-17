@@ -100,7 +100,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `FileMesh` or `SpecialMesh` of a mesh file, is a card with its images. Each
   image given is embedded once, its URI and SHA-256 moved into `roblox_ids`
   with any paired older id. `fbx_to_tree` reads colours back where they
-  changed and gives each image the FBX holds as a file, `is_unchanged` by its
+  changed, channel by channel, so a `Decal`'s tint past 1 survives an edit to
+  another channel in Blender, and gives each image the FBX holds as a file, `is_unchanged` by its
   SHA-256, an image removed in Blender leaving its property empty; it reads
   the files beside the FBX it is handed, by file name only. An image the
   FBX names without its bytes, as Blender's exports without Embed Textures
