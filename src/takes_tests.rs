@@ -558,3 +558,272 @@ fn an_unedited_take_gives_back_the_stored_sequence_byte_for_byte() {
     );
     let _ = takes::SEQUENCE;
 }
+
+/// Imports the FBX, runs the edit and exports every action as a take, with
+/// `docs/conversion.md`'s Fixture settings for the bake.
+const TAKES_TRIP: &str = r#"
+import bpy, sys
+source, destination = sys.argv[sys.argv.index("--") + 1:][:2]
+bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.ops.import_scene.fbx(filepath=source, use_custom_props=True)
+def action(name):
+    found = [action for action in bpy.data.actions if action.name.endswith("|" + name)]
+    assert len(found) == 1, [action.name for action in bpy.data.actions]
+    return found[0]
+def curves(action):
+    return [curve for layer in action.layers for strip in layer.strips
+            for bag in strip.channelbags for curve in bag.fcurves]
+EDIT
+bpy.ops.export_scene.fbx(filepath=destination, use_custom_props=True,
+    bake_anim_use_all_actions=True, bake_anim_use_nla_strips=False,
+    bake_anim_simplify_factor=0.000001, bake_anim_step=1.0,
+    bake_anim_force_startend_keying=True)
+"#;
+
+/// The FBX after a trip through Blender that runs `edit` before exporting.
+fn through_blender_takes(fbx: &[u8], edit: &str) -> Vec<u8> {
+    let folder = tempfile::tempdir().unwrap();
+    let script = folder.path().join("takes.py");
+    let source = folder.path().join("tree.fbx");
+    let destination = folder.path().join("tree_again.fbx");
+    std::fs::write(&script, TAKES_TRIP.replace("EDIT", edit)).unwrap();
+    std::fs::write(&source, fbx).unwrap();
+    run_blender(&script, &[&source, &destination]);
+    std::fs::read(destination).unwrap()
+}
+
+fn run_blender(script: &std::path::Path, arguments: &[&std::path::Path]) -> String {
+    let output = std::process::Command::new(super::tree_tests::blender())
+        .args([
+            "--background",
+            "--factory-startup",
+            "--disable-autoexec",
+            "--python-exit-code",
+            "1",
+            "--python",
+        ])
+        .arg(script)
+        .arg("--")
+        .args(arguments)
+        .output()
+        .expect("Blender runs; set BLENDER to its path");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert!(
+        output.status.success(),
+        "Blender failed:\n{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    stdout
+}
+
+fn several() -> (WeakDom, Ref) {
+    rig(vec![
+        sequence("Walk", &WALK),
+        marked("Wave"),
+        sequence("Combo", &WALK),
+        sequence("Combo", &WAVE),
+    ])
+}
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn several_takes_come_back_whole_from_two_trips_through_blender() {
+    let (dom, model) = several();
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    let once = through_blender_takes(&fbx, "");
+    assert_eq!(take_names(&once).len(), 4, "{:?}", take_names(&once));
+    assert_same(
+        &dom,
+        model,
+        &fbx_to_tree(&once, &BTreeMap::new(), "unused").unwrap(),
+    );
+    let twice = through_blender_takes(&once, "");
+    assert_same(
+        &dom,
+        model,
+        &fbx_to_tree(&twice, &BTreeMap::new(), "unused").unwrap(),
+    );
+}
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn a_take_edited_in_blender_comes_back_fitted_with_its_markers() {
+    let (dom, model) = several();
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    // A key of the waist moved, in the middle of the clip.
+    let edit = r#"
+moved = 0
+for curve in curves(action("Wave")):
+    if "UpperTorso" in curve.data_path and "rotation" in curve.data_path and curve.array_index == 1:
+        points = curve.keyframe_points
+        points[len(points) // 2].co[1] += 0.2
+        curve.update()
+        moved += 1
+assert moved == 1, moved
+"#;
+    let tree = fbx_to_tree(
+        &through_blender_takes(&fbx, edit),
+        &BTreeMap::new(),
+        "unused",
+    )
+    .unwrap();
+    let root = tree.roots()[0];
+    let found = tree.dom();
+    let wave = sequence_named(found, root, "Wave");
+    assert_eq!(wave.len(), 1);
+    let expected = sequence_named(&dom, model, "Wave")[0];
+    assert!(!differences(&dom, expected, found, wave[0]).is_empty());
+    let keyframes: Vec<&rbx_dom_weak::Instance> = found
+        .get_by_ref(wave[0])
+        .unwrap()
+        .children()
+        .iter()
+        .map(|&child| found.get_by_ref(child).unwrap())
+        .collect();
+    let at = |time: f32| {
+        keyframes
+            .iter()
+            .find(|keyframe| {
+                matches!(keyframe.properties.get(&"Time".into()),
+                    Some(Variant::Float32(found)) if (found - time).abs() < 0.001)
+            })
+            .unwrap_or_else(|| panic!("no keyframe at {time}"))
+    };
+    let markers: Vec<&str> = at(0.05)
+        .children()
+        .iter()
+        .map(|&child| found.get_by_ref(child).unwrap())
+        .filter(|child| child.class == "KeyframeMarker")
+        .map(|child| child.name.as_str())
+        .collect();
+    assert_eq!(markers, ["Hit"]);
+    assert_eq!(at(0.2).name, "Swing");
+    // The other takes come back whole.
+    for (name, index) in [("Walk", 0), ("Combo", 0), ("Combo", 1)] {
+        let expected = sequence_named(&dom, model, name)[index];
+        let back = sequence_named(found, root, name)[index];
+        let differences = differences(&dom, expected, found, back);
+        assert!(differences.is_empty(), "{}", differences.join("\n"));
+    }
+}
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn an_action_renamed_in_blender_is_matched() {
+    let (dom, model) = several();
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    let edit = r#"
+action("Walk").name = "Strut"
+"#;
+    let again = through_blender_takes(&fbx, edit);
+    assert!(
+        take_names(&again)
+            .iter()
+            .any(|name| name.ends_with("|Strut"))
+    );
+    assert_same(
+        &dom,
+        model,
+        &fbx_to_tree(&again, &BTreeMap::new(), "unused").unwrap(),
+    );
+    // Renamed and edited, the one take left: the sequence takes its name.
+    let edit = r#"
+walk = action("Walk")
+walk.name = "Strut"
+for curve in curves(walk):
+    if "LowerTorso" in curve.data_path and "rotation" in curve.data_path and curve.array_index == 1:
+        points = curve.keyframe_points
+        points[len(points) // 2].co[1] += 0.2
+        curve.update()
+"#;
+    let (dom, model) = rig(vec![sequence("Walk", &WALK), marked("Wave")]);
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    let tree = fbx_to_tree(
+        &through_blender_takes(&fbx, edit),
+        &BTreeMap::new(),
+        "unused",
+    )
+    .unwrap();
+    let root = tree.roots()[0];
+    assert_eq!(sequence_named(tree.dom(), root, "Walk").len(), 0);
+    assert_eq!(sequence_named(tree.dom(), root, "Strut").len(), 1);
+    let expected = sequence_named(&dom, model, "Wave")[0];
+    let back = sequence_named(tree.dom(), root, "Wave")[0];
+    assert!(differences(&dom, expected, tree.dom(), back).is_empty());
+}
+
+/// Each bone's head in Blender's world, against the root's, of each
+/// armature the file imports as.
+const BONE_HEADS: &str = r#"
+import bpy, sys, json
+source, destination = sys.argv[sys.argv.index("--") + 1:][:2]
+bpy.ops.wm.read_factory_settings(use_empty=True)
+bpy.ops.import_scene.fbx(filepath=source, use_custom_props=True)
+heads = {}
+for armature in [ob for ob in bpy.data.objects if ob.type == "ARMATURE"]:
+    for bone in armature.data.bones:
+        heads[bone.name] = list(armature.matrix_world @ bone.head_local)
+with open(destination, "w") as file:
+    json.dump(heads, file)
+"#;
+
+fn bone_heads(fbx: &[u8]) -> BTreeMap<String, [f64; 3]> {
+    let folder = tempfile::tempdir().unwrap();
+    let script = folder.path().join("heads.py");
+    let source = folder.path().join("file.fbx");
+    let destination = folder.path().join("heads.json");
+    std::fs::write(&script, BONE_HEADS).unwrap();
+    std::fs::write(&source, fbx).unwrap();
+    run_blender(&script, &[&source, &destination]);
+    serde_json::from_slice(&std::fs::read(destination).unwrap()).unwrap()
+}
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn a_clip_and_its_model_face_the_same_way_in_blender() {
+    let (dom, model) = rig(vec![]);
+    let tree = bone_heads(&tree_to_fbx(&dom, &[model], &Assets::new()).unwrap());
+    let mut skeleton = super::Skeleton::new();
+    skeleton
+        .add_rig(include_bytes!("../rigs/R15.rbxmx"), None)
+        .unwrap();
+    let (clip_dom, clip_model) = rig(vec![sequence("Walk", &WALK)]);
+    let walk = sequence_named(&clip_dom, clip_model, "Walk")[0];
+    let clip = super::keyframe_sequence_to_fbx(
+        &model::write_binary(&clip_dom, &[walk]).unwrap(),
+        &skeleton,
+    )
+    .unwrap();
+    let clip = bone_heads(&clip);
+    let from_root = |heads: &BTreeMap<String, [f64; 3]>, name: &str| {
+        let root = heads["HumanoidRootPart"];
+        let head = heads[name];
+        [0, 1, 2].map(|axis| head[axis] - root[axis])
+    };
+    // The left hand is on Blender's +X, the head up, each the same in both.
+    for name in ["LeftHand", "RightFoot", "Head", "UpperTorso"] {
+        let (a, b) = (from_root(&tree, name), from_root(&clip, name));
+        let apart = (0..3)
+            .map(|axis| (a[axis] - b[axis]).abs())
+            .fold(0.0, f64::max);
+        assert!(
+            apart < 0.001,
+            "{name}: {a:?} in the model, {b:?} in the clip"
+        );
+    }
+    let hand = from_root(&tree, "LeftHand");
+    assert!(hand[0] > 1.0, "{hand:?}");
+}
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn several_takes_come_back_whole_through_blender_s_default_export() {
+    let (dom, model) = several();
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    let once = super::tree_tests::through_blender(&fbx);
+    assert_same(
+        &dom,
+        model,
+        &fbx_to_tree(&once, &BTreeMap::new(), "unused").unwrap(),
+    );
+}
