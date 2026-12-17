@@ -723,6 +723,100 @@ fn a_bone_moved_comes_back_moved_with_its_record() {
     assert_skins(&dom, model, &assets, tree, &["LowerTorso"], &[]);
 }
 
+/// That the skinned body came back with its waist's bone `rise` studs up,
+/// as a move in edit mode leaves it: the waist's `C0` and `C1` both moved
+/// with the bone, every part and `Bone` where it was, and each skin's
+/// record of the upper torso moved with its bind, the others as they were.
+fn assert_waist_raised(dom: &WeakDom, model: Ref, assets: &Assets, tree: Tree, rise: f64) {
+    let root = tree.roots()[0];
+    let waist = ["UpperTorso", "Waist"];
+    for property in ["C0", "C1"] {
+        let (offset, angle) = turn_between(
+            &cframe_named(dom, model, &waist, property),
+            &cframe_named(tree.dom(), root, &waist, property),
+        );
+        let wanted = [0.0, rise, 0.0];
+        assert!(
+            (0..3).all(|axis| (offset[axis] - wanted[axis]).abs() < 1e-4),
+            "{property}: {offset:?}"
+        );
+        assert!(angle < 1e-4, "{property}: {angle}");
+    }
+    let cframe_of = super::parts_tests::cframe_of;
+    for path in [
+        &["HumanoidRootPart"][..],
+        &["LowerTorso"],
+        &["UpperTorso"],
+        &["Badge"],
+        &["LowerTorso", "Tail"],
+        &["LowerTorso", "Tail", "TailTip"],
+    ] {
+        assert!(
+            super::parts_tests::near(
+                &cframe_of(tree.dom(), root, path),
+                &cframe_of(dom, model, path)
+            ),
+            "{path:?}"
+        );
+    }
+    for (name, given) in [
+        ("LowerTorso", lower_torso_mesh()),
+        ("UpperTorso", upper_torso_mesh()),
+    ] {
+        let file = tree
+            .files()
+            .iter()
+            .find(|file| tree.dom().get_by_ref(file.instance).unwrap().name == name)
+            .unwrap();
+        let skin = mesh_file::read(&file.bytes).unwrap().skin.unwrap();
+        let given = mesh_file::read(&given).unwrap();
+        let space = super::native::file_space(&given, size_of(dom, model, name).map(|v| v as f32));
+        for (bone, was) in skin.bones.iter().zip(&given.skin.as_ref().unwrap().bones) {
+            assert_eq!(bone.name, was.name);
+            let record = super::native::record_frame(&was.cframe, &space);
+            let lift = if bone.name == "UpperTorso" { rise } else { 0.0 };
+            for axis in 0..3 {
+                let moved = if axis == 1 { lift } else { 0.0 };
+                assert!(
+                    (f64::from(bone.cframe[9 + axis]) - record.position[axis] - moved).abs() < 1e-4,
+                    "{name}'s {}: {:?} {:?}",
+                    bone.name,
+                    bone.cframe,
+                    record.position
+                );
+            }
+        }
+    }
+    assert_skins(dom, model, assets, tree, &["LowerTorso", "UpperTorso"], &[]);
+}
+
+#[test]
+fn a_skinned_part_s_joint_bone_moved_comes_back_as_its_joint_s_rest() {
+    let (dom, model, assets) = skinned_body();
+    // The waist's bone and its binds 0.3 studs along Blender's Z, Roblox's
+    // Y, as a move in edit mode makes them; the meshes stay.
+    let tree = edited(&dom, model, &assets, |nodes| {
+        for mesh in ["LowerTorso", "UpperTorso"] {
+            let Value::F64Array(link) = values(cluster(nodes, mesh, "UpperTorso"), "TransformLink")
+            else {
+                panic!("a matrix is doubles")
+            };
+            link[13] += 0.3;
+        }
+        let id = model_id(nodes, "UpperTorso", "LimbNode");
+        let bone = section(nodes, "Objects")
+            .iter_mut()
+            .find(|node| node.name == "Model" && id_of(node) == id)
+            .unwrap();
+        let translation = super::tree_tests::property(bone, "Lcl Translation");
+        let Value::F64(y) = &mut translation.props[5] else {
+            panic!("a translation is doubles")
+        };
+        *y += 0.3;
+    });
+    assert_waist_raised(&dom, model, &assets, tree, 0.3);
+}
+
 #[test]
 fn a_take_on_bones_plays_on_the_skin_s_armature_and_comes_back() {
     let (dom, model, assets) = skinned_body_with(Some(swing()));
@@ -835,6 +929,45 @@ fn a_bone_moved_in_blender_comes_back_moved_with_its_record() {
         }
     }
     assert_skins(&dom, model, &assets, tree, &["LowerTorso"], &[]);
+}
+
+/// Moves the waist's bone, the upper torso's, 0.3 studs up in edit mode,
+/// which leaves the skinned parts where they were, and exports on frame 10.
+const WAIST_RAISED: &str = r#"
+body = bpy.data.objects["Body"]
+bpy.context.view_layer.objects.active = body
+bpy.ops.object.mode_set(mode="EDIT")
+bone = body.data.edit_bones["UpperTorso"]
+bone.head.z += 0.3
+bone.tail.z += 0.3
+bpy.ops.object.mode_set(mode="OBJECT")
+bpy.context.scene.frame_set(10)
+"#;
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn a_skinned_part_s_joint_bone_moved_in_blender_comes_back_as_its_joint_s_rest() {
+    let (dom, model, assets) = skinned_body();
+    let fbx = tree_to_fbx(&dom, &[model], &assets).unwrap();
+    let again = super::parts_tests::through_blender_with(&fbx, WAIST_RAISED);
+    let tree = fbx_to_tree(&again, &BTreeMap::new(), "unused").unwrap();
+    assert_waist_raised(&dom, model, &assets, tree, 0.3);
+}
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn a_skinned_part_s_joint_bone_moved_in_blender_on_an_animated_body_comes_back() {
+    use super::{parts_tests::through_blender_with, takes_tests::through_blender_takes};
+    let (dom, model, assets) = skinned_body_with(Some(swing()));
+    let fbx = tree_to_fbx(&dom, &[model], &assets).unwrap();
+    for (what, again) in [
+        ("takes' export", through_blender_takes(&fbx, WAIST_RAISED)),
+        ("default export", through_blender_with(&fbx, WAIST_RAISED)),
+    ] {
+        println!("{what}");
+        let tree = fbx_to_tree(&again, &BTreeMap::new(), "unused").unwrap();
+        assert_waist_raised(&dom, model, &assets, tree, 0.3);
+    }
 }
 
 /// Gives the first three vertices of the lower torso wholly to the tail's
