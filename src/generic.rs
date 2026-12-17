@@ -1,0 +1,1419 @@
+//! The generic layer of `docs/mapping.md`: every instance of a tree as an
+//! FBX empty at its place, carrying its class, its name and every property
+//! as custom properties, and back. Slice 1 of the mapping, which has no
+//! native layer yet.
+
+use super::{
+    encoding::{self, Custom, Raw, Type},
+    export::{model, model_template, object_name, p, properties, vector},
+    math::{self, Frame},
+    model as model_file, names,
+    scene::{Kind, Objects},
+    schema::{self, Known, Schema},
+    to_model::{self, BLENDER_TO_ROBLOX, CENTIMETRES_PER_STUD, HALF_TURN_Y},
+    writer::{self, Node, Value},
+};
+use anyhow::{Context, bail, ensure};
+use log::warn;
+use rbx_dom_weak::{
+    Instance, InstanceBuilder, Ustr, WeakDom,
+    types::{Attributes, CFrame, Ref, Tags, Variant},
+};
+use rbx_reflection::{PropertyMigration, ReflectionDatabase};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+pub const CLASS: &str = "roblox_class";
+pub const ID: &str = "roblox_id";
+const NAME: &str = "roblox_name";
+const PARENT: &str = "roblox_parent";
+const ORDER: &str = "roblox_order";
+const DATABASE: &str = "roblox_database";
+const SCHEMA: &str = "roblox_schema";
+const TAGS: &str = "roblox_tags";
+const TYPES: &str = "roblox_types";
+const ATTRIBUTES: &str = "roblox_attributes";
+const PROPERTIES: &str = "roblox_properties";
+/// Custom properties named so are settings, never properties or attributes.
+const SETTING_PREFIX: &str = "roblox_";
+/// The longest custom property name Blender keeps.
+const CUSTOM_NAME_LIMIT: usize = 63;
+/// The ids an instance loses where it gives up its `roblox_id` to another.
+const OWN_IDS: [&str; 2] = ["UniqueId", "HistoryId"];
+
+/// The kinds of instance that have a place (`docs/mapping.md`, Places).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// A part's `CFrame`, in the world.
+    Part,
+    /// A `Model`'s `WorldPivotData`, in the world; none is the origin.
+    Model,
+    /// An `Attachment`'s or `Bone`'s `CFrame`, on its parent.
+    Attachment,
+}
+
+fn place_of(database: &ReflectionDatabase, class: &str) -> Option<Place> {
+    if schema::is_a(database, class, "BasePart") {
+        Some(Place::Part)
+    } else if schema::is_a(database, class, "Model") {
+        Some(Place::Model)
+    } else if schema::is_a(database, class, "Attachment") {
+        Some(Place::Attachment)
+    } else {
+        None
+    }
+}
+
+fn is_part(database: &ReflectionDatabase, class: &str) -> bool {
+    schema::is_a(database, class, "BasePart")
+}
+
+/// The frame a CFrame stands for: a position that isn't finite is the
+/// origin, and a matrix that isn't a turn no turn.
+fn sanitised(cframe: &CFrame) -> Frame {
+    let frame = model_file::frame_of(cframe);
+    let is_finite = |values: &[f64]| values.iter().all(|value| value.is_finite());
+    let rotation =
+        if is_finite(frame.rotation.as_flattened()) && math::determinant(&frame.rotation) > 0.0 {
+            math::rotation_of(&frame.rotation).unwrap_or(math::IDENTITY)
+        } else {
+            math::IDENTITY
+        };
+    Frame {
+        rotation,
+        position: if is_finite(&frame.position) {
+            frame.position
+        } else {
+            [0.0; 3]
+        },
+    }
+}
+
+/// An instance's place, in the world for a part or a model and on its
+/// parent for an attachment, from its generic value.
+fn generic_place(place: Place, value: Option<&Variant>) -> Frame {
+    match (place, value) {
+        (Place::Part | Place::Attachment, Some(Variant::CFrame(cframe))) => sanitised(cframe),
+        (Place::Model, Some(Variant::OptionalCFrame(Some(cframe)))) => sanitised(cframe),
+        _ => Frame::IDENTITY,
+    }
+}
+
+/// A place in the world, an attachment's on its parent's world given.
+/// Places are compared in the world, so that an attachment's is as noisy as
+/// its part's.
+fn in_world(place: Place, frame: &Frame, parent_world: &Frame) -> Frame {
+    match place {
+        Place::Attachment => parent_world.mul(frame),
+        Place::Part | Place::Model => *frame,
+    }
+}
+
+fn place_property(place: Place) -> &'static str {
+    match place {
+        Place::Part | Place::Attachment => "CFrame",
+        Place::Model => "WorldPivotData",
+    }
+}
+
+/// A frame in Roblox's world as the file's, which is Y up as Roblox's is but
+/// turned half a turn about Y, and whose objects' own axes are Blender's
+/// (see `to_model`'s `frame`). A stud is a unit of the file.
+fn to_file(frame: &Frame) -> Frame {
+    Frame {
+        rotation: math::mul(
+            &HALF_TURN_Y,
+            &math::mul(&frame.rotation, &BLENDER_TO_ROBLOX),
+        ),
+        position: math::mul_vec(&HALF_TURN_Y, &frame.position),
+    }
+}
+
+/// Whether two places are one within float32 noise: each coordinate within
+/// four float32 steps at the size of the largest, and their turns within
+/// 0.000005 radians (`docs/mapping.md`, Conflicts).
+fn agree(a: &Frame, b: &Frame) -> bool {
+    let largest = a
+        .position
+        .iter()
+        .chain(&b.position)
+        .fold(0.0f64, |largest, value| largest.max(value.abs())) as f32;
+    let step = f64::from(largest.next_up() - largest);
+    let is_near = a
+        .position
+        .iter()
+        .zip(&b.position)
+        .all(|(a, b)| (a - b).abs() <= 4.0 * step);
+    let turn = math::mul(&math::transpose(&a.rotation), &b.rotation);
+    let sine = math::length(&[
+        turn[2][1] - turn[1][2],
+        turn[0][2] - turn[2][0],
+        turn[1][0] - turn[0][1],
+    ]) / 2.0;
+    let cosine = (turn[0][0] + turn[1][1] + turn[2][2] - 1.0) / 2.0;
+    is_near && sine.atan2(cosine).abs() <= 0.000_005
+}
+
+/// Where the Ref names an instance outside the tree, its path from the
+/// `DataModel` (`docs/mapping.md`, Refs).
+fn outside_path(dom: &WeakDom, referent: Ref) -> Option<String> {
+    let escape = |name: &str| {
+        let mut escaped = String::with_capacity(name.len());
+        for char in name.chars() {
+            if matches!(char, '\\' | '/' | '#') {
+                escaped.push('\\');
+            }
+            escaped.push(char);
+        }
+        escaped
+    };
+    let mut segments = Vec::new();
+    let mut at = referent;
+    while at != dom.root_ref() {
+        let instance = dom.get_by_ref(at)?;
+        let parent = dom.get_by_ref(instance.parent())?;
+        let namesakes: Vec<Ref> = parent
+            .children()
+            .iter()
+            .copied()
+            .filter(|&child| {
+                dom.get_by_ref(child)
+                    .is_some_and(|c| c.name == instance.name)
+            })
+            .collect();
+        let mut segment = escape(&instance.name);
+        if namesakes.len() > 1 {
+            let place = namesakes.iter().position(|&child| child == at).unwrap_or(0);
+            segment.push_str(&format!("#{}", place + 1));
+        }
+        segments.push(segment);
+        at = instance.parent();
+    }
+    segments.reverse();
+    Some(format!("/{}", segments.join("/")))
+}
+
+/// The type the rules for a custom property with no `roblox_types` entry
+/// read an attribute as, from its value and its name.
+fn inferred_type(name: &str, raw: &Raw) -> anyhow::Result<Type> {
+    Ok(match raw {
+        Raw::Int(value) if to_model::is_bool_name(name) => match value {
+            0 | 1 => Type::BOOL,
+            other => bail!("is named as a bool but holds {other}, not 0 or 1"),
+        },
+        Raw::Int(_) | Raw::Double(_) => Type::FLOAT64,
+        Raw::Vector(_) if to_model::is_colour_name(name) => Type::COLOR3,
+        Raw::Vector(_) => Type::VECTOR3,
+        Raw::Text(_) => Type::BINARY_STRING,
+    })
+}
+
+/// A type in `roblox_types` or `roblox_attributes`: a variant's name, or one
+/// of the names `to-model` takes.
+fn attribute_type(name: &str) -> Option<Type> {
+    match name {
+        "bool" => Some(Type::BOOL),
+        "number" => Some(Type::FLOAT64),
+        "string" => Some(Type::STRING),
+        _ => Type::parse(name),
+    }
+}
+
+/// An attribute's custom property, and its type where the rules for an
+/// untyped one would read it as another (`docs/mapping.md`, Attributes).
+fn attribute_custom(
+    name: &str,
+    value: &Variant,
+    database: &ReflectionDatabase,
+) -> anyhow::Result<(Custom, Option<Type>)> {
+    let ty = Type::of_value(value)?;
+    if let Variant::BinaryString(bytes) = value {
+        // Untyped text reads as the BinaryString of its bytes, as a file
+        // stores an attribute's string; other bytes are base64, typed.
+        return Ok(match std::str::from_utf8(bytes.as_ref()) {
+            Ok(text) => (Custom::Text(text.to_owned()), None),
+            Err(_) => (
+                encoding::encode(value, None, database, &|_| String::new())?,
+                Some(ty),
+            ),
+        });
+    }
+    let custom = encoding::encode(value, None, database, &|_| String::new())?;
+    let raw = match &custom {
+        Custom::Text(text) => Raw::Text(text.clone()),
+        Custom::Int(value) => Raw::Int(i64::from(*value)),
+        Custom::Double(value) => Raw::Double(*value),
+        Custom::Vector(values) => Raw::Vector(*values),
+    };
+    let inferred = inferred_type(name, &raw).ok();
+    let entry = (inferred.as_ref() != Some(&ty)).then_some(ty);
+    Ok((custom, entry))
+}
+
+fn custom_property(name: &str, custom: Custom) -> Node {
+    match custom {
+        Custom::Text(text) => p(name, "KString", "", "A+U", vec![text.as_str().into()]),
+        Custom::Int(value) => p(name, "int", "Integer", "A+U", vec![value.into()]),
+        Custom::Double(value) => p(name, "double", "Number", "A+U", vec![value.into()]),
+        Custom::Vector(values) => p(name, "Vector", "", "A+U", vector(&values)),
+    }
+}
+
+/// An instance of the tree, in the order of the writer's walk.
+struct Walked {
+    referent: Ref,
+    parent: Option<usize>,
+    /// Its place among its siblings, or among the roots for a root.
+    order: usize,
+    root: usize,
+}
+
+/// The FBX of the tree under `roots`, every instance an empty, written with
+/// the reflection database `database`.
+pub fn write(
+    dom: &WeakDom,
+    roots: &[Ref],
+    database: &ReflectionDatabase,
+) -> anyhow::Result<Vec<u8>> {
+    Ok(writer::write(&nodes(dom, roots, database)?))
+}
+
+pub fn nodes(
+    dom: &WeakDom,
+    roots: &[Ref],
+    database: &ReflectionDatabase,
+) -> anyhow::Result<Vec<Node>> {
+    ensure!(!roots.is_empty(), "No instance to export");
+    let mut walked: Vec<Walked> = Vec::new();
+    let mut index_of: HashMap<Ref, usize> = HashMap::new();
+    for (root_index, &root) in roots.iter().enumerate() {
+        let mut stack = vec![(root, None, root_index)];
+        while let Some((referent, parent, order)) = stack.pop() {
+            let instance = dom
+                .get_by_ref(referent)
+                .context("A root to export isn't in the tree")?;
+            if index_of.insert(referent, walked.len()).is_some() {
+                bail!(
+                    "{} is under another root to export, so it would be exported twice",
+                    instance.name
+                );
+            }
+            let index = walked.len();
+            walked.push(Walked {
+                referent,
+                parent,
+                order,
+                root: root_index,
+            });
+            for (order, &child) in instance.children().iter().enumerate().rev() {
+                stack.push((child, Some(index), order));
+            }
+        }
+    }
+    let instance = |index: usize| dom.get_by_ref(walked[index].referent).unwrap();
+
+    let node_names: Vec<String> = (0..walked.len())
+        .map(|index| names::node_name(&instance(index).name))
+        .collect();
+    let mut name_counts: HashMap<&str, usize> = HashMap::new();
+    for name in &node_names {
+        *name_counts.entry(name.as_str()).or_default() += 1;
+    }
+
+    let refs = |referent: Ref| -> String {
+        if let Some(&index) = index_of.get(&referent) {
+            return format!("#{}", index + 1);
+        }
+        match outside_path(dom, referent) {
+            Some(path) => {
+                warn!("A Ref names {path}, which is outside the tree");
+                path
+            }
+            None => {
+                warn!(
+                    "A Ref names an instance that isn't in the tree's DOM, so it's written as none"
+                );
+                String::new()
+            }
+        }
+    };
+
+    // Each node's place in Roblox's world, and its transform in the file on
+    // its parent's.
+    let mut worlds: Vec<Frame> = Vec::with_capacity(walked.len());
+    let mut file_worlds: Vec<Frame> = Vec::with_capacity(walked.len());
+    let mut locals: Vec<Frame> = Vec::with_capacity(walked.len());
+    for (index, walk) in walked.iter().enumerate() {
+        let instance = instance(index);
+        let parent = walk.parent;
+        let parent_world = parent.map_or(Frame::IDENTITY, |parent| worlds[parent]);
+        let parent_file = parent.map_or(Frame::IDENTITY, |parent| file_worlds[parent]);
+        let place = place_of(database, &instance.class);
+        let Some(place) = place else {
+            worlds.push(parent_world);
+            file_worlds.push(parent_file);
+            locals.push(Frame::IDENTITY);
+            continue;
+        };
+        let value = instance.properties.get(&Ustr::from(place_property(place)));
+        let generic = generic_place(place, value);
+        let world = match place {
+            Place::Attachment => parent_world.mul(&generic),
+            Place::Part | Place::Model => generic,
+        };
+        let file_world = to_file(&world);
+        worlds.push(world);
+        locals.push(parent_file.inverse().mul(&file_world));
+        file_worlds.push(file_world);
+    }
+
+    let mut schemas: Vec<Schema> = vec![Schema::new(); roots.len()];
+    let mut next_id = 1000i64;
+    let mut new_id = || {
+        next_id += 1;
+        next_id
+    };
+    let mut objects = Vec::new();
+    let mut connections = Vec::new();
+    let mut fbx_ids = Vec::with_capacity(walked.len());
+    for (index, walk) in walked.iter().enumerate() {
+        let instance = instance(index);
+        let class = instance.class.as_str();
+        let path = &instance.name;
+        schemas[walk.root]
+            .entry(class.to_owned())
+            .or_insert_with(|| schema::serialised(database, class));
+
+        let mut customs: Vec<(String, Custom)> = vec![
+            (CLASS.to_owned(), Custom::Text(class.to_owned())),
+            (ID.to_owned(), Custom::Int(i32::try_from(index + 1)?)),
+            (ORDER.to_owned(), Custom::Int(i32::try_from(walk.order)?)),
+        ];
+        if names::is_changed_by_blender(&instance.name, name_counts[node_names[index].as_str()] > 1)
+        {
+            customs.push((NAME.to_owned(), Custom::Text(instance.name.clone())));
+        }
+        // The reader hangs a part from the nearest instance above it that is
+        // no part where it has no roblox_parent, as the native layer hangs a
+        // part's mesh.
+        if let Some(parent) = walk.parent
+            && is_part(database, class)
+            && is_part(database, &instance_of(dom, &walked, parent).class)
+        {
+            customs.push((PARENT.to_owned(), Custom::Int(i32::try_from(parent + 1)?)));
+        }
+
+        let mut unknown: Vec<[String; 3]> = Vec::new();
+        let mut keys: Vec<&Ustr> = instance.properties.keys().collect();
+        keys.sort();
+        for key in keys {
+            let value = &instance.properties[key];
+            match key.as_str() {
+                "Name" => continue,
+                "Tags" => {
+                    if let Variant::Tags(tags) = value
+                        && !tags.is_empty()
+                    {
+                        customs.push((
+                            TAGS.to_owned(),
+                            Custom::Text(encoding::write_list(tags.iter())),
+                        ));
+                    }
+                    continue;
+                }
+                "Attributes" => {
+                    if let Variant::Attributes(attributes) = value {
+                        write_attributes(class, attributes, database, &mut customs)
+                            .with_context(|| format!("Failed to write {path}'s attributes"))?;
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            let failed = || format!("Failed to write {path}'s {key}");
+            match schema::lookup(database, class, key) {
+                Known::Serialised { name, ty } if ty.holds(value) => {
+                    let enum_name = match &ty {
+                        Type::Enum(name) => name.as_deref(),
+                        Type::Value(_) => None,
+                    };
+                    let custom =
+                        encoding::encode(value, enum_name, database, &refs).with_context(failed)?;
+                    customs.push((name.to_owned(), custom));
+                }
+                Known::Migrates(_) | Known::NotSerialised => warn!(
+                    "{path}'s {key} is left out: it's a property of {class} that isn't in a file, \
+                     as rbx_binary doesn't write it"
+                ),
+                // A property the database doesn't know, or of another type
+                // than the database's, is a property of its own type.
+                Known::Serialised { .. } | Known::Unknown => {
+                    let ty = Type::of_value(value).with_context(failed)?;
+                    let text = encoding::encode(value, None, database, &refs)
+                        .with_context(failed)?
+                        .into_text();
+                    unknown.push([key.to_string(), ty.name(), text]);
+                }
+            }
+        }
+        if !unknown.is_empty() {
+            customs.push((
+                PROPERTIES.to_owned(),
+                Custom::Text(encoding::write_items(unknown)),
+            ));
+        }
+
+        let model_id = new_id();
+        let attribute_id = new_id();
+        fbx_ids.push(model_id);
+        let local = &locals[index];
+        let mut props = vec![
+            p(
+                "Lcl Translation",
+                "Lcl Translation",
+                "",
+                "A",
+                vector(&local.position),
+            ),
+            p(
+                "Lcl Rotation",
+                "Lcl Rotation",
+                "",
+                "A",
+                vector(&math::euler_xyz(&local.rotation, None)),
+            ),
+            p("Lcl Scaling", "Lcl Scaling", "", "A", vector(&[1.0; 3])),
+            p(
+                "DefaultAttributeIndex",
+                "int",
+                "Integer",
+                "",
+                vec![0i32.into()],
+            ),
+            p("InheritType", "enum", "", "", vec![1i32.into()]),
+        ];
+        // The root's settings are filled in once every instance under it
+        // has its class in the schema.
+        if walk.parent.is_none() {
+            customs.push((DATABASE.to_owned(), Custom::Text(schema::version(database))));
+            customs.push((SCHEMA.to_owned(), Custom::Text(String::new())));
+        }
+        customs.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+        props.extend(
+            customs
+                .into_iter()
+                .map(|(name, custom)| custom_property(&name, custom)),
+        );
+        objects.push(
+            Node::new(
+                "NodeAttribute",
+                vec![
+                    attribute_id.into(),
+                    object_name(&node_names[index], "NodeAttribute"),
+                    "Null".into(),
+                ],
+            )
+            .with(Node::new("TypeFlags", vec!["Null".into()])),
+        );
+        objects.push(model(model_id, &node_names[index], "Null", props));
+        let parent_id = walk.parent.map_or(0, |parent| fbx_ids[parent]);
+        connections.push(connection(model_id, parent_id));
+        connections.push(connection(attribute_id, model_id));
+    }
+
+    // Each root's schema, in place of the empty one.
+    for (index, walk) in walked.iter().enumerate() {
+        if walk.parent.is_some() {
+            continue;
+        }
+        let text = schema::write(&schemas[walk.root]);
+        let model = &mut objects[index * 2 + 1];
+        let list = model
+            .children
+            .iter_mut()
+            .find(|child| child.name == "Properties70")
+            .expect("a model has its properties");
+        let entry = list
+            .children
+            .iter_mut()
+            .find(|child| matches!(child.props.first(), Some(Value::String(name)) if name == SCHEMA.as_bytes()))
+            .expect("a root has its schema");
+        entry.props[4] = text.as_str().into();
+    }
+
+    Ok(file_nodes(walked.len(), objects, connections))
+}
+
+fn instance_of<'a>(dom: &'a WeakDom, walked: &[Walked], index: usize) -> &'a Instance {
+    dom.get_by_ref(walked[index].referent).unwrap()
+}
+
+fn connection(child: i64, parent: i64) -> Node {
+    Node::new("C", vec!["OO".into(), child.into(), parent.into()])
+}
+
+fn write_attributes(
+    class: &str,
+    attributes: &Attributes,
+    database: &ReflectionDatabase,
+    customs: &mut Vec<(String, Custom)>,
+) -> anyhow::Result<()> {
+    let mut types = Vec::new();
+    let mut listed: Vec<[String; 3]> = Vec::new();
+    let mut entries: Vec<(&String, &Variant)> = attributes.iter().collect();
+    entries.sort_by(|a, b| a.0.cmp(b.0));
+    for (name, value) in entries {
+        let failed = || format!("Failed to write the attribute {name}");
+        let is_own = to_model::is_attribute_name(name)
+            && !name.starts_with(SETTING_PREFIX)
+            && name.len() <= CUSTOM_NAME_LIMIT
+            && matches!(schema::lookup(database, class, name), Known::Unknown);
+        if !is_own {
+            let ty = Type::of_value(value).with_context(failed)?;
+            let text = encoding::encode(value, None, database, &|_| String::new())
+                .with_context(failed)?
+                .into_text();
+            listed.push([name.clone(), ty.name(), text]);
+            continue;
+        }
+        let (custom, entry) = attribute_custom(name, value, database).with_context(failed)?;
+        if let Some(ty) = entry {
+            types.push(format!("{name}: {}", ty.name()));
+        }
+        customs.push((name.clone(), custom));
+    }
+    if !types.is_empty() {
+        customs.push((TYPES.to_owned(), Custom::Text(types.join(", "))));
+    }
+    if !listed.is_empty() {
+        customs.push((
+            ATTRIBUTES.to_owned(),
+            Custom::Text(encoding::write_items(listed)),
+        ));
+    }
+    Ok(())
+}
+
+/// The file's top-level nodes around its objects, as Blender writes them.
+fn file_nodes(count: usize, objects: Vec<Node>, connections: Vec<Node>) -> Vec<Node> {
+    let int = |name: &str, value: i32| p(name, "int", "Integer", "", vec![value.into()]);
+    let object_type = |name: &str, count: usize| {
+        Node::new("ObjectType", vec![name.into()])
+            .with(Node::new("Count", vec![(count as i32).into()]))
+    };
+    let definitions = Node::new("Definitions", vec![])
+        .with(Node::new("Version", vec![100i32.into()]))
+        .with(Node::new("Count", vec![((1 + 2 * count) as i32).into()]))
+        .with(object_type("GlobalSettings", 1))
+        .with(object_type("NodeAttribute", count))
+        .with(
+            object_type("Model", count)
+                .with(Node::new("PropertyTemplate", vec!["FbxNode".into()]).with(model_template())),
+        );
+    // No version, so that a release doesn't change the bytes of every FBX.
+    let creator = "rbx-fbx";
+    let studs = CENTIMETRES_PER_STUD;
+    vec![
+        Node::new("FBXHeaderExtension", vec![])
+            .with(Node::new("FBXHeaderVersion", vec![1003i32.into()]))
+            .with(Node::new(
+                "FBXVersion",
+                vec![(writer::VERSION as i32).into()],
+            ))
+            .with(Node::new("EncryptionType", vec![0i32.into()]))
+            .with(
+                Node::new("CreationTimeStamp", vec![]).with_children(
+                    [
+                        ("Version", 1000),
+                        ("Year", 1970),
+                        ("Month", 1),
+                        ("Day", 1),
+                        ("Hour", 10),
+                        ("Minute", 0),
+                        ("Second", 0),
+                        ("Millisecond", 0),
+                    ]
+                    .map(|(name, value)| Node::new(name, vec![Value::I32(value)])),
+                ),
+            )
+            .with(Node::new("Creator", vec![creator.into()])),
+        Node::new("FileId", vec![Value::Raw(writer::FILE_ID.to_vec())]),
+        Node::new("CreationTime", vec![writer::CREATION_TIME.into()]),
+        Node::new("Creator", vec![creator.into()]),
+        Node::new("GlobalSettings", vec![])
+            .with(Node::new("Version", vec![1000i32.into()]))
+            .with(properties(vec![
+                int("UpAxis", 1),
+                int("UpAxisSign", 1),
+                int("FrontAxis", 2),
+                int("FrontAxisSign", 1),
+                int("CoordAxis", 0),
+                int("CoordAxisSign", 1),
+                int("OriginalUpAxis", -1),
+                int("OriginalUpAxisSign", 1),
+                // A unit of the file is a stud, as a Blender unit is.
+                p(
+                    "UnitScaleFactor",
+                    "double",
+                    "Number",
+                    "",
+                    vec![studs.into()],
+                ),
+                p(
+                    "OriginalUnitScaleFactor",
+                    "double",
+                    "Number",
+                    "",
+                    vec![studs.into()],
+                ),
+            ])),
+        Node::new("Documents", vec![])
+            .with(Node::new("Count", vec![1i32.into()]))
+            .with(
+                Node::new(
+                    "Document",
+                    vec![1000i64.into(), "Scene".into(), "Scene".into()],
+                )
+                .with(properties(vec![p(
+                    "SourceObject",
+                    "object",
+                    "",
+                    "",
+                    vec![],
+                )]))
+                .with(Node::new("RootNode", vec![0i64.into()])),
+            ),
+        Node::new("References", vec![]),
+        definitions,
+        Node::new("Objects", vec![]).with_children(objects),
+        Node::new("Connections", vec![]).with_children(connections),
+        Node::new("Takes", vec![]).with(Node::new("Current", vec!["".into()])),
+    ]
+}
+
+/// A Ref that coming back named no node, for the caller to resolve.
+pub struct Unresolved {
+    pub instance: Ref,
+    pub property: String,
+    pub reference: String,
+}
+
+pub struct Read {
+    pub dom: WeakDom,
+    pub roots: Vec<Ref>,
+    pub unresolved: Vec<Unresolved>,
+}
+
+/// Whether the file holds a node of the generic layer.
+pub fn is_tree(objects: &Objects) -> bool {
+    objects.objects.iter().any(|object| {
+        object
+            .properties
+            .iter()
+            .any(|property| property.name == CLASS)
+    })
+}
+
+/// A root's `roblox_database` and `roblox_schema`.
+struct Root {
+    version: String,
+    numbers: Option<Vec<u32>>,
+    schema: Schema,
+}
+
+/// A node of the file, as the reader sees it.
+struct Info {
+    /// The class of the instance it stands for; `None` for a node that
+    /// stands for none.
+    class: Option<String>,
+    settings: BTreeMap<String, Raw>,
+    values: Vec<(String, Raw)>,
+}
+
+/// The tree an FBX of the generic layer holds, read with the reflection
+/// database `database`.
+pub fn read(scene: &Objects, database: &ReflectionDatabase) -> anyhow::Result<Read> {
+    let objects = &scene.objects;
+    let count = objects.len();
+    let studs = scene.unit_scale / CENTIMETRES_PER_STUD;
+
+    let mut infos = Vec::with_capacity(count);
+    for object in objects {
+        let mut settings = BTreeMap::new();
+        let mut values = Vec::new();
+        for property in &object.properties {
+            let Some(raw) = Raw::of(property) else {
+                warn!(
+                    "{}'s custom property {} is a {}, which rbx-fbx doesn't read, so it's left out",
+                    object.name, property.name, property.kind
+                );
+                continue;
+            };
+            if property.name.starts_with(SETTING_PREFIX) {
+                settings.insert(property.name.clone(), raw);
+            } else {
+                values.push((property.name.clone(), raw));
+            }
+        }
+        let class = match settings.get(CLASS) {
+            Some(raw) => {
+                let class = raw
+                    .text()
+                    .with_context(|| format!("{}'s {CLASS} is not text", object.name))?;
+                (!class.is_empty()).then(|| class.to_owned())
+            }
+            None => {
+                if object.kind != Kind::Bone || !object.name.ends_with("_end") {
+                    warn!(
+                        "{} has no {CLASS}, so it stands for no instance; what is under it is \
+                         under the instance above it",
+                        object.name
+                    );
+                }
+                None
+            }
+        };
+        infos.push(Info {
+            class,
+            settings,
+            values,
+        });
+    }
+
+    // Each node's root of the tree: the nearest node at or above it with a
+    // schema.
+    let mut roots: Vec<Root> = Vec::new();
+    let mut root_of_object: Vec<Option<usize>> = vec![None; count];
+    let mut root_index: HashMap<usize, usize> = HashMap::new();
+    for (index, info) in infos.iter().enumerate() {
+        let Some(raw) = info.settings.get(SCHEMA) else {
+            continue;
+        };
+        let text = raw
+            .text()
+            .with_context(|| format!("{}'s {SCHEMA} is not text", objects[index].name))?;
+        let version = info
+            .settings
+            .get(DATABASE)
+            .and_then(|raw| raw.text().ok())
+            .unwrap_or_default()
+            .to_owned();
+        root_index.insert(index, roots.len());
+        roots.push(Root {
+            numbers: schema::parse_version(&version),
+            version,
+            schema: schema::read(text)
+                .with_context(|| format!("Failed to read {}'s {SCHEMA}", objects[index].name))?,
+        });
+    }
+    for (index, root) in root_of_object.iter_mut().enumerate() {
+        let mut at = Some(index);
+        let mut depth = 0;
+        while let Some(object) = at {
+            if let Some(&found) = root_index.get(&object) {
+                *root = Some(found);
+                break;
+            }
+            depth += 1;
+            if depth > count {
+                break;
+            }
+            at = objects[object].parent;
+        }
+    }
+    let reader_version = schema::version(database);
+    let reader_numbers = schema::parse_version(&reader_version);
+    let versions: BTreeSet<&str> = roots
+        .iter()
+        .map(|root| root.version.as_str())
+        .filter(|version| *version != reader_version)
+        .collect();
+    for version in versions {
+        warn!(
+            "The FBX was written with the reflection database of Roblox {version} and is read \
+             with {reader_version}'s"
+        );
+    }
+
+    // Places, in Roblox's world.
+    let world = scene.world()?;
+    let worlds: Vec<Frame> = world
+        .rest
+        .iter()
+        .map(|affine| {
+            let affine = to_model::to_roblox(affine, studs);
+            let rotation = math::rotation_of(&affine.linear).unwrap_or(BLENDER_TO_ROBLOX);
+            Frame {
+                rotation: math::mul(&rotation, &math::transpose(&BLENDER_TO_ROBLOX)),
+                position: affine.translation,
+            }
+        })
+        .collect();
+    let is_instance = |index: usize| infos[index].class.is_some();
+    let class_of = |index: usize| infos[index].class.as_deref().unwrap_or_default();
+    let value_of = |index: usize, name: &str| {
+        infos[index]
+            .values
+            .iter()
+            .find(|(value_name, _)| value_name == name)
+            .map(|(_, raw)| raw)
+    };
+    let generic_value = |index: usize, place: Place| -> Option<Variant> {
+        let ty = match place {
+            Place::Part | Place::Attachment => Type::parse("CFrame"),
+            Place::Model => Type::parse("OptionalCFrame"),
+        }?;
+        let raw = value_of(index, place_property(place))?;
+        encoding::decode(raw, &ty, database, &mut |_| Ref::none()).ok()
+    };
+    // Whether a node is still where its instance's generic value puts it,
+    // its parent's world given.
+    let is_in_place = |index: usize, parent_world: &Frame| -> bool {
+        match place_of(database, class_of(index)) {
+            Some(place) => {
+                let generic = generic_place(place, generic_value(index, place).as_ref());
+                agree(&in_world(place, &generic, parent_world), &worlds[index])
+            }
+            None => agree(parent_world, &worlds[index]),
+        }
+    };
+    let fbx_parent_world = |index: usize| {
+        objects[index]
+            .parent
+            .map_or(Frame::IDENTITY, |parent| worlds[parent])
+    };
+
+    // Ids, each kept by one node.
+    let instances: Vec<usize> = (0..count).filter(|&index| is_instance(index)).collect();
+    let mut by_id: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
+    let mut given = Vec::new();
+    for &index in &instances {
+        match infos[index].settings.get(ID).map(Raw::int) {
+            Some(Ok(id)) if id > 0 => by_id.entry(id).or_default().push(index),
+            _ => given.push(index),
+        }
+    }
+    let name_order = |a: &usize, b: &usize| {
+        objects[*a]
+            .name
+            .as_bytes()
+            .cmp(objects[*b].name.as_bytes())
+            .then(a.cmp(b))
+    };
+    let mut lost_ids = BTreeSet::new();
+    let mut node_of_id: BTreeMap<i64, usize> = BTreeMap::new();
+    let highest = by_id.keys().last().copied().unwrap_or(0);
+    for (&id, nodes) in &by_id {
+        if let [only] = nodes[..] {
+            node_of_id.insert(id, only);
+            continue;
+        }
+        let in_place: Vec<usize> = nodes
+            .iter()
+            .copied()
+            .filter(|&index| is_in_place(index, &fbx_parent_world(index)))
+            .collect();
+        let pool = if in_place.is_empty() {
+            nodes.clone()
+        } else {
+            in_place
+        };
+        let keeper = *pool.iter().min_by(|a, b| name_order(a, b)).unwrap();
+        node_of_id.insert(id, keeper);
+        let others: Vec<usize> = nodes
+            .iter()
+            .copied()
+            .filter(|&index| index != keeper)
+            .collect();
+        warn!(
+            "The nodes {} have the id {id}, as a copy made in Blender has; {} keeps it, and the \
+             others are new instances",
+            nodes
+                .iter()
+                .map(|&index| objects[index].name.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+            objects[keeper].name
+        );
+        lost_ids.extend(others.iter().copied());
+        given.extend(others);
+    }
+    given.sort_by(name_order);
+    for (offset, &index) in given.iter().enumerate() {
+        node_of_id.insert(highest + 1 + offset as i64, index);
+    }
+
+    // Parents.
+    let fallback = |index: usize| -> Option<usize> {
+        let is_part_node = is_part(database, class_of(index));
+        let mut at = objects[index].parent;
+        let mut depth = 0;
+        while let Some(object) = at {
+            if is_instance(object) && !(is_part_node && is_part(database, class_of(object))) {
+                return Some(object);
+            }
+            depth += 1;
+            if depth > count {
+                return None;
+            }
+            at = objects[object].parent;
+        }
+        None
+    };
+    // Each node's parent by its roblox_parent: `Some(None)` for a root.
+    let mut declared: HashMap<usize, Option<usize>> = HashMap::new();
+    for &index in &instances {
+        let Some(raw) = infos[index].settings.get(PARENT) else {
+            continue;
+        };
+        match raw.int() {
+            Ok(0) => {
+                declared.insert(index, None);
+            }
+            Ok(id) => match node_of_id.get(&id) {
+                Some(&parent) => {
+                    declared.insert(index, Some(parent));
+                }
+                None => warn!(
+                    "{}'s {PARENT} is {id}, which no node has, so it's under the instance above it",
+                    objects[index].name
+                ),
+            },
+            Err(error) => warn!("{}'s {PARENT} {error}", objects[index].name),
+        }
+    }
+    let mut parents: HashMap<usize, Option<usize>> = HashMap::new();
+    loop {
+        for &index in &instances {
+            parents.insert(
+                index,
+                match declared.get(&index) {
+                    Some(parent) => *parent,
+                    None => fallback(index),
+                },
+            );
+        }
+        let mut in_circle = BTreeSet::new();
+        for &start in &instances {
+            let mut path = vec![start];
+            let mut at = parents[&start];
+            while let Some(parent) = at {
+                if let Some(position) = path.iter().position(|&seen| seen == parent) {
+                    in_circle.extend(path[position..].iter().copied());
+                    break;
+                }
+                if path.len() > count {
+                    break;
+                }
+                path.push(parent);
+                at = parents[&parent];
+            }
+        }
+        if in_circle.is_empty() {
+            break;
+        }
+        let mut is_changed = false;
+        for &index in &in_circle {
+            if declared.remove(&index).is_some() {
+                is_changed = true;
+                warn!(
+                    "{}'s {PARENT} makes a circle of parents, so it's under the instance above it",
+                    objects[index].name
+                );
+            }
+        }
+        if !is_changed {
+            bail!(
+                "The nodes {} are each other's parents",
+                in_circle
+                    .iter()
+                    .map(|&index| objects[index].name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+    }
+
+    // Names and order.
+    let name_of = |index: usize| -> String {
+        let name = &objects[index].name;
+        match infos[index].settings.get(NAME).map(Raw::text) {
+            Some(Ok(roblox_name)) if names::is_made_by_blender(name, roblox_name) => {
+                roblox_name.to_owned()
+            }
+            _ => name.clone(),
+        }
+    };
+    let order_of = |index: usize| -> i64 {
+        infos[index]
+            .settings
+            .get(ORDER)
+            .and_then(|raw| raw.int().ok())
+            .unwrap_or(i64::MAX)
+    };
+    let mut children: HashMap<Option<usize>, Vec<usize>> = HashMap::new();
+    for &index in &instances {
+        children.entry(parents[&index]).or_default().push(index);
+    }
+    let names: HashMap<usize, String> = instances
+        .iter()
+        .map(|&index| (index, name_of(index)))
+        .collect();
+    for siblings in children.values_mut() {
+        siblings.sort_by(|a, b| {
+            order_of(*a)
+                .cmp(&order_of(*b))
+                .then(names[a].as_bytes().cmp(names[b].as_bytes()))
+                .then(a.cmp(b))
+        });
+    }
+
+    let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+    let mut referents: HashMap<usize, Ref> = HashMap::new();
+    let mut tree_roots = Vec::new();
+    let mut stack: Vec<(usize, Ref)> = children
+        .get(&None)
+        .map(|roots| {
+            roots
+                .iter()
+                .rev()
+                .map(|&index| (index, dom.root_ref()))
+                .collect()
+        })
+        .unwrap_or_default();
+    while let Some((index, parent)) = stack.pop() {
+        let referent = dom.insert(
+            parent,
+            InstanceBuilder::new(class_of(index)).with_name(names[&index].as_str()),
+        );
+        if parent == dom.root_ref() {
+            tree_roots.push(referent);
+        }
+        referents.insert(index, referent);
+        if let Some(below) = children.get(&Some(index)) {
+            stack.extend(below.iter().rev().map(|&child| (child, referent)));
+        }
+    }
+
+    // Properties.
+    let mut unresolved = Vec::new();
+    for &index in &instances {
+        let referent = referents[&index];
+        let class = class_of(index);
+        let name = &names[&index];
+        let root = root_of_object[index].map(|root| &roots[root]);
+        let writer_numbers = root.and_then(|root| root.numbers.clone());
+        let is_writer_newer = match (&writer_numbers, &reader_numbers) {
+            (Some(writer), Some(reader)) => writer > reader,
+            _ => false,
+        };
+        let listed = |property: &str| -> Option<&Type> {
+            root.and_then(|root| root.schema.get(class)?.get(property))
+                .or_else(|| {
+                    roots
+                        .iter()
+                        .find_map(|root| root.schema.get(class)?.get(property))
+                })
+        };
+        let is_class_listed = roots.iter().any(|root| root.schema.contains_key(class));
+
+        let mut found_refs: Vec<(String, String)> = Vec::new();
+        let mut resolve = |property: &str, text: &str| -> Ref {
+            if let Some(id) = text.strip_prefix('#').and_then(|id| id.parse::<i64>().ok())
+                && let Some(node) = node_of_id.get(&id)
+                && let Some(&found) = referents.get(node)
+            {
+                return found;
+            }
+            found_refs.push((property.to_owned(), text.to_owned()));
+            Ref::none()
+        };
+
+        let mut values: BTreeMap<Ustr, Variant> = BTreeMap::new();
+        let mut migrations: Vec<(&PropertyMigration, Variant)> = Vec::new();
+        let mut attributes = Attributes::new();
+        let mut attribute_raws: Vec<(&String, &Raw)> = Vec::new();
+        for (property, raw) in &infos[index].values {
+            let failed = || format!("Failed to read {name}'s {property}");
+            if schema::SET_APART.contains(&property.as_str()) {
+                warn!(
+                    "{name}'s custom property {property} is left out: rbx-fbx sets {property} itself"
+                );
+                continue;
+            }
+            if let Some(ty) = listed(property) {
+                let value = match encoding::decode(raw, ty, database, &mut |text| {
+                    resolve(property, text)
+                }) {
+                    Ok(value) => value,
+                    Err(error) if matches!(ty, Type::Enum(_)) => {
+                        warn!("{name}'s {property} is left out: {error:#}");
+                        continue;
+                    }
+                    Err(error) => return Err(error).with_context(failed),
+                };
+                place_value(
+                    database,
+                    class,
+                    property,
+                    value,
+                    Some(is_writer_newer),
+                    &root.map_or_else(String::new, |root| root.version.clone()),
+                    &reader_version,
+                    name,
+                    &mut values,
+                    &mut migrations,
+                );
+                continue;
+            }
+            match schema::lookup(database, class, property) {
+                Known::Serialised {
+                    name: canonical,
+                    ty,
+                } if !is_class_listed => {
+                    let value =
+                        encoding::decode(raw, &ty, database, &mut |text| resolve(property, text))
+                            .with_context(failed)?;
+                    values.insert(Ustr::from(canonical), value);
+                }
+                Known::Serialised { .. } => {
+                    warn!(
+                        "{name}'s custom property {property} is an attribute, as the database it \
+                         was written with has no such property of {class}, and {reader_version}'s \
+                         has"
+                    );
+                    attribute_raws.push((property, raw));
+                }
+                Known::Migrates(_) | Known::NotSerialised => bail!(
+                    "{name}'s custom property {property} is named after a property of {class} that \
+                     isn't in a file, which a custom property can't set"
+                ),
+                Known::Unknown => attribute_raws.push((property, raw)),
+            }
+        }
+
+        if let Some(raw) = infos[index].settings.get(PROPERTIES) {
+            let text = raw
+                .text()
+                .with_context(|| format!("{name}'s {PROPERTIES} is not text"))?;
+            for fields in encoding::read_items(text) {
+                let [property, ty, value] = &fields[..] else {
+                    bail!("{name}'s {PROPERTIES} has an item that is not name;Type;value");
+                };
+                let ty = Type::parse(ty).with_context(|| {
+                    format!("{name}'s {PROPERTIES} gives {property} the type {ty:?}")
+                })?;
+                let value =
+                    encoding::decode(&Raw::Text(value.clone()), &ty, database, &mut |text| {
+                        resolve(property, text)
+                    })
+                    .with_context(|| format!("Failed to read {name}'s {property}"))?;
+                place_value(
+                    database,
+                    class,
+                    property,
+                    value,
+                    None,
+                    "",
+                    &reader_version,
+                    name,
+                    &mut values,
+                    &mut migrations,
+                );
+            }
+        }
+
+        let types = attribute_types(infos[index].settings.get(TYPES))
+            .with_context(|| format!("Failed to read {name}'s {TYPES}"))?;
+        for (attribute, raw) in attribute_raws {
+            if !to_model::is_attribute_name(attribute) {
+                warn!(
+                    "{name}'s custom property {attribute:?} is no attribute name, so it's left out"
+                );
+                continue;
+            }
+            let failed = || format!("Failed to read {name}'s attribute {attribute}");
+            let value = match types.get(attribute.as_str()) {
+                Some(ty) => encoding::decode(raw, ty, database, &mut |_| Ref::none())
+                    .with_context(failed)?,
+                None => match (inferred_type(attribute, raw).with_context(failed)?, raw) {
+                    (ty, Raw::Text(text)) if ty == Type::BINARY_STRING => {
+                        Variant::BinaryString(text.as_bytes().to_vec().into())
+                    }
+                    (ty, raw) => encoding::decode(raw, &ty, database, &mut |_| Ref::none())
+                        .with_context(failed)?,
+                },
+            };
+            attributes.insert(attribute.clone(), value);
+        }
+        if let Some(raw) = infos[index].settings.get(ATTRIBUTES) {
+            let text = raw
+                .text()
+                .with_context(|| format!("{name}'s {ATTRIBUTES} is not text"))?;
+            for fields in encoding::read_items(text) {
+                let [attribute, ty, value] = &fields[..] else {
+                    bail!("{name}'s {ATTRIBUTES} has an item that is not name;Type;value");
+                };
+                let ty = attribute_type(ty).with_context(|| {
+                    format!("{name}'s {ATTRIBUTES} gives {attribute} the type {ty:?}")
+                })?;
+                let value = encoding::decode(&Raw::Text(value.clone()), &ty, database, &mut |_| {
+                    Ref::none()
+                })
+                .with_context(|| format!("Failed to read {name}'s attribute {attribute}"))?;
+                attributes.insert(attribute.clone(), value);
+            }
+        }
+        if !attributes.is_empty() {
+            values.insert(Ustr::from("Attributes"), Variant::Attributes(attributes));
+        }
+        if let Some(raw) = infos[index].settings.get(TAGS) {
+            let text = raw
+                .text()
+                .with_context(|| format!("{name}'s {TAGS} is not text"))?;
+            let tags = encoding::read_list(text);
+            if !tags.is_empty() {
+                values.insert(Ustr::from("Tags"), Variant::Tags(Tags::from(tags)));
+            }
+        }
+
+        for (migration, value) in migrations {
+            match migration.perform(&value) {
+                Ok(migrated) => {
+                    for &target in migration.new_property_names() {
+                        values
+                            .entry(Ustr::from(target))
+                            .or_insert_with(|| migrated.clone());
+                    }
+                }
+                Err(error) => warn!("{name}'s property couldn't be migrated: {error}"),
+            }
+        }
+
+        if lost_ids.contains(&index) {
+            for own in OWN_IDS {
+                values.remove(&Ustr::from(own));
+            }
+        }
+
+        // The native form: the node's place.
+        if let Some(place) = place_of(database, class) {
+            let property = Ustr::from(place_property(place));
+            let generic = generic_place(place, values.get(&property));
+            let parent_world = parents[&index].map_or(Frame::IDENTITY, |parent| worlds[parent]);
+            if !agree(&in_world(place, &generic, &parent_world), &worlds[index]) {
+                let native = match place {
+                    Place::Attachment => parent_world.inverse().mul(&worlds[index]),
+                    Place::Part | Place::Model => worlds[index],
+                };
+                let cframe = to_model::cframe(&native);
+                values.insert(
+                    property,
+                    match place {
+                        Place::Model => Variant::OptionalCFrame(Some(cframe)),
+                        Place::Part | Place::Attachment => Variant::CFrame(cframe),
+                    },
+                );
+            }
+        }
+
+        // Every property the database writes, from its default where the
+        // node has none.
+        if let Some(descriptor) = schema::class(database, class) {
+            for property in schema::serialised(database, class).into_keys() {
+                let key = Ustr::from(property.as_str());
+                if values.contains_key(&key) {
+                    continue;
+                }
+                if let Some(default) = database.find_default_property(descriptor, &property) {
+                    values.insert(key, default.clone());
+                }
+            }
+        }
+
+        let instance = dom.get_by_ref_mut(referent).unwrap();
+        instance.properties.extend(values);
+        unresolved.extend(found_refs.into_iter().map(|(property, reference)| {
+            warn!(
+                "{name}'s {property} names {reference}, which isn't in the FBX, so it's left empty"
+            );
+            Unresolved {
+                instance: referent,
+                property,
+                reference,
+            }
+        }));
+    }
+
+    Ok(Read {
+        dom,
+        roots: tree_roots,
+        unresolved,
+    })
+}
+
+/// A `roblox_types` list, `name: Type` pairs split by commas.
+fn attribute_types(raw: Option<&Raw>) -> anyhow::Result<BTreeMap<String, Type>> {
+    let mut types = BTreeMap::new();
+    let Some(raw) = raw else {
+        return Ok(types);
+    };
+    for entry in raw
+        .text()?
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+    {
+        let Some((name, ty)) = entry.split_once(':') else {
+            bail!("{entry:?} is not \"name: Type\"");
+        };
+        let (name, ty) = (name.trim(), ty.trim());
+        let ty = attribute_type(ty).with_context(|| format!("{ty:?} is no type"))?;
+        types.insert(name.to_owned(), ty);
+    }
+    Ok(types)
+}
+
+/// Puts a property the writer listed, or carried in `roblox_properties`
+/// (where `is_writer_newer` is `None`), where the reader's database says it
+/// goes (`docs/mapping.md`, Database versions).
+#[allow(clippy::too_many_arguments)]
+fn place_value<'db>(
+    database: &'db ReflectionDatabase<'db>,
+    class: &str,
+    property: &str,
+    value: Variant,
+    is_writer_newer: Option<bool>,
+    writer_version: &str,
+    reader_version: &str,
+    name: &str,
+    values: &mut BTreeMap<Ustr, Variant>,
+    migrations: &mut Vec<(&'db PropertyMigration<'db>, Variant)>,
+) {
+    match schema::lookup(database, class, property) {
+        Known::Serialised {
+            name: canonical, ..
+        } => {
+            values.insert(Ustr::from(canonical), value);
+        }
+        Known::Migrates(migration) => migrations.push((migration, value)),
+        Known::NotSerialised => warn!(
+            "{name}'s {property} is left out: {reader_version}'s database doesn't write it in a file"
+        ),
+        Known::Unknown => match is_writer_newer {
+            Some(false) => warn!(
+                "{name}'s {property} is left out: Roblox {writer_version}'s database has it and \
+                 {reader_version}'s has removed it"
+            ),
+            Some(true) => {
+                warn!(
+                    "{name}'s {property} is kept as a property {reader_version}'s database doesn't \
+                     know, from Roblox {writer_version}'s"
+                );
+                values.insert(Ustr::from(property), value);
+            }
+            None => {
+                values.insert(Ustr::from(property), value);
+            }
+        },
+    }
+}

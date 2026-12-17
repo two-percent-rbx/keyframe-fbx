@@ -59,6 +59,7 @@ mod compare;
 mod encoding;
 mod export;
 mod fit;
+mod generic;
 mod geometry;
 mod math;
 mod mesh;
@@ -70,6 +71,7 @@ mod scene;
 mod schema;
 mod sequence;
 mod to_model;
+mod tree;
 mod writer;
 
 pub use compare::{
@@ -80,6 +82,10 @@ use fit::{Blend, Easing, Easings, Samples};
 use math::{Mat3, Vec3};
 use scene::{Interpolation, Scene, TICKS_PER_SECOND};
 use std::collections::{BTreeMap, BTreeSet};
+pub use tree::{
+    AssetKey, AssetKind, AssetRequest, Assets, Tree, TreeFile, UnresolvedRef, assets_needed,
+    fbx_files_needed, fbx_to_tree, tree_to_fbx,
+};
 
 /// The longest clip converted, an hour.
 const MAX_SECONDS: f64 = 3600.0;

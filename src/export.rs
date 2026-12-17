@@ -158,22 +158,22 @@ fn tick(frame: usize, rate: u32) -> i64 {
 }
 
 /// A `P` node of a `Properties70`.
-fn p(name: &str, kind: &str, label: &str, flags: &str, values: Vec<Value>) -> Node {
+pub(super) fn p(name: &str, kind: &str, label: &str, flags: &str, values: Vec<Value>) -> Node {
     let mut props: Vec<Value> = vec![name.into(), kind.into(), label.into(), flags.into()];
     props.extend(values);
     Node::new("P", props)
 }
 
-fn vector(values: &Vec3) -> Vec<Value> {
+pub(super) fn vector(values: &Vec3) -> Vec<Value> {
     values.iter().map(|&value| Value::F64(value)).collect()
 }
 
-fn properties(children: Vec<Node>) -> Node {
+pub(super) fn properties(children: Vec<Node>) -> Node {
     Node::new("Properties70", vec![]).with_children(children)
 }
 
 /// An object's name and class as FBX holds them, `name\0\x01class`.
-fn object_name(name: &str, class: &str) -> Value {
+pub(super) fn object_name(name: &str, class: &str) -> Value {
     let mut bytes = name.as_bytes().to_vec();
     bytes.extend_from_slice(b"\x00\x01");
     bytes.extend_from_slice(class.as_bytes());
@@ -181,7 +181,7 @@ fn object_name(name: &str, class: &str) -> Value {
 }
 
 /// The `FbxNode` template's defaults that importers fall back on.
-fn model_template() -> Node {
+pub(super) fn model_template() -> Node {
     let zero = || vector(&[0.0; 3]);
     let off = || vec![Value::I32(0)];
     properties(vec![
@@ -228,7 +228,7 @@ fn model_template() -> Node {
     ])
 }
 
-fn model(id: i64, name: &str, kind: &str, props: Vec<Node>) -> Node {
+pub(super) fn model(id: i64, name: &str, kind: &str, props: Vec<Node>) -> Node {
     Node::new(
         "Model",
         vec![id.into(), object_name(name, "Model"), kind.into()],
