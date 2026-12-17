@@ -8,6 +8,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- A model is read and written with the reflection database the library
+  bundles, handed to `rbx_binary` and `rbx_xml`, never a local one from
+  `RBX_DATABASE` or `~/.rbxreflection`.
 - The crate, its library and its command are renamed from `keyframe-fbx` to
   `rbx-fbx` (`keyframe_fbx` to `rbx_fbx`), as they will convert more than
   keyframes: rigged models are next. An exported FBX names `rbx-fbx` as its
@@ -38,3 +41,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `WorldPivotData` is compared.
 - `docs/mapping.md`, the design for converting any Roblox instance tree to an
   FBX scene and back, which the converter is to be built to in slices.
+- The generic layer, slice 1 of `docs/mapping.md`: `tree_to_fbx` writes any
+  Roblox instance tree as an FBX Blender reads, every instance an empty at its
+  place with its class, id, name, order, every property, its attributes and
+  its tags as custom properties, and `fbx_to_tree` reads it back, through a
+  Blender import and export too. Each root carries the reflection database's
+  version and the properties it serialises, so a reader with another
+  database migrates or keeps them as `rbx_binary` would. A file without
+  `roblox_class`, such as a clip or today's models, converts as before. With
+  it `assets_needed`, `fbx_files_needed`, `Assets`, `Tree`, `TreeFile` and
+  `UnresolvedRef`.
+- `compare_models` takes an infinity or a NaN as the same as itself.

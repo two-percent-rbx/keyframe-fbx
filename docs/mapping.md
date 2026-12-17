@@ -1,8 +1,8 @@
 # Roblox and FBX: the mapping
 
 What rbx-fbx is for: a Roblox instance tree in, an FBX scene out, and back, with nothing a Roblox instance carries left
-behind. This is a design. Apart from the rows marked as built today, none of it is code yet; Slices says in what order
-it is built.
+behind. This is a design, built in the slices Slices lists: slice 1, the generic layer, is built (`src/generic.rs`,
+`src/tree.rs`), and of the rest only the rows marked as built today are code.
 
 The rules in [`conversion.md`](conversion.md) are the parts of this that exist: KeyframeSequence to FBX and back (the
 clip rules) and FBX to model (Models). This document builds on them. Where it changes one of their rules it says so, and
@@ -23,7 +23,7 @@ Words used here:
 
 | Roblox | FBX | Back in Roblox | Today |
 |---|---|---|---|
-| any instance | a node; an empty (`Null`) when its class has no native form; `roblox_class`, `roblox_id`, its name and every property as custom properties | the same instance | no |
+| any instance | a node; an empty (`Null`) when its class has no native form; `roblox_class`, `roblox_id`, its name and every property as custom properties | the same instance | `tree_to_fbx`, `fbx_to_tree`: every instance an empty (slice 1) |
 | `Model`, `Folder`, `Tool`, `Accessory` | an empty; a `Model` at its `WorldPivotData` | the same | `to-model` makes the `Model` |
 | `MeshPart` | a mesh, from the mesh file the caller supplies for its `MeshContent` | `MeshPart`, a new `.mesh` file where the mesh changed | `to-model` |
 | `Part` (`Block`, `Ball`, `Cylinder`, `Wedge`, `CornerWedge`), `WedgePart`, `CornerWedgePart`, `TrussPart` | a generated mesh, `roblox_class` and `Shape` | the class, sized from the mesh's bounds, its geometry ignored; a `MeshPart` once `roblox_class` is deleted | no |
@@ -38,9 +38,9 @@ Words used here:
 | `SurfaceAppearance` | the part's FBX material, an image per map | `SurfaceAppearance`, image files | no |
 | a part's `Color`, `Transparency`, `TextureContent` | the part's material: its colour, alpha and base colour image | the same | `to-model` (`Color`) |
 | `Decal`, `Texture`, `Shirt`, `Pants`, `ShirtGraphic`, `MaterialVariant`, `TerrainDetail`, `ParticleEmitter`, `Beam`, `Trail`, `SpecialMesh` | a card (a mesh for `SpecialMesh`) with its images | the same, image files | no |
-| `Humanoid`, scripts, values, lights, sounds, GUIs and every other class | an empty with custom properties | the same | no |
-| attributes | a custom property each | attributes | `to-model` |
-| tags | `roblox_tags` | tags | no |
+| `Humanoid`, scripts, values, lights, sounds, GUIs and every other class | an empty with custom properties | the same | `tree_to_fbx`, `fbx_to_tree` |
+| attributes | a custom property each | attributes | `to-model`, `tree_to_fbx`, `fbx_to_tree` |
+| tags | `roblox_tags` | tags | `tree_to_fbx`, `fbx_to_tree` |
 
 ## The generic layer
 
@@ -52,14 +52,14 @@ layer); any other is an empty, at its place where it has one (see Places). Each 
 | `roblox_class` | `KString` | the `ClassName`; empty for a node that stands for no instance (see Containers) | always |
 | `roblox_id` | `int` | the instance's id in the file, from 1 (see Ids) | always |
 | `roblox_name` | `KString` | the instance's `Name` | where Blender would change the node's name (see Names); always on a joint's bone |
-| `roblox_parent` | `int` | the id of the instance's parent, 0 for none | where the parent isn't the instance of the node's FBX parent |
+| `roblox_parent` | `int` | the id of the instance's parent, 0 for none | where the parent isn't the instance of the node's FBX parent, or is a part and the instance a part (see Parents, order and containers) |
 | `roblox_order` | `int` | the instance's place among its siblings, from 0 | always |
 | `roblox_database` | `KString` | the reflection database's version, `0.728.0.7280895` | on each root |
 | `roblox_schema` | `KString` | the properties that database serialises for each class under the root, and their types (see Database versions) | on each root |
 | `roblox_tags` | `KString` | the instance's tags (see Tags) | where it has any |
 | `roblox_types` | `KString` | the types of attributes the rules today would read as another (see Attributes) | where one needs it |
 | `roblox_attributes` | `KString` | the attributes that can't be custom properties of their own | where one can't |
-| `roblox_properties` | `KString` | the properties the database doesn't know for the class (see Unknown properties) | where it has any |
+| `roblox_properties` | `KString` | the properties the database doesn't know for the class, or holds as another type (see Unknown properties) | where it has any |
 | `roblox_ids` | `KString` | the asset ids the native form holds the files of, and each image's hash (see Assets and ids) | where it has any |
 | one per property | as Encodings says | a property's value, named after the property; every serialised property but `Name` | for each property the instance holds |
 | one per attribute | as Encodings says | an attribute's value, named after the attribute | for each attribute |
@@ -172,8 +172,8 @@ generic layer holds values, not places in the scene, so nothing is turned (see C
 | Vector3 | `Vector` | `x y z` | the same |
 | Vector3int16 | `Vector` | `x y z`, whole numbers | the same; an error if not whole or past 16 bits |
 | OptionalCFrame | `KString` | empty for none, or as CFrame | the same |
-| Tags | `roblox_tags` | see Tags | |
-| Attributes | a custom property each | see Attributes | |
+| Tags | `roblox_tags` | see Tags; in `roblox_properties`, the same list as a field | |
+| Attributes | a custom property each | see Attributes; in `roblox_properties`, base64 of the bytes `rbx_types` writes them as | |
 | Font | `KString` | one item of fields `family;weight;style`, and `;cachedFaceId` where it has one; the weight and style by name (`Bold`, `Italic`) | the same |
 | UniqueId | `KString` | 32 hex digits, as `rbx_types` writes it | the same |
 | MaterialColors | `KString` | base64 of the 69 bytes `MaterialColors::encode` writes | the same. Decision: one property, `Terrain.MaterialColors`, and never edited in Blender |
@@ -231,21 +231,26 @@ that a part made in Blender under a mesh or a bone is under its `Model`, as `to-
 skinned mesh, it is the instance of its armature. Where `roblox_parent`s make a circle, which only ids edited in Blender
 can, every node of the circle takes that fallback instead, with a warning; a circle that remains (an FBX hierarchy has
 none, so only through ids) is an error. Decision: without the passing over, a part whose `roblox_parent` was deleted
-would become a child of the `Motor6D` that moves it, which is usually its own child, a circle.
+would become a child of the `Motor6D` that moves it, which is usually its own child, a circle. As the fallback passes
+over parts for a part, a part whose parent is a part has `roblox_parent` even where its node hangs from its parent's,
+as every node does in slice 1; without it a part under a part would come back under the part's parent.
 
 Siblings come back in `roblox_order`, then by name bytes; a node with no `roblox_order`, one made in Blender, comes
 after those with one.
 
 A **container** is a node with `roblox_class` set to the empty string: it stands for no instance, and its children are
 the children of the instance of its nearest ancestor that is one. An armature of no instance and the root bone of an
-assembly are containers (see Joints).
+assembly are containers (see Joints). In a file of the tree, a node with no `roblox_class` at all, such as an empty
+added in Blender, is a container too, with a warning (a bone Blender adds at a chain's end, named `_end`, without one).
 
 ### Places
 
 A node's transform is its instance's place where the instance has one: a part's `CFrame`, an `Attachment`'s or `Bone`'s
 `CFrame` on its parent, a `Model`'s `WorldPivotData`. A node of an instance with no place has its FBX parent's place,
 an identity local transform, and moving it in Blender changes nothing. A `Model` with no `WorldPivotData` is at the
-origin, and comes back with none while its empty is still there.
+origin, and comes back with none while its empty is still there. Whether a node is still at its instance's place is
+judged in the world, an `Attachment`'s and a `Bone`'s on its parent's world, so that a child's float32 noise through
+Blender is measured as its part's is (Blender moved an attachment's place by 2.4e-7 studs on its part in a round trip).
 
 Axes and units are those of Models in [`conversion.md`](conversion.md) (Units and axes): a stud is a Blender unit, and
 Blender's `(x, y, z)` is Roblox's `(-x, z, y)`.
@@ -283,7 +288,9 @@ would read as another (an `int` named `is_` is a bool, three numbers named `_col
 [`conversion.md`](conversion.md), Properties and attributes). Its types are the `Variant` names (`CFrame`, `UDim2`),
 with today's `bool`, `number`, `string`, `Vector3` and `Color3` kept: `bool` is `Bool`, `number` is `Float64` and
 `string` is `String`. An attribute's string is a `BinaryString` in `rbx_types`, as the file stores it: it is written as
-its text where that is UTF-8, as a game sets it, and as base64 with the type `BinaryString` otherwise.
+its text where that is UTF-8, as a game sets it, and as base64 with the type `BinaryString` otherwise. A text custom
+property with no type in `roblox_types` comes back as that `BinaryString`, so a file's string attribute is as it was;
+an attribute a caller made a `String` in code is written with the type `String`.
 
 An attribute that can't be a custom property of its own name goes into `roblox_attributes`, a list of items
 `name;Type;value`, the value encoded as its type's row of Encodings says: one named after a property of its class, one
@@ -294,7 +301,10 @@ whose name starts with `roblox_`, and one past 63 bytes, which Blender can't nam
 A property the database doesn't know for the class, as a file from a newer Roblox can hold, and every property of a
 class the database doesn't know, goes into `roblox_properties`, a list of items `name;Type;value` as `roblox_attributes`
 has. Decision: a key of its own, so that coming back an unknown property and an attribute of one name are never taken
-for each other. A reader whose database knows one reads it as Database versions says.
+for each other. A reader whose database knows one reads it as Database versions says. A property the database knows
+but whose value is of another type than the database's, as a `WeakDom` built in code can hold, goes there too, with
+its own type, so it comes back as it was. A property the database knows that isn't in a file as itself (one that
+doesn't serialise, or migrates to another) is left out with a warning, as `rbx_binary` leaves it out.
 
 ### Database versions
 
@@ -690,7 +700,11 @@ the library wrote.
 ## API
 
 The library's functions for the tree, beside today's (`fbx_to_keyframe_sequence`, `keyframe_sequence_to_fbx`,
-`fbx_to_model`). The names are a proposal, to settle when slice 1 is built.
+`fbx_to_model`). Built in slice 1 as below, in `src/tree.rs`. Until slice 3, `assets_needed` returns nothing,
+`tree_to_fbx` warns of any assets it is handed and leaves them unused, `fbx_files_needed` lists the files and
+`fbx_to_tree` reads none of them for a file of the tree, and the command line has no `export` or `import` yet.
+`Assets` is a public tuple struct with `new`. `set_content` knows the pairs of 728's database: `Shirt.ShirtTemplate`,
+`Pants.PantsTemplate`, `ShirtGraphic.Graphic` and `CharacterMesh.OverlayTextureId`.
 
 ```rust
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -952,7 +966,7 @@ Each applies to an FBX with a node that has `roblox_class`; an FBX with none con
 
 The design is built in slices, each one useful alone and tested before the next.
 
-1. **The generic layer.** Tree to FBX to tree, every instance an empty at its place (see Places); all 41 encodings,
+1. **The generic layer.** Built. Tree to FBX to tree, every instance an empty at its place (see Places); all 41 encodings,
    names, ids, order, parents, tags, attributes, unknown properties, the database stamp and `roblox_schema`, read
    against another version's database as well: 728's and 741's `rbx_reflection_database` can't be linked into one
    build (3.0.0 and 3.0.1 are semver-compatible), so the test loads 741's `database.msgpack` as a fixture and hands it
@@ -960,7 +974,9 @@ The design is built in slices, each one useful alone and tested before the next.
    `.rbxm` (a `Model` with parts of each shape, a `MeshPart`, an `Attachment`, a `Script` with a long `Source`, a
    `Humanoid`, an `ObjectValue` pointing in and one pointing out, attributes of every type, tags with commas and spaces,
    two siblings of one name, a name past 63 bytes) through a headless Blender 5.3 import and export, coming back the
-   same instance for instance and property for property.
+   same instance for instance and property for property. The fixture is `tests/fixtures/mixed.rbxm`, from
+   `examples/make_mixed_tree.rs`; the Blender test is ignored by default and needs Blender at `BLENDER` or on the
+   `PATH`. A mesh's geometry name, the second way Ids keeps an id, has no mesh to apply to until slice 2.
 2. **Parts and joints without assets.** Generated meshes for the shape classes, the welds, `Motor6D` bones and
    armatures, `MeshPart`s as placeholders. Tested on `rigs/R15.rbxmx` and the welded model of
    `tests/fixtures/rigged_watch.fbx`, through Blender, and against `to-model` for the joints.
