@@ -546,7 +546,11 @@ Conflicts).
 above all the assembly's parts that isn't a part (its `Model`, or a `Tool` or `Accessory`), or a container named
 `Armature` under it where that instance has the armature of another assembly too, or holds another's below it: Blender's
 importer makes an empty between an armature and another armature's bones a bone of the outer one (run: a `Tool` in a
-`Model` that has an armature came back a bone), so no armature's empty is above another's. The assembly's root has a bone too, a container, named after the
+`Model` that has an armature came back a bone), so no armature's empty is above another's. For the same reason an
+armature is never inside a part: an assembly whose instance is in a part (a `Model` of its own joints parented to a
+body part) has its armature as a container under the nearest instance above with no part above it, beside the outer
+armature, and its parts' meshes hang from its bones there, with `roblox_parent` (run: in the torso of an R15 the
+pack's empty, the torso's mesh and the empty between came back bones of the R15's armature). The assembly's root has a bone too, a container, named after the
 root part: `HumanoidRootPart` has no joint, but an animation can pose it (see [`conversion.md`](conversion.md), Pose).
 
 - **`Motor6D`**: a bone (`LimbNode`) named after the part it moves, under the bone of the part it hangs from, at the

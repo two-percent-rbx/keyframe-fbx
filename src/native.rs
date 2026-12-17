@@ -350,9 +350,20 @@ pub fn layout(
 
     // Each assembly's armature: the nearest instance above every part of it
     // that is no part, if it has bones.
+    // An armature is never inside a part: Blender's importer makes every
+    // node between an armature and its bones a bone, so one inside a part
+    // that hangs from another armature's bone would merge with it. There it
+    // is a container under the nearest instance above with no part above it.
+    let is_in_part = |index: usize| {
+        ancestors(index)
+            .into_iter()
+            .any(|above| has_mesh(above) || is_bone(above))
+    };
+    let mut is_moved_out = vec![false; assemblies.len()];
     let hosts: Vec<Option<Option<usize>>> = assemblies
         .iter()
-        .map(|assembly| {
+        .enumerate()
+        .map(|(at, assembly)| {
             let has_bones = assembly.iter().any(|&part| {
                 reached_by[part].is_some_and(|(at, _)| joints[at].kind != JointKind::Weld)
             });
@@ -364,11 +375,16 @@ pub fn layout(
                 let above = ancestors(part);
                 common.retain(|candidate| above.contains(candidate));
             }
-            Some(
-                common
-                    .into_iter()
-                    .find(|&candidate| !has_mesh(candidate) && !is_bone(candidate)),
-            )
+            let candidates: Vec<usize> = common
+                .into_iter()
+                .filter(|&candidate| !has_mesh(candidate) && !is_bone(candidate))
+                .collect();
+            let host = candidates
+                .iter()
+                .copied()
+                .find(|&candidate| !is_in_part(candidate));
+            is_moved_out[at] = candidates.first().copied() != host;
+            Some(host)
         })
         .collect();
     // An instance is an armature itself only where it is the one assembly's
@@ -389,11 +405,11 @@ pub fn layout(
                 .any(|&other| ancestors(other).contains(&host))
     };
     let mut bone_of: Vec<Option<usize>> = vec![None; count];
-    for (assembly, host) in assemblies.iter().zip(&hosts) {
+    for ((assembly, host), is_moved_out) in assemblies.iter().zip(&hosts).zip(is_moved_out) {
         let root = assembly[0];
         if let Some(above) = *host {
             let armature = match above {
-                Some(above) if is_own_armature(above) => Some(above),
+                Some(above) if !is_moved_out && is_own_armature(above) => Some(above),
                 _ => {
                     nodes.push(Node {
                         kind: Kind::Null,

@@ -1266,3 +1266,82 @@ fn an_edited_placeholder_is_a_new_mesh() {
         );
     }
 }
+
+/// The R15 with a model of its own joints inside its `UpperTorso`: `Pack`,
+/// whose `Strap` moves its `Lid` on a `Motor6D`.
+fn r15_with_a_pack() -> (WeakDom, Ref) {
+    let (mut dom, model) = r15();
+    let torso = child(&dom, model, &["UpperTorso"]);
+    let place = cframe_of(&dom, model, &["UpperTorso"]);
+    let pack = dom.insert(torso, InstanceBuilder::new("Model").with_name("Pack"));
+    let strap_place = times(&place, &turned([0.0, 0.0, 1.0], 0.0));
+    let strap = dom.insert(pack, part("Part", "Strap", strap_place));
+    let c0 = tilted([0.0, 1.0, 0.0], 30.0, 0.0);
+    let lid = dom.insert(pack, part("Part", "Lid", times(&strap_place, &c0)));
+    dom.insert(
+        lid,
+        InstanceBuilder::new("Motor6D")
+            .with_name("Hinge")
+            .with_property("Part0", strap)
+            .with_property("Part1", lid)
+            .with_property("C0", c0),
+    );
+    as_read(&dom, model)
+}
+
+#[test]
+fn an_assembly_in_a_part_under_another_armature_has_its_own() {
+    let (dom, model) = r15_with_a_pack();
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    let nodes = nodes(&fbx);
+    // The pack's model stays under the torso's mesh, and its armature is a
+    // container under the R15, beside the R15's own: Blender would make
+    // every node between an armature in the torso and the R15's a bone.
+    assert_eq!(
+        node(&nodes, "Pack"),
+        (Kind::Null, Some("UpperTorso"), Some("Model"))
+    );
+    assert_eq!(
+        nodes["Armature"],
+        [
+            (Kind::Null, Some("R15".to_owned()), Some(String::new())),
+            (Kind::Null, Some("R15".to_owned()), Some(String::new()))
+        ]
+    );
+    assert_eq!(
+        node(&nodes, "bone Strap"),
+        (Kind::Bone, Some("Armature"), Some(""))
+    );
+    assert_eq!(
+        node(&nodes, "bone Lid"),
+        (Kind::Bone, Some("Strap"), Some("Motor6D"))
+    );
+    assert_eq!(
+        node(&nodes, "Strap"),
+        (Kind::Mesh, Some("Strap"), Some("Part"))
+    );
+    assert_same(
+        &dom,
+        model,
+        &fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap(),
+    );
+}
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn an_assembly_in_a_part_under_another_armature_comes_back_through_blender() {
+    let (dom, model) = r15_with_a_pack();
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    let once = through_blender(&fbx);
+    assert_same(
+        &dom,
+        model,
+        &fbx_to_tree(&once, &BTreeMap::new(), "unused").unwrap(),
+    );
+    let twice = through_blender(&once);
+    assert_same(
+        &dom,
+        model,
+        &fbx_to_tree(&twice, &BTreeMap::new(), "unused").unwrap(),
+    );
+}
