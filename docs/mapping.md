@@ -303,8 +303,10 @@ class the database doesn't know, goes into `roblox_properties`, a list of items 
 has. Decision: a key of its own, so that coming back an unknown property and an attribute of one name are never taken
 for each other. A reader whose database knows one reads it as Database versions says. A property the database knows
 but whose value is of another type than the database's, as a `WeakDom` built in code can hold, goes there too, with
-its own type, so it comes back as it was. A property the database knows that isn't in a file as itself (one that
-doesn't serialise, or migrates to another) is left out with a warning, as `rbx_binary` leaves it out.
+its own type, so it comes back as it was. A property that migrates to another (`Decal.Texture` to `TextureContent`,
+`BasePart.BrickColor` to `Color`) is written as the property it migrates to, its value migrated, where the instance has
+no value of that property itself, as `rbx_binary`'s serializer migrates it. A property the database knows that doesn't
+serialise is left out with a warning, as `rbx_binary` leaves it out.
 
 ### Database versions
 

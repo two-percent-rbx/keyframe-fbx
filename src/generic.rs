@@ -258,6 +258,40 @@ fn custom_property(name: &str, custom: Custom) -> Node {
     }
 }
 
+/// An instance's properties as `rbx_binary` writes them: each one that
+/// migrates to another taken there, where the instance has no value of that
+/// one itself.
+fn migrated(
+    instance: &Instance,
+    path: &str,
+    database: &ReflectionDatabase,
+) -> HashMap<Ustr, Variant> {
+    let mut properties: HashMap<Ustr, Variant> = instance
+        .properties
+        .iter()
+        .map(|(key, value)| (*key, value.clone()))
+        .collect();
+    let mut keys: Vec<Ustr> = properties.keys().copied().collect();
+    keys.sort();
+    for key in keys {
+        let Known::Migrates(migration) = schema::lookup(database, &instance.class, &key) else {
+            continue;
+        };
+        let value = properties.remove(&key).expect("the key is the instance's");
+        match migration.perform(&value) {
+            Ok(value) => {
+                for &target in migration.new_property_names() {
+                    properties
+                        .entry(Ustr::from(target))
+                        .or_insert_with(|| value.clone());
+                }
+            }
+            Err(error) => warn!("{path}'s {key} is left out, as it couldn't be migrated: {error}"),
+        }
+    }
+    properties
+}
+
 /// An instance of the tree, in the order of the writer's walk.
 struct Walked {
     referent: Ref,
@@ -403,10 +437,11 @@ pub fn nodes(
         }
 
         let mut unknown: Vec<[String; 3]> = Vec::new();
-        let mut keys: Vec<&Ustr> = instance.properties.keys().collect();
+        let properties = migrated(instance, path, database);
+        let mut keys: Vec<&Ustr> = properties.keys().collect();
         keys.sort();
         for key in keys {
-            let value = &instance.properties[key];
+            let value = &properties[key];
             match key.as_str() {
                 "Name" => continue,
                 "Tags" => {
@@ -440,7 +475,9 @@ pub fn nodes(
                         encoding::encode(value, enum_name, database, &refs).with_context(failed)?;
                     customs.push((name.to_owned(), custom));
                 }
-                Known::Migrates(_) | Known::NotSerialised => warn!(
+                // Migrated by `migrated`, which leaves none.
+                Known::Migrates(_) => {}
+                Known::NotSerialised => warn!(
                     "{path}'s {key} is left out: it's a property of {class} that isn't in a file, \
                      as rbx_binary doesn't write it"
                 ),

@@ -13,7 +13,7 @@ use super::{
 };
 use rbx_dom_weak::{
     Instance, InstanceBuilder, WeakDom,
-    types::{CFrame, Content, ContentId, Matrix3, Ref, Variant, Vector3},
+    types::{BrickColor, CFrame, Content, ContentId, Matrix3, Ref, Variant, Vector3},
 };
 use rbx_reflection::ReflectionDatabase;
 use std::{
@@ -145,6 +145,33 @@ fn differences(expected: &WeakDom, a: Ref, built: &WeakDom, b: Ref) -> Vec<Strin
         }
     }
     found
+}
+
+/// The tree under `root` as `rbx_binary` reads it with `database`, made what
+/// the generic layer's reader gives where they differ by design
+/// (`docs/mapping.md`, The generic layer and Database versions): every
+/// property the database serialises that the file lacks at its default, and
+/// a property the database doesn't know, removed since, left out.
+fn as_the_reader_fills(dom: &mut WeakDom, root: Ref, database: &ReflectionDatabase) {
+    let mut stack = vec![root];
+    while let Some(referent) = stack.pop() {
+        let instance = dom.get_by_ref_mut(referent).unwrap();
+        stack.extend_from_slice(instance.children());
+        let serialised = schema::serialised(database, &instance.class);
+        instance
+            .properties
+            .retain(|name, _| serialised.contains_key(name.as_str()) || name == "Name");
+        let descriptor = &database.classes[instance.class.as_str()];
+        for name in serialised.keys() {
+            if !instance.properties.contains_key(&name.as_str().into())
+                && let Some(default) = database.find_default_property(descriptor, name)
+            {
+                instance
+                    .properties
+                    .insert(name.as_str().into(), default.clone());
+            }
+        }
+    }
 }
 
 /// The fixture as it comes back: its Ref to the `Door` outside it empty.
@@ -382,6 +409,67 @@ fn a_newer_database_s_properties_are_kept() {
         assert!(!read.properties.contains_key(&"Attributes".into()));
     }
     assert!(kept > 0);
+}
+
+#[test]
+fn a_property_that_migrates_is_written_as_rbx_binary_writes_it() {
+    let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+    let folder = dom.insert(
+        dom.root_ref(),
+        InstanceBuilder::new("Folder").with_name("Built"),
+    );
+    let part = dom.insert(
+        folder,
+        InstanceBuilder::new("Part")
+            .with_name("Part")
+            .with_property("BrickColor", BrickColor::from_number(21).unwrap()),
+    );
+    dom.insert(
+        part,
+        InstanceBuilder::new("Decal")
+            .with_name("Decal")
+            .with_property("Texture", ContentId::from("rbxassetid://42".to_owned())),
+    );
+    // Its own TextureContent wins over its Texture.
+    dom.insert(
+        part,
+        InstanceBuilder::new("Decal")
+            .with_name("Both")
+            .with_property("Texture", ContentId::from("rbxassetid://1".to_owned()))
+            .with_property("TextureContent", Content::from_uri("rbxassetid://2")),
+    );
+    let fbx = tree_to_fbx(&dom, &[folder], &Assets::new()).unwrap();
+    let tree = fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap();
+    let root = tree.roots()[0];
+
+    let mut read = model::read(&model::write_binary(&dom, &[folder]).unwrap()).unwrap();
+    let read_root = read.root().children()[0];
+    as_the_reader_fills(&mut read, read_root, bundled());
+    let found = differences(&read, read_root, tree.dom(), root);
+    assert!(found.is_empty(), "{}", found.join("\n"));
+
+    let part = child(tree.dom(), root, &["Part"]);
+    let decal = instance_named(tree.dom(), part, "Decal");
+    assert_eq!(
+        decal.properties.get(&"TextureContent".into()),
+        Some(&Variant::Content(Content::from_uri("rbxassetid://42")))
+    );
+    let both = instance_named(tree.dom(), part, "Both");
+    assert_eq!(
+        both.properties.get(&"TextureContent".into()),
+        Some(&Variant::Content(Content::from_uri("rbxassetid://2")))
+    );
+    let Some(Variant::Color3uint8(colour)) = tree
+        .dom()
+        .get_by_ref(part)
+        .unwrap()
+        .properties
+        .get(&"Color".into())
+    else {
+        panic!("the Part has a Color")
+    };
+    // Bright red, BrickColor 21.
+    assert_eq!((colour.r, colour.g, colour.b), (196, 40, 28));
 }
 
 #[test]
