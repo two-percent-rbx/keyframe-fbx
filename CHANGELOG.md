@@ -36,3 +36,5 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   0.001 studs, 0.1 degrees and 0.000001 for any other number. `MeshId`,
   `InitialSize` and the physics data of a mesh's upload are left out, and
   `WorldPivotData` is compared.
+- `docs/mapping.md`, the design for converting any Roblox instance tree to an
+  FBX scene and back, which the converter is to be built to in slices.
