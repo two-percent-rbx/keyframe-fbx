@@ -231,17 +231,28 @@ fn blender() -> String {
     std::env::var("BLENDER").unwrap_or_else(|_| "blender".to_owned())
 }
 
+/// Imports the FBX into an empty scene, or one holding an empty of each name
+/// after the paths, and exports what it imported.
 const ROUND_TRIP: &str = r#"
 import bpy, sys
-source, destination = sys.argv[sys.argv.index("--") + 1:]
+source, destination, *names = sys.argv[sys.argv.index("--") + 1:]
 bpy.ops.wm.read_factory_settings(use_empty=True)
+for name in names:
+    bpy.context.scene.collection.objects.link(bpy.data.objects.new(name, None))
 bpy.ops.import_scene.fbx(filepath=source, use_custom_props=True)
-bpy.ops.export_scene.fbx(filepath=destination, use_custom_props=True)
+assert all(not bpy.data.objects[name].select_get() for name in names)
+bpy.ops.export_scene.fbx(filepath=destination, use_custom_props=True, use_selection=bool(names))
 "#;
 
 /// The FBX after Blender imports it and exports it again, as a user who
 /// opens it and exports it with custom properties does.
 fn through_blender(fbx: &[u8]) -> Vec<u8> {
+    through_blender_beside(fbx, &[])
+}
+
+/// The FBX after Blender imports it into a scene that already holds objects
+/// named `names`, and exports what it imported.
+fn through_blender_beside(fbx: &[u8], names: &[&str]) -> Vec<u8> {
     let folder = tempfile::tempdir().unwrap();
     let script = folder.path().join("round_trip.py");
     let source = folder.path().join("tree.fbx");
@@ -261,6 +272,7 @@ fn through_blender(fbx: &[u8]) -> Vec<u8> {
         .arg("--")
         .arg(&source)
         .arg(&destination)
+        .args(names)
         .output()
         .expect("Blender runs; set BLENDER to its path");
     assert!(
@@ -270,6 +282,22 @@ fn through_blender(fbx: &[u8]) -> Vec<u8> {
         String::from_utf8_lossy(&output.stderr)
     );
     std::fs::read(destination).unwrap()
+}
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn the_mixed_tree_comes_back_the_same_from_a_scene_that_has_its_names() {
+    let (dom, model) = mixed();
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    // Each gets `.001` or more on import, with no `roblox_name` to say so
+    // where the tree has one of the name.
+    let names = [
+        "Mixed", "Block", "Ball", "Values", "Inside", "Brain", "Scripts", "Twin", "Object",
+        "Copy.001", "Grip", "Root", "Tip",
+    ];
+    let again = through_blender_beside(&fbx, &names);
+    let tree = fbx_to_tree(&again, &BTreeMap::new(), "unused").unwrap();
+    assert_mixed(&tree);
 }
 
 #[test]

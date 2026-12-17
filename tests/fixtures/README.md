@@ -24,7 +24,7 @@ Blender writes new object ids each run, so a rerun changes the FBX's bytes but n
 The generic layer's fixtures:
 
 - `mixed.rbxm`: a tree of every kind of instance the generic layer carries (parts of each shape, a `MeshPart`, bones,
-  scripts, a `Humanoid`, value objects, lights, GUI, attributes of every type, tags, names Blender would change, a class
+  scripts, a `Humanoid`, value objects, lights, GUI, attributes of every type, tags, names Blender would change (two empty ones among them), a class
   and a property the database doesn't know, and a Ref out of the `Mixed` model), each instance with every property its
   class serialises. Written by `cargo run --example make_mixed_tree`; a rerun gives other bytes (`rbx_binary` orders by
   referents, which are random) but the same tree.

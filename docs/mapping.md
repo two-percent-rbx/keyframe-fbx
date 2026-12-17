@@ -262,14 +262,23 @@ class, so a NUL in a Roblox name is written as `_` in the node's name. Blender c
 round trip): it adds `.001` to a name another of its kind already has, cuts a bone's at 63 bytes, and its FBX importer
 cuts any name past 63 bytes to 55 bytes, `_` and seven hex digits of its SHA-1. The kinds, each a namespace of its own,
 are: objects (meshes, empties and armatures together, so a `Model` named `Sword` and its `MeshPart` named `Sword` are
-`Sword` and `Sword.001`), materials, and the bones of one armature. So `roblox_name` holds the true name where Blender
-would change it: where another node of its kind in the file has the same name, where it is longer than 63 bytes, where
-it ends in `.` and three digits, or where it holds a NUL.
+`Sword` and `Sword.001`), materials, and the bones of one armature. It names an object made with an empty name
+`Object`. So `roblox_name` holds the true name where Blender would change it: where another node of its kind in the
+file has the same name, where it is empty, where it is longer than 63 bytes, where it ends in `.` and three or more
+digits, or where it holds a NUL.
+
+Blender also adds `.001` where the scene a file is imported into already has an object of the name, which no writer can
+foresee. A name Blender numbers that already ends in a number is numbered from its stem: `Copy.001` taken, it makes
+`Copy.002`.
 
 Coming back, a node's name is its instance's, unless it has `roblox_name` and its name is one Blender made of that:
-`roblox_name` itself, it with `.` and three or more digits, its first 255 bytes, its first 63 bytes, or the 55-byte form
-above. Then the instance is named `roblox_name`. Any other name is a rename in Blender, and wins. Decision: a rename
-made in Blender takes effect, and a name Blender made doesn't.
+`roblox_name` itself, it with `.` and three or more digits, it with the digits it ends in changed, its first 255 bytes,
+its first 63 bytes, or the 55-byte form above, and `Object` with or without digits for an empty `roblox_name`. Then the
+instance is named `roblox_name`. Any other name is a rename in Blender, and wins, except that a `.` and three or more
+digits at its end are taken off: the writer gives `roblox_name` to every instance whose name ends so, so on a node
+without one they are Blender's, added on import into a scene that had the name. Decision: a rename made in Blender
+takes effect, and a name Blender made doesn't. A name ending in `.` and digits is given in Blender by setting
+`roblox_name`, not by renaming the node, which Blender would number anyway where the name is taken.
 
 A joint's bone is the exception. It is named after the part it moves, as a pose is (see Joints), so its name is never
 the joint's: the joint is named `roblox_name`, always written on it, and the bone's name renames nothing. A bone whose

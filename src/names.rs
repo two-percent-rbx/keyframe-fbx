@@ -12,25 +12,25 @@ pub fn node_name(name: &str) -> String {
     name.replace('\0', "_")
 }
 
+/// The name Blender gives an object created with an empty name.
+const EMPTY_NAME: &str = "Object";
+
 /// Whether Blender would change the node's name of an instance named `name`,
 /// so that `roblox_name` has to hold it: where `is_shared`, another node of
 /// its kind has the same name.
 pub fn is_changed_by_blender(name: &str, is_shared: bool) -> bool {
-    is_shared || name.len() > IMPORT_LIMIT || has_number_suffix(name) || name.contains('\0')
-}
-
-/// Whether the name ends in `.` and three digits, as a name Blender made
-/// unique does.
-fn has_number_suffix(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    bytes.len() >= 4
-        && bytes[bytes.len() - 4] == b'.'
-        && bytes[bytes.len() - 3..].iter().all(u8::is_ascii_digit)
+    is_shared
+        || name.is_empty()
+        || name.len() > IMPORT_LIMIT
+        || without_number(name) != name
+        || name.contains('\0')
 }
 
 /// The name without the `.` and three or more digits Blender adds to make
-/// one unique, where it has them.
-fn without_number(name: &str) -> &str {
+/// one unique, where it has them. A node with no `roblox_name` has a name
+/// that ends so only where Blender made it, as the writer gives `roblox_name`
+/// to every instance whose own name ends so.
+pub fn without_number(name: &str) -> &str {
     if let Some((stem, digits)) = name.rsplit_once('.')
         && digits.len() >= 3
         && digits.bytes().all(|byte| byte.is_ascii_digit())
@@ -73,9 +73,13 @@ pub fn import_cut(name: &[u8]) -> String {
 
 /// Whether Blender made the node's name `name` of the instance's name
 /// `roblox_name`: it is that name, its first 255 or 63 bytes or the
-/// importer's cut of it, each with `.` and digits after it or not.
+/// importer's cut of it, each with `.` and digits after it or not, or with
+/// the digits it ends in changed; `Object` for an empty name.
 pub fn is_made_by_blender(name: &str, roblox_name: &str) -> bool {
     let whole = node_name(roblox_name);
+    if whole.is_empty() {
+        return without_number(name) == EMPTY_NAME;
+    }
     let mut made = vec![
         whole.clone(),
         first_bytes(&whole, OBJECT_LIMIT).to_owned(),
@@ -84,8 +88,11 @@ pub fn is_made_by_blender(name: &str, roblox_name: &str) -> bool {
     if whole.len() > IMPORT_LIMIT {
         made.push(import_cut(whole.as_bytes()));
     }
+    // Blender numbers a name that already ends in a number from its stem:
+    // `Copy.001` taken, it makes `Copy.002`.
+    let stem = without_number(name);
     made.iter()
-        .any(|made| name == made || without_number(name) == made)
+        .any(|made| name == made || stem == made || (stem != name && stem == without_number(made)))
 }
 
 /// The SHA-1 of `data` (FIPS 180-4), for the hash Blender's importer puts in
@@ -197,6 +204,11 @@ mod tests {
             &long
         ));
         assert!(!is_made_by_blender(&"x".repeat(62), &long));
+        assert!(is_made_by_blender("Copy.002", "Copy.001"));
+        assert!(!is_made_by_blender("Copy", "Copy.001"));
+        assert!(is_made_by_blender("Object", ""));
+        assert!(is_made_by_blender("Object.001", ""));
+        assert!(!is_made_by_blender("Thing", ""));
     }
 
     #[test]
@@ -204,7 +216,9 @@ mod tests {
         assert!(!is_changed_by_blender("Door", false));
         assert!(is_changed_by_blender("Door", true));
         assert!(is_changed_by_blender("Door.001", false));
+        assert!(is_changed_by_blender("Door.1234", false));
         assert!(!is_changed_by_blender("Door.01", false));
+        assert!(is_changed_by_blender("", false));
         assert!(is_changed_by_blender(&"x".repeat(64), false));
         assert!(!is_changed_by_blender(&"x".repeat(63), false));
         assert!(is_changed_by_blender("a\0b", false));

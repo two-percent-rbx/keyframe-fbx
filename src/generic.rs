@@ -1077,7 +1077,9 @@ pub fn read(scene: &Objects, database: &ReflectionDatabase) -> anyhow::Result<Re
             Some(Ok(roblox_name)) if names::is_made_by_blender(name, roblox_name) => {
                 roblox_name.to_owned()
             }
-            _ => name.clone(),
+            // A `.001` the instance's name hasn't is Blender's, which adds
+            // one where the scene imported into already has the name.
+            _ => names::without_number(name).to_owned(),
         }
     };
     let order_of = |index: usize| -> i64 {

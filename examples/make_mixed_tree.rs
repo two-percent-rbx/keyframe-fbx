@@ -10,8 +10,8 @@
 //! `MeshPart` with an attachment, a bone and a part inside it, scripts, a
 //! `Humanoid`, value objects, lights, GUI, effects, clothing, a class and a
 //! property the reflection database doesn't know, attributes of every type,
-//! tags with commas and spaces, two siblings of one name, a name past 63
-//! bytes and names Blender would change. Every instance holds every property
+//! tags with commas and spaces, two siblings of one name, two of no name, a
+//! name past 63 bytes and names Blender would change. Every instance holds every property
 //! its class serialises, from the database's defaults where nothing below
 //! sets it, as a file Studio saves does.
 
@@ -390,6 +390,10 @@ fn main() {
         ),
     );
     dom.insert(model, instance("Folder", "Copy.001"));
+    dom.insert(model, instance("Folder", "Copy.1234"));
+    dom.insert(model, instance("Folder", ""));
+    dom.insert(model, instance("Folder", ""));
+    dom.insert(model, instance("Folder", "Object"));
     dom.insert(model, instance("Folder", "slash/hash#back\\"));
     dom.insert(model, instance("Folder", "nul\0name"));
 
