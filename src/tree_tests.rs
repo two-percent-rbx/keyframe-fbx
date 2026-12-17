@@ -362,11 +362,11 @@ fn an_older_database_s_tree_is_read_as_rbx_binary_reads_it() {
         .reflection_database(database_741())
         .deserialize(file.as_slice())
         .unwrap();
-    let read_shirt = instance_named(&read, read.root().children()[0], "Shirt");
-    assert_eq!(
-        read_shirt.properties.get(&"ShirtTemplateContent".into()),
-        shirt.properties.get(&"ShirtTemplateContent".into())
-    );
+    let mut read = read;
+    let read_root = read.root().children()[0];
+    as_the_reader_fills(&mut read, read_root, database_741());
+    let found = differences(&read, read_root, tree.dom(), root);
+    assert!(found.is_empty(), "{}", found.join("\n"));
 
     // 741 removes GameSettingsAssetIDFace, which is left out, not an
     // attribute.
@@ -388,55 +388,6 @@ fn an_older_database_s_tree_is_read_as_rbx_binary_reads_it() {
             );
         }
     }
-}
-
-#[test]
-fn a_newer_database_s_properties_are_kept() {
-    // Each property 741 serialises that 728 doesn't know, of classes both
-    // have.
-    let classes = [
-        "Part",
-        "MeshPart",
-        "Humanoid",
-        "Model",
-        "Workspace",
-        "Script",
-    ];
-    let newer: Vec<(&str, String)> = classes
-        .iter()
-        .flat_map(|&class| {
-            schema::serialised(database_741(), class)
-                .into_keys()
-                .filter(move |name| {
-                    matches!(schema::lookup(bundled(), class, name), Known::Unknown)
-                })
-                .map(move |name| (class, name))
-        })
-        .collect();
-    assert!(!newer.is_empty(), "741 serialises no property 728 lacks");
-    let (dom, folder) = one_of_each(&classes, database_741());
-    let fbx = generic::write(&dom, &[folder], database_741()).unwrap();
-    let tree = read_tree(&fbx, &BTreeMap::new(), "unused", bundled()).unwrap();
-    let mut kept = 0;
-    for (class, property) in newer {
-        let written = instance_named(&dom, folder, class)
-            .properties
-            .get(&property.as_str().into());
-        let read = instance_named(tree.dom(), tree.roots()[0], class);
-        if let Some(written) = written {
-            let read = read.properties.get(&property.as_str().into());
-            match written {
-                // An enum is kept where 728 has its item.
-                Variant::Enum(_) if read.is_none() => {}
-                _ => {
-                    assert_eq!(read, Some(written), "{class}.{property}");
-                    kept += 1;
-                }
-            }
-        }
-        assert!(!read.properties.contains_key(&"Attributes".into()));
-    }
-    assert!(kept > 0);
 }
 
 #[test]
@@ -498,6 +449,55 @@ fn a_property_that_migrates_is_written_as_rbx_binary_writes_it() {
     };
     // Bright red, BrickColor 21.
     assert_eq!((colour.r, colour.g, colour.b), (196, 40, 28));
+}
+
+#[test]
+fn a_newer_database_s_properties_are_kept() {
+    // Each property 741 serialises that 728 doesn't know, of classes both
+    // have.
+    let classes = [
+        "Part",
+        "MeshPart",
+        "Humanoid",
+        "Model",
+        "Workspace",
+        "Script",
+    ];
+    let newer: Vec<(&str, String)> = classes
+        .iter()
+        .flat_map(|&class| {
+            schema::serialised(database_741(), class)
+                .into_keys()
+                .filter(move |name| {
+                    matches!(schema::lookup(bundled(), class, name), Known::Unknown)
+                })
+                .map(move |name| (class, name))
+        })
+        .collect();
+    assert!(!newer.is_empty(), "741 serialises no property 728 lacks");
+    let (dom, folder) = one_of_each(&classes, database_741());
+    let fbx = generic::write(&dom, &[folder], database_741()).unwrap();
+    let tree = read_tree(&fbx, &BTreeMap::new(), "unused", bundled()).unwrap();
+    let mut kept = 0;
+    for (class, property) in newer {
+        let written = instance_named(&dom, folder, class)
+            .properties
+            .get(&property.as_str().into());
+        let read = instance_named(tree.dom(), tree.roots()[0], class);
+        if let Some(written) = written {
+            let read = read.properties.get(&property.as_str().into());
+            match written {
+                // An enum is kept where 728 has its item.
+                Variant::Enum(_) if read.is_none() => {}
+                _ => {
+                    assert_eq!(read, Some(written), "{class}.{property}");
+                    kept += 1;
+                }
+            }
+        }
+        assert!(!read.properties.contains_key(&"Attributes".into()));
+    }
+    assert!(kept > 0);
 }
 
 #[test]
