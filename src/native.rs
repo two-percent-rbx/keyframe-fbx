@@ -195,8 +195,14 @@ pub fn layout(
         } else {
             None
         };
+        // A disabled joint holds nothing, so it places no part.
+        let is_enabled = !matches!(
+            joint.properties.get(&"Enabled".into()),
+            Some(Variant::Bool(false))
+        );
         if let Some((kind, part0, part1, offset, frame)) = found
             && part0 != part1
+            && is_enabled
         {
             joints.push(Joint {
                 index,
@@ -790,10 +796,15 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
         };
         Some(((part0, part1), offset))
     };
+    // A disabled weld holds nothing, and is only ever generic.
+    let is_enabled = |dom: &WeakDom, node: usize| {
+        !matches!(value(dom, node, "Enabled"), Some(Variant::Bool(false)))
+    };
     // The weld whose empty is under a part's mesh and holds it to `from`.
     let native_weld = |dom: &WeakDom, part: usize, from: usize| {
         hierarchy.children[part].iter().copied().find(|&child| {
             weld_class(child)
+                && is_enabled(dom, child)
                 && weld_pair(dom, child).is_some_and(|((part0, part1), _)| {
                     (part0, part1) == (from, part) || (part0, part1) == (part, from)
                 })
@@ -1100,7 +1111,11 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
         dom.insert(part_referent, builder);
     }
     for weld in 0..hierarchy.kinds.len() {
-        if used.contains(&weld) || !weld_class(weld) || !scene.referents.contains_key(&weld) {
+        if used.contains(&weld)
+            || !weld_class(weld)
+            || !scene.referents.contains_key(&weld)
+            || !is_enabled(dom, weld)
+        {
             continue;
         }
         let Some(((part0, part1), _)) = weld_pair(dom, weld) else {

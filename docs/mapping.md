@@ -535,7 +535,8 @@ a part that is the `Part1` of no `Motor6D` or `AnimationConstraint`, and of a we
 is in the group. From the root the joints are walked in their direction, `Part0` to `Part1`, and a joint that reaches a
 part not yet reached is its native form. A joint against the walk (one whose `Part1` is nearer the root), a second
 joint on a part, and a joint whose parts are in different assemblies are generic empties, which come back as they
-were.
+were. So is a joint whose `Enabled` is false: it holds nothing in Roblox, and its native form would show its part where
+the joint would put it, not where it is.
 
 **A jointed part's place** is where its joint puts it, as `to-fbx` builds a skeleton: `Part0`'s frame times `C0` times
 `C1` inverted, and for an `AnimationConstraint` its attachments' frames. The part's `CFrame` stays generic (see
