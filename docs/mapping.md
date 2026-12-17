@@ -1157,7 +1157,7 @@ The design is built in slices, each one useful alone and tested before the next.
    `examples/make_mixed_tree.rs`; the Blender test is ignored by default and needs Blender at `BLENDER` or on the
    `PATH`. A mesh's geometry name, the second way Ids keeps an id, has no mesh to apply to until slice 2.
 2. **Parts and joints without assets.** Built (`src/native.rs`, the walk and the joints both ways; `src/shapes.rs`,
-   the generated meshes; `src/digest.rs`, SHA-256 for the mesh hash). Generated meshes for the shape classes, the welds,
+   the generated meshes and the mesh hash, with RustCrypto's `sha2`). Generated meshes for the shape classes, the welds,
    `Motor6D` and `AnimationConstraint` bones and armatures, `MeshPart`s as placeholders, mesh hashes, the geometry's
    name in Ids, and a mesh made a `MeshPart` in Blender coming back with its `.mesh` file. Tested
    (`src/parts_tests.rs`) on each shape's mesh (bounds, closed and facing out, normals), the walk (an R15 without a

@@ -56,7 +56,6 @@ use rbx_dom_weak::{
 use std::fmt;
 
 mod compare;
-mod digest;
 mod encoding;
 mod export;
 mod fit;

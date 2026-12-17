@@ -1,6 +1,8 @@
 //! How Blender changes a node's name on import (`docs/mapping.md`, Names),
 //! so that a name it made of an instance's can be told from a rename.
 
+use sha1::{Digest, Sha1};
+
 /// The longest name Blender's FBX importer keeps whole.
 pub const IMPORT_LIMIT: usize = 63;
 /// The longest name an object holds in Blender.
@@ -53,7 +55,7 @@ fn first_bytes(name: &str, limit: usize) -> &str {
 /// bytes or fewer, `_` and seven hex digits of the SHA-1 of the whole
 /// (`import_fbx.py`'s `validate_blend_names`).
 pub fn import_cut(name: &[u8]) -> String {
-    let hash: String = sha1(name)
+    let hash: String = Sha1::digest(name)
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>()[..7]
@@ -95,84 +97,9 @@ pub fn is_made_by_blender(name: &str, roblox_name: &str) -> bool {
         .any(|made| name == made || stem == made || (stem != name && stem == without_number(made)))
 }
 
-/// The SHA-1 of `data` (FIPS 180-4), for the hash Blender's importer puts in
-/// a cut name.
-pub fn sha1(data: &[u8]) -> [u8; 20] {
-    let mut state: [u32; 5] = [
-        0x6745_2301,
-        0xEFCD_AB89,
-        0x98BA_DCFE,
-        0x1032_5476,
-        0xC3D2_E1F0,
-    ];
-    let mut message = data.to_vec();
-    message.push(0x80);
-    while message.len() % 64 != 56 {
-        message.push(0);
-    }
-    message.extend_from_slice(&((data.len() as u64) * 8).to_be_bytes());
-    for block in message.chunks(64) {
-        let mut words = [0u32; 80];
-        for (index, word) in block.chunks(4).enumerate() {
-            words[index] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
-        }
-        for index in 16..80 {
-            words[index] =
-                (words[index - 3] ^ words[index - 8] ^ words[index - 14] ^ words[index - 16])
-                    .rotate_left(1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e] = state;
-        for (index, word) in words.iter().enumerate() {
-            let (f, k) = match index {
-                0..=19 => ((b & c) | (!b & d), 0x5A82_7999),
-                20..=39 => (b ^ c ^ d, 0x6ED9_EBA1),
-                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1B_BCDC),
-                _ => (b ^ c ^ d, 0xCA62_C1D6),
-            };
-            let next = a
-                .rotate_left(5)
-                .wrapping_add(f)
-                .wrapping_add(e)
-                .wrapping_add(k)
-                .wrapping_add(*word);
-            e = d;
-            d = c;
-            c = b.rotate_left(30);
-            b = a;
-            a = next;
-        }
-        for (value, added) in state.iter_mut().zip([a, b, c, d, e]) {
-            *value = value.wrapping_add(added);
-        }
-    }
-    let mut hash = [0; 20];
-    for (index, value) in state.iter().enumerate() {
-        hash[index * 4..index * 4 + 4].copy_from_slice(&value.to_be_bytes());
-    }
-    hash
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn hex(bytes: &[u8]) -> String {
-        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-    }
-
-    #[test]
-    fn sha1_is_the_standard_one() {
-        assert_eq!(
-            hex(&sha1(b"abc")),
-            "a9993e364706816aba3e25717850c26c9cd0d89d"
-        );
-        assert_eq!(hex(&sha1(b"")), "da39a3ee5e6b4b0d3255bfef95601890afd80709");
-        let long = vec![b'a'; 1000];
-        assert_eq!(
-            hex(&sha1(&long)),
-            "291e9a6c66994949b57ba5e650361e98fc36b1ba"
-        );
-    }
 
     #[test]
     fn a_long_name_is_cut_as_blender_cuts_it() {

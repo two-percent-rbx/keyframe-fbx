@@ -5,12 +5,13 @@
 //! which an edit to its geometry is seen (Mesh hashes).
 
 use super::{
-    digest, geometry,
+    geometry,
     math::{self, Vec3},
     mesh, schema,
 };
 use rbx_dom_weak::{Instance, types::Variant};
 use rbx_reflection::ReflectionDatabase;
+use sha2::{Digest, Sha256};
 
 /// Segments around a ball and a cylinder.
 const SEGMENTS: usize = 32;
@@ -385,7 +386,10 @@ pub fn hash(triangles: &[[(Vec3, [f64; 2]); 3]]) -> String {
             })
         })
         .collect();
-    digest::hex(&digest::sha256(&mesh::write(&corners)))
+    Sha256::digest(mesh::write(&corners))
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 #[cfg(test)]
