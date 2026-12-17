@@ -503,7 +503,8 @@ written back as files (see Assets and ids).
 | `SpecialMesh`, `FileMesh`, `CharacterMesh` | the mesh file for its `MeshContent`, scaled by `Scale` and moved by `Offset` | `TextureContent` on Base Color |
 
 `Shirt.ShirtTemplate`, `Pants.PantsTemplate` and `ShirtGraphic.Graphic` are the older `ContentId` beside each
-`Content`, and stay generic. A `SpecialMesh` card is a mesh like a `MeshPart`'s: an edit gives it a new mesh file.
+`Content`, and go with it (see Assets and ids, Paired ids). A `SpecialMesh` card is a mesh like a `MeshPart`'s: an edit
+gives it a new mesh file.
 
 ### Assets of every class
 
@@ -528,8 +529,8 @@ Not asked for, generic URIs only, each for its reason:
   `WrapTextureTransfer.ReferenceCageMeshContent`, and the ids `BaseWrap.HSRAssetId`, `BaseWrap.TemporaryCageMeshId`,
   `WrapLayer.TemporaryReferenceId` (see Open questions).
 - **Packs and legacy ids**: `Decal`, `MaterialVariant`, `SurfaceAppearance` and `TerrainDetail` `TexturePack`,
-  `PartOperation.AssetId` (the union's mesh is asked for by the instance), `FloorWire.Texture`, and the three clothing
-  `ContentId`s above.
+  `PartOperation.AssetId` (the union's mesh is asked for by the instance) and `FloorWire.Texture`. The four older ids
+  serialised beside a `Content` of the same image aren't asked for either; they go with it (see Paired ids).
 
 ## Assets and ids
 
@@ -542,7 +543,20 @@ PNG, JPEG, TGA or BMP, embedded as it is given.
 
 A property whose asset the caller gave is held by the native form, the file in the FBX. Its URI moves from the
 property to `roblox_ids` on the node, a list of `property;URI` items, which the library only reports and never puts
-back. A property whose asset the caller didn't give stays a generic property with its URI, and a warning names it.
+back; an image's item has a third field, the SHA-256 of its bytes as embedded, in hex, by which it is told unchanged
+coming back (a mesh is told by its hash, see Mesh hashes). A property whose asset the caller didn't give stays a
+generic property with its URI, and a warning names it.
+
+**Paired ids.** Four `Content`s are serialised beside an older id of the same image in 728: `Shirt.ShirtTemplate`
+beside `ShirtTemplateContent`, `Pants.PantsTemplate` beside `PantsTemplateContent`, `ShirtGraphic.Graphic` beside
+`TextureContent`, and `CharacterMesh.OverlayTextureId`, an `Int64`, beside `OverlayTextureContent`. Both hold the same
+asset, and 741 migrates each older one into its `Content`. The older one goes with its `Content` wherever the
+`Content` goes: where the native form holds the image, both URIs move into `roblox_ids` and both come back empty;
+`Tree::set_content` on the `Content` sets the older one to the same asset (an `Int64` to the number of an
+`rbxassetid://`, 0 for any other URI); where the image was removed in Blender, both come back empty. So no older id
+names an image that was replaced. The pairs are those a later database migrates; the library lists them for each
+database version it has, and a reader whose database migrates the older one has no pair to keep, as the migration
+already gives the `Content` its value (see Database versions).
 
 Images are embedded in the FBX, in the `Video` node's `Content`. Decision: the FBX moves and imports as one file;
 Blender imports an embedded image packed and exports it embedded again with `embed_textures`, byte for byte, and a file
@@ -556,7 +570,9 @@ when one image is on two channels, share the bytes of whichever has them.
 `MeshPart`, each part that comes back as one and each `SpecialMesh` card (version 2.00, as today, or 4.00 for a skin),
 and each image as its bytes. Files are named after the instance's id and the property (`12.MeshContent.mesh`,
 `40.ColorMapContent.png`). For each file the library reports the instance, the property, the URI `roblox_ids` held for
-it, if any, and, for a mesh, whether its hash is the one written out (see Mesh hashes). The caller fills every empty
+it, if any, and whether it is unchanged: a mesh whose hash is the one written out (see Mesh hashes), an image whose
+SHA-256 is the one in `roblox_ids`. Blender keeps an embedded image's bytes (see The Blender round trip), so an image
+not touched there is unchanged. The caller fills every empty
 property: the URI it had where the file is unchanged, as asphalt keys its uploads by what a file holds, or a new
 upload's. The library fills none, so the caller decides every id.
 
@@ -585,6 +601,7 @@ The library's functions for the tree, beside today's (`fbx_to_keyframe_sequence`
 `fbx_to_model`). The names are a proposal, to settle when slice 1 is built.
 
 ```rust
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum AssetKey { Uri(String), Instance(Ref) }
 pub enum AssetKind { Mesh, Image }
 
@@ -599,7 +616,8 @@ pub struct AssetRequest {
 pub fn assets_needed(dom: &WeakDom, roots: &[Ref]) -> Vec<AssetRequest>;
 
 /// The bytes the caller has, by key. A key it leaves out is warned of and kept as a URI.
-pub struct Assets(BTreeMap<AssetKey, Vec<u8>>);
+/// A `HashMap`: `rbx_types::Ref` has no order. The FBX doesn't depend on the map's order.
+pub struct Assets(HashMap<AssetKey, Vec<u8>>);
 
 /// A binary FBX of the tree under `roots`.
 pub fn tree_to_fbx(dom: &WeakDom, roots: &[Ref], assets: &Assets) -> Result<Vec<u8>, Error>;
@@ -607,8 +625,9 @@ pub fn tree_to_fbx(dom: &WeakDom, roots: &[Ref], assets: &Assets) -> Result<Vec<
 /// The files an FBX names beside it (`RelativeFilename` with no `Content`), for the caller to read.
 pub fn fbx_files_needed(fbx: &[u8]) -> Result<Vec<String>, Error>;
 
-/// The tree an FBX holds, with the files beside it that `fbx_files_needed` named.
-pub fn fbx_to_tree(fbx: &[u8], beside: &BTreeMap<String, Vec<u8>>) -> Result<Tree, Error>;
+/// The tree an FBX holds, with the files beside it that `fbx_files_needed` named. `name` names
+/// the root of a file of today, which has no `roblox_class` (see below).
+pub fn fbx_to_tree(fbx: &[u8], beside: &BTreeMap<String, Vec<u8>>, name: &str) -> Result<Tree, Error>;
 
 pub struct Tree { /* the WeakDom and its roots */ }
 
@@ -619,7 +638,8 @@ pub struct TreeFile {
     pub property: String,
     /// The URI `roblox_ids` held for it.
     pub previous: Option<String>,
-    /// A mesh whose hash is the one written out.
+    /// A mesh whose hash is the one written out, or an image whose SHA-256 is the one in
+    /// `roblox_ids`. Always false in a file of today.
     pub is_unchanged: bool,
 }
 
@@ -631,11 +651,18 @@ impl Tree {
     pub fn roots(&self) -> &[Ref];
     pub fn files(&self) -> &[TreeFile];
     pub fn unresolved(&self) -> &[UnresolvedRef];
-    /// Sets a content property the library left empty, as `Model::set_mesh_id` does today.
+    /// Sets a content property the library left empty, as `Model::set_mesh_id` does today,
+    /// and the older id paired with it (see Paired ids).
     pub fn set_content(&mut self, instance: Ref, property: &str, uri: &str);
     pub fn to_rbxm(&self) -> Result<Vec<u8>, Error>;
 }
 ```
+
+A file of today, with no node that has `roblox_class`, converts as today (see Animations): `fbx_to_tree` gives the
+tree `fbx_to_model(fbx, name)` builds where the file has a mesh, its one root the `Model`, its parts' `.mesh` files its
+`files` (each `MeshContent`, with no previous URI), and its takes ignored, as `to-model` ignores them; and where it has
+none, the `KeyframeSequence` `fbx_to_keyframe_sequence(fbx, name)` builds, as its one root. Decision: a caller needn't
+know which kind of file it was handed, and a file of today means what it meant.
 
 Warnings go to `log`, as today. The command line gets two commands:
 
