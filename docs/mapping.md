@@ -422,7 +422,8 @@ and every other class with no place is an empty at its FBX parent's place.
 A `KeyframeSequence` is an animation take (an `AnimationStack`) on the bones of the assembly it is in or, for one under
 no assembly, as Studio's `AnimSaves` keeps them under a rig's `Model`, of the nearest `Model` above it that has one. Its
 keys follow the clip rules of [`conversion.md`](conversion.md) (KeyframeSequence to FBX): frame 0 rest, the frame rate,
-every bone keyed at every frame. A model may hold several, and each is a take.
+and each joint that leaves rest keyed at every frame; a held joint, named in `roblox_held`, and one that stays at rest
+have no curves. A model may hold several, and each is a take.
 
 Its `Keyframe`s, `Pose`s and `KeyframeMarker`s are the take, not nodes. The `KeyframeSequence` is also an empty, under
 the node of its parent, carrying its properties (`Loop`, `Priority`, `AuthoredHipHeight` and the rest), the settings of
@@ -430,22 +431,46 @@ the node of its parent, carrying its properties (`Loop`, `Priority`, `AuthoredHi
 `roblox_sequence`: the sequence itself, with every `Keyframe`, `Pose`, `NumberPose` and `KeyframeMarker` under it and
 their attributes, as an `.rbxm`, in base64.
 
-**The take's name** is the sequence's name, with `#` and its id where another sequence in the tree has the same name or
-the name holds `|`. Blender's importer names an action `<object>|<take>` and its exporter writes the take as
-`<object>|<action>`, so the name grows a prefix each trip (see The Blender round trip). Coming back, a take is matched
-by the part of its name after its last `|`: to the sequence of the id after `#`, or else to the sequence empty of that
-name. Where exactly one take and one sequence empty are left unmatched, as after renaming an action in Blender, they are
-one sequence, named after the take. Any other take left is a new `KeyframeSequence` under the armature's instance, with
-the armature's clip settings as today; any other empty left is its stored sequence, as it was, with a warning that its
-take is gone.
+**The take's name** is the sequence's name with `%`, `#` and `|` written `%25`, `%23` and `%7C`, as a URL escapes them,
+and `#` and its id after it where another sequence in the tree has the same name. So the name holds no `|` and no `#`
+but the id's: a sequence named `Combo#7` is the take `Combo%237`, which no reader takes for id 7. Blender changes a take's
+name on each trip (run, see The Blender round trip): its importer names an action `<object>|<take>` and its exporter
+writes the take as `<object>|<action>`, so each import and each export adds the armature's name in front; and its
+importer cuts a take's name past 63 bytes to its first 55 bytes, `_` and seven hex digits of the SHA-1 of the whole, so
+the end of the name, the sequence's own and its id, is what goes. With the armature `Hero_Character_Rig`, the take
+`Run#12` comes back from two trips whole, 82 bytes long, and is cut on the third import.
+
+Coming back, the takes are matched to the sequence empties in this order, each empty to one take at most, the takes in
+name order:
+
+1. **By id.** The part of the take's name after its last `|`, up to a `#`, unescaped, is the name, and the number after
+   the `#` the id: the take is the empty of that id.
+2. **Through Blender's naming.** For each empty still unmatched, the library replays Blender's naming of its take for up
+   to 64 trips, adding the armature node's name in front at each import and each export and cutting the name at each
+   import as the importer does; the take whose name the replay reaches is that empty's. This reads a cut name, whose own
+   segment is no name: the replay of Blender 5.3's rule gave the names Blender gave, cut and whole, through four trips
+   of two takes (run). It can't follow an armature renamed between trips.
+3. **By play.** The empty whose stored sequence the take plays, within the unedited level below; of several, the one of
+   the take's name, then the lowest id.
+4. **By name.** The empty of the take's name.
+5. **The last one.** Where exactly one take and one empty are left, as after renaming and editing an action in Blender,
+   they are one sequence, named after the take.
+
+Any other take left is a new `KeyframeSequence` under the armature's instance, named after the part of its name after
+its last `|`, unescaped (a cut name as it is, with a warning), with the armature's clip settings as today; any other
+empty left is its stored sequence, as it was, with a warning that its take is gone.
 
 **Coming back**, the take is played as the converter reads a clip (see [`conversion.md`](conversion.md)), and so is the
-stored sequence. Where they agree at every frame within the exact level (Thinning keys, there), the stored sequence
-comes back whole: its keyframes, their times, easings and names, its markers and every attribute, byte for byte. Where
-they don't, the take was edited, and it is fitted again as the clip rules say; then each `KeyframeMarker` and each
-named `Keyframe` of the stored sequence is put on the keyframe at its frame, which is added where the fit has none,
-and the attributes of `Keyframe`s and `Pose`s are lost, with a warning. Decision: an unedited clip must come back as it
-was, and the frames alone can't say what its keyframes were.
+stored sequence, at the take's frames. Where they agree at every frame within the unedited level, 0.0001 radians and
+0.00005 studs (the approximate level of Thinning keys, there), the stored sequence comes back whole: its keyframes,
+their times, easings and names, its markers and every attribute, byte for byte. Where they don't, the take was edited,
+and it is fitted again as the clip rules say; then each `KeyframeMarker` and each named `Keyframe` of the stored
+sequence is put on the keyframe at its frame, which is added where the fit has none, and the attributes of `Keyframe`s
+and `Pose`s are lost, with a warning. Decision: an unedited clip must come back as it was, and the frames alone can't
+say what its keyframes were. The level isn't the exact one (0.000005 radians, 0.000002 studs): Blender's re-bake moved
+frames by up to 0.0000018 studs in one trip (see [`conversion.md`](conversion.md), `to-fbx` measured), nine tenths of
+it, and its float32 noise gathers over trips. The unedited level is 25 times that, and an edit made in Blender's graph
+editor that is smaller (0.0057 degrees, 0.00005 studs) can't be seen; such an edit is lost to the stored sequence.
 
 Where a `KeyframeSequence` can't be a take, as when its poses name no bone of the tree, a pose has a weight other than
 0 and 1, or it holds a `NumberPose` (a face's FACS value), it and every instance under it are generic empties, with a
@@ -741,7 +766,12 @@ and, through a Normal Map node, Normal:
   normals and UVs, every array.
 - Run: two actions on an armature, exported with `bake_anim_use_all_actions`, are two takes, `Rig|run` and `Rig|walk`,
   which import as actions `Rig|Rig|run` and `Rig|Rig|walk` and export again as `Rig|Rig|Rig|run`: the name grows by the
-  object's name each trip.
+  object's name at each import and each export.
+- Run: on an armature `Hero_Character_Rig`, actions `Run#12` and `Combo%237` through four exports and imports. The
+  importer cuts the take's name, before it adds the object's, where it is past 63 bytes (`import_fbx.py`'s
+  `validate_blend_names`): `Combo%237` was cut on the second import and `Run#12` on the third, each to
+  `Hero_Character_Rig|Hero_Character_Rig|Hero_Character_Rig|Hero_Character_Ri_` and a hash, with a new hash each trip
+  after. A replay of that rule in Python gave every take and action name Blender gave, hashes included.
 - Run: with `add_leaf_bones` on (the default), each export adds a leaf bone to each bone without children (`Child_end`,
   then `Child_end_end`). A leaf bone carries no mesh and is ignored, as today.
 - Not run: how far Blender moves a transform through a trip (it keeps object transforms in float32), and whether an
@@ -752,7 +782,7 @@ and, through a Normal Map node, Normal:
 | | Survives | Doesn't |
 |---|---|---|
 | Generic | every value, as the four types; names through `roblox_name`; ids, copied by a duplicate and so deduplicated | a property's or an attribute's name past 63 bytes (hence `roblox_attributes`); a type Blender has but doesn't write back |
-| Native | geometry, transforms, bone rests, skin weights above 0, the images on five channels, takes | take names (prefixed each trip, hence the last segment), leaf bones (added, ignored) |
+| Native | geometry, transforms, bone rests, skin weights above 0, the images on five channels, takes | take names (prefixed each trip and cut past 63 bytes, hence the matching under Animations), leaf bones (added, ignored) |
 
 ## Conflicts
 
