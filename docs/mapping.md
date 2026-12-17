@@ -707,18 +707,34 @@ An FBX with no node that has `roblox_class` is a file of today, a clip or a mode
   than one armature is read on the first only, with a warning.
 - **A take left over** is named after the part of its name after its last `|`, unescaped, without the `#` and id
   that the writer gave it.
+- **Blender's copies of a take are left out.** With all actions on, Blender's exporter writes each action on every
+  armature whose bones it can move (run: two R15s, one with two sequences and one with one, came back from Blender as
+  six takes, each action on both rigs, `Other|R15|Walk` beside `R15|R15|Walk`). A take left over after the matching is
+  left out, with a debug log, where it is such a copy of a take matched on another armature: its name, past the
+  armatures' names Blender put in front of it, is the matched take's, and it moves its bones as that take moves its
+  own, within the unedited level. So the copy of an edited action is left out with it. A take of the same name that
+  moves its bones otherwise is the user's, and a new sequence.
 - **An edited take that can't be fitted** (it leaves every bone at rest, say) gives back the stored sequence, with a
-  warning.
+  warning that says the edit is dropped.
 - **The stored sequence's `UniqueId`s** are its instances' own; one that is zero, as in a sequence made in code, is
   given a new one when `rbx_binary` writes it, as any instance the tree writes is.
 - **A fit loses the tags** of the `Keyframe`s and `Pose`s as well as their attributes, and warns of both; a
   `KeyframeMarker` keeps its own.
-- **Blender's default bake counts as an edit.** Blender's exporter, at its default `bake_anim_simplify_factor` of 1,
-  drops frames that change by less than a thousandth of their value, which moves a frame of a real clip past the
-  unedited level: five of the game's clips (`walk`, `run`, `idle`, `jump`, `combat/block`) on the R15, two trips with
-  the default, all came back fitted again; with the bake settings of [`conversion.md`](conversion.md)'s Fixture
-  (`bake_anim_simplify_factor` 0.000001) all five came back whole (run). Small clips with straight moves came back whole
-  from the default (run, `takes_tests.rs`).
+- **What Blender's default bake leaves out is no edit.** Blender's exporter, at its default
+  `bake_anim_simplify_factor` of 1, leaves a frame out of a curve where it differs from the key kept before it by no
+  more than a thousandth of the two's size, or a ten-thousandth near 0 (`fbx_utils.py`'s `simplify`), and the curve
+  between the keys it keeps strays from the frames it left out past the unedited level. So a take plays its stored
+  sequence where, at each frame and bone, the pose is within the unedited level, or it is once each axis of the bone's
+  `Lcl` curves that has no key at the frame takes the value the stored sequence gives it there, and that value is one
+  Blender would have left out beside the key before it (with a millionth more for the float32 the key is in). An
+  axis keyed at the frame is held to the unedited level as it is, so an edited key is seen. Only a bone with Blender's
+  rotation order (XYZ) and no pre- or post-rotation is read so. Run: five of the game's clips (`walk`, `run`, `idle`,
+  `jump`, `combat/block`) on the R15, one trip with Blender's default bake, each came back whole (each came back
+  fitted again before), and a key of each moved a degree came back as a new fit. A second trip at the default is
+  fitted again: Blender's importer puts the keys it reads into its own bone space, whose straight line between the
+  keys the first export kept is no straight line in `Lcl`, so the frames the first export left out come back as keys
+  up to 0.0004 studs off (`walk`). With the bake settings of [`conversion.md`](conversion.md)'s Fixture
+  (`bake_anim_simplify_factor` 0.000001) every trip comes back whole.
 
 ### Materials
 
@@ -1450,12 +1466,14 @@ and, through a Normal Map node, Normal:
 - Run (slice 5): an R15 with four `KeyframeSequence`s, two of one name, as takes through two trips with the bake
   settings of [`conversion.md`](conversion.md)'s Fixture and `bake_anim_use_all_actions`: each action imported as `R15|<take>` and the takes exported as
   `R15|R15|<take>`, `R15|R15|R15|R15|<take>` after the second, as the replay gives, and every sequence came back byte
-  for byte. One through Blender's default export came back whole too. A key moved in one action came back as a new fit
+  for byte. One through Blender's default export came back whole too, and so did the game's clips (see Animations, As
+  built). A key moved in one action came back as a new fit
   of that take with its marker and named keyframe, the others whole; an action renamed `Strut` was matched by play, and
   renamed and edited, as the one left, gave its sequence its name.
-- Read, not run: with `bake_anim_use_all_actions`, Blender exports each action on every armature whose bones its curves
-  name (`export_fbx_bin.py`'s `find_validate_action_slot`), so a tree with two rigs of the same bones would get each
-  take on both; the second copy is a take left over, a new sequence under the other rig.
+- Run (slice 5): with `bake_anim_use_all_actions`, Blender exports each action on every armature whose bones its curves
+  name (`export_fbx_bin.py`'s `find_validate_action_slot`): two R15s in a folder, `R15` with Walk and Bend and `Other`
+  with Idle, came back as six takes, `R15|R15|Walk` and its copy `Other|R15|Walk` among them. The copies are left out
+  (see Animations, As built) and the folder came back whole, at the Fixture's bake settings and at Blender's default.
 - Not run: how far Blender moves a transform through a trip (it keeps object transforms in float32), and whether an
   FBX the library writes, rather than Blender, comes back with its geometry arrays the same.
 
@@ -1673,10 +1691,13 @@ The design is built in slices, each one useful alone and tested before the next.
    step of the matching made the only one that can match (by id, two sequences of one name that play the same; through
    Blender's naming, two edited takes whose names Blender cut; by play, takes renamed; by name, edited takes on another
    armature's name; the last one, renamed and edited), takes and empties left over, a sequence that can't be a take,
-   the stored sequence given back byte for byte against a new fit with its markers and named keyframes, and round trips
-   of an R15 with four sequences, two of one name, tree to FBX to tree (`compare_models` and exactly); and through
-   headless Blender 5.3 (ignored), as The Blender round trip says, and a clip from `to-fbx` and its model imported
-   with each bone's head in the same place against the root. omni-forge's 57 clips convert to byte-identical
+   the stored sequence given back byte for byte against a new fit with its markers and named keyframes, Blender's
+   copies of a take on a second rig left out (edited too) and a take of the same name that moves the rig otherwise
+   kept, frames thinned as Blender's default bake thins them against a key moved, and round trips of an R15 with four
+   sequences, two of one name, tree to FBX to tree (`compare_models` and exactly); and through headless Blender 5.3
+   (ignored), as The Blender round trip says, two animated rigs, a game clip through Blender's default bake (with
+   `RBX_FBX_CLIP`), and a clip from `to-fbx` and its model imported with each bone's head in the same place against the
+   root. omni-forge's 57 clips convert to byte-identical
    `KeyframeSequence`s and its `watch.fbx` gives a byte-identical `.rbxm` and `.mesh` files, `to-model` and `import`.
 6. **Skins.** `Bone`s, skinned `.mesh` files and FBX skins, hung from the armature. Tested on a skinned R15 body
    through Blender, posed off rest.

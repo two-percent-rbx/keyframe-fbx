@@ -136,7 +136,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   left; gives back the stored sequence where the take still plays it, and
   fits an edited take again, keeping its markers and named keyframes and
   warning of the attributes and tags of `Keyframe`s and `Pose`s it loses. A
-  take with no sequence becomes a new one under its armature.
+  take with no sequence becomes a new one under its armature, unless it is
+  Blender's copy of a matched take on another rig. Frames Blender's default
+  bake leaves out of a curve are no edit.
 
 ### Fixed
 
