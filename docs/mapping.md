@@ -382,8 +382,8 @@ A `MeshPart` whose mesh is skinned (`HasSkinnedMesh`) is a mesh node with an FBX
   once, through the skin. A mesh that hung from its joint's bone as well would move twice: in Blender, a mesh parented
   to a bone of the armature that deforms it, posed 60 degrees, was 2.0 studs off (run). Blender's importer parents a
   skinned mesh to the armature object with an armature modifier whatever the FBX hangs it from, a bone, the armature's
-  `Null` or the root, and its exporter writes one at the scene root (run). So coming back a skinned mesh's FBX parent
-  says nothing: its parent is `roblox_parent`, or without one the instance of its armature.
+  `Null` or the root, and its exporter writes a mesh so parented at the scene root (run). So coming back a skinned
+  mesh's FBX parent says nothing: its parent is `roblox_parent`, or without one the instance of its armature.
 - The mesh has a `Skin` deformer with a `Cluster` for each bone its mesh file names: the cluster's `Indexes` and
   `Weights` are the vertices that bone moves and by how much. The weights are in the mesh file the caller supplies
   (version 4.00 and up: a bone list, subsets of bones, up to four bones a vertex). A bone name is the `Bone` of that
