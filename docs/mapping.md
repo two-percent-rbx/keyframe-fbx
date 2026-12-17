@@ -308,15 +308,26 @@ So each root carries the writer's version in `roblox_database`, and its list of 
 for each class of an instance under the root, its fields the class name and then `name:Type` for each property the
 writer's database serialises for that class, inherited ones included, the type a `Variant` name or, for an enum,
 `Enum.` and the enum's name (`Material:Enum.Material`). Decision: without the writer's list, a property the reader's
-database has dropped can't be told from an attribute, as both are custom properties of their own name.
+database has dropped can't be told from an attribute, as both are custom properties of their own name. The reader
+takes the `roblox_schema` of every root as one list, so a node moved under another root in Blender is still read by
+it; where two roots list a class differently (two files joined in Blender), each property is read by the list that
+has it, and a name two lists give different types is read by its own root's.
+
+The database the library writes and reads with is the one `rbx_reflection_database` bundles (`get_bundled()`), handed
+explicitly to `rbx_binary` and `rbx_xml`, as `to_model.rs` already takes the bundled one for its own lookups
+(`model.rs` reads a file with `rbx_binary`'s and `rbx_xml`'s defaults today, which this changes). Their defaults,
+`rbx_reflection_database::get()` and `rbx_binary`'s `Deserializer::new()`, prefer a local database (`RBX_DATABASE`,
+`~/.rbxreflection`), and then `roblox_database` and `roblox_schema` could name a database the library didn't use.
+Inside the library the database is a parameter, so a test can hand it another; the public API takes none.
 
 Coming back, a custom property on a node whose class `roblox_schema` lists is a property where the list has it, a
 setting where its name starts with `roblox_`, and otherwise an attribute, as today, one added in Blender included. Two
 names the list lacks are read by the reader's database instead: one named after a property it has for the class and
 doesn't serialise is an error, as today, and one named after a property it serialises, newer than the writer's
 database, is an attribute, as the writer wrote it, with a warning. On a node whose class the list lacks, an instance
-made in Blender of a class not in the tree before, the reader's database decides, as today. A property is then read as
-`rbx_binary` reads a file with the reader's database:
+made in Blender of a class not in the tree before, the reader's database decides, as today. A listed property's
+custom property is parsed as the type the list gives it, and then read as `rbx_binary` reads a file with the reader's
+database, which turns it into the reader's type:
 
 | In the reader's database | Comes back |
 |---|---|
@@ -488,8 +499,10 @@ so the end of the name, the sequence's own and its id, is what goes. With the ar
 Coming back, the takes are matched to the sequence empties in this order, each empty to one take at most, the takes in
 name order:
 
-1. **By id.** The part of the take's name after its last `|`, up to a `#`, unescaped, is the name, and the number after
-   the `#` the id: the take is the empty of that id.
+1. **By id.** The part of the take's name after its last `|`, up to a `#`, unescaped, is the name, and what follows
+   the `#` the id, where it is all digits: the take is the empty of that id. A take name in the cut form, 55 bytes or
+   fewer, `_` and seven hex digits, as the importer writes one, isn't read so, as the cut can fall inside the id:
+   `…|Run#12` can be cut to `…|Run#1_a1b2c3d`.
 2. **Through Blender's naming.** For each empty still unmatched, the library replays Blender's naming of its take for up
    to 64 trips, adding the armature node's name in front at each import and each export and cutting the name at each
    import as the importer does; the take whose name the replay reaches is that empty's. This reads a cut name, whose own
@@ -514,8 +527,10 @@ sequence is put on the keyframe at its frame, which is added where the fit has n
 and `Pose`s are lost, with a warning. Decision: an unedited clip must come back as it was, and the frames alone can't
 say what its keyframes were. The level isn't the exact one (0.000005 radians, 0.000002 studs): Blender's re-bake moved
 frames by up to 0.0000018 studs in one trip (see [`conversion.md`](conversion.md), `to-fbx` measured), nine tenths of
-it, and its float32 noise gathers over trips. The unedited level is 25 times that, and an edit made in Blender's graph
-editor that is smaller (0.0057 degrees, 0.00005 studs) can't be seen; such an edit is lost to the stored sequence.
+it, and its float32 noise gathers over trips. The unedited level is about 28 times the noise measured in studs
+(0.00005 against 0.0000018) and 48 times that in turns (0.0001 radians against 0.00012 degrees, 0.0000021 radians), 20
+and 25 times the exact level; and an edit made in Blender's graph editor that is smaller (0.0057 degrees, 0.00005
+studs) can't be seen, so such an edit is lost to the stored sequence.
 
 Where a `KeyframeSequence` can't be a take, as when its poses name no bone of the tree, a pose has a weight other than
 0 and 1, or it holds a `NumberPose` (a face's FACS value), it and every instance under it are generic empties, with a
@@ -939,8 +954,10 @@ The design is built in slices, each one useful alone and tested before the next.
 
 1. **The generic layer.** Tree to FBX to tree, every instance an empty at its place (see Places); all 41 encodings,
    names, ids, order, parents, tags, attributes, unknown properties, the database stamp and `roblox_schema`, read
-   against another version's database as well (the 728 and 741 ones); `assets_needed` returns nothing yet. Tested by a
-   mixed `.rbxm` (a `Model` with parts of each shape, a `MeshPart`, an `Attachment`, a `Script` with a long `Source`, a
+   against another version's database as well: 728's and 741's `rbx_reflection_database` can't be linked into one
+   build (3.0.0 and 3.0.1 are semver-compatible), so the test loads 741's `database.msgpack` as a fixture and hands it
+   to the library's reader in place of the bundled 728 one; `assets_needed` returns nothing yet. Tested by a mixed
+   `.rbxm` (a `Model` with parts of each shape, a `MeshPart`, an `Attachment`, a `Script` with a long `Source`, a
    `Humanoid`, an `ObjectValue` pointing in and one pointing out, attributes of every type, tags with commas and spaces,
    two siblings of one name, a name past 63 bytes) through a headless Blender 5.3 import and export, coming back the
    same instance for instance and property for property.
