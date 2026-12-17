@@ -16,6 +16,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `rbx-fbx` (`keyframe_fbx` to `rbx_fbx`), as they will convert more than
   keyframes: rigged models are next. An exported FBX names `rbx-fbx` as its
   creator.
+- `tree_to_fbx` treats a `Motor`, `Motor6D`'s base class, as a bone, and a
+  `Glue`, `ManualGlue`, `Rotate`, `RotateP`, `RotateV` or `VelocityMotor` as a
+  weld, as it did `Weld`, `ManualWeld` and `Snap`: any `JointInstance` that is
+  no `Motor` holds its parts at `C0` and `C1`. `rig.rs` reads them so too.
+- A `VehicleSeat`, a `BasePart` with no `Shape`, is a generated box of its
+  `Size` in `tree_to_fbx`, not an empty, and a `Camera`'s node is at its
+  `CFrame`, not at its parent's place.
+- `docs/mapping.md` takes unions out of the slices: the owner dropped them,
+  so they are generic only, and the design stays marked not planned.
 
 ### Added
 
@@ -75,3 +84,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   user's Open Cloud API key (`--api-key` or `RBX_FBX_API_KEY`) through
   Roblox's asset delivery API, and back to a model with its files and a
   `files.json`.
+- `docs/classes.md`, every creatable class (348 in `rbx_reflection_database`
+  3.0.0, Roblox 728) by family as a native form, built or planned, or generic
+  only, with a test that keeps it true to the database. `docs/mapping.md`
+  gains Planned forms (lights, the camera, `SpecialMesh`'s primitive types,
+  `BlockMesh`, `CylinderMesh`, `Beam` and `Trail` ribbons, `CharacterMesh`,
+  layered clothing's cages, the face and curve animations) as slices 7 to 9,
+  the Blender conflict measured between shape key animation and several takes
+  as an open question, and corrections to its class counts (222 not creatable
+  and no service, not 536), `Decal`'s and `Texture`'s properties,
+  `CharacterMesh`'s, `MeshPart`'s `JointOffset` and the classes the code
+  already takes by `is_a` (`Seat`, `Hat` and the rest).
+
+### Fixed
+
+- The delivery test that checks the API key is never logged keeps only the
+  records of its own thread, as the logger is global and the tests run in
+  parallel.

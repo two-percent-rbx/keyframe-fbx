@@ -3,7 +3,8 @@
 What rbx-fbx is for: a Roblox instance tree in, an FBX scene out, and back, with nothing a Roblox instance carries left
 behind. This is a design, built in the slices Slices lists: slice 1, the generic layer, slice 2, parts and joints, and
 slice 3, assets, are built (`src/generic.rs`, `src/tree.rs`, `src/native.rs`, `src/shapes.rs`, `src/mesh_file.rs`), and
-of the rest only the rows marked as built today are code.
+of the rest only the rows marked as built today are code. [`classes.md`](classes.md) says, for each of the 348 creatable
+classes, whether it has a native form (built or planned) or is generic only.
 
 The rules in [`conversion.md`](conversion.md) are the parts of this that exist: KeyframeSequence to FBX and back (the
 clip rules) and FBX to model (Models). This document builds on them. Where it changes one of their rules it says so, and
@@ -25,13 +26,13 @@ Words used here:
 | Roblox | FBX | Back in Roblox | Today |
 |---|---|---|---|
 | any instance | a node; an empty (`Null`) when its class has no native form; `roblox_class`, `roblox_id`, its name and every property as custom properties | the same instance | `tree_to_fbx`, `fbx_to_tree`: every instance an empty (slice 1), but parts and joints (slice 2) |
-| `Model`, `Folder`, `Tool`, `Accessory` | an empty; a `Model` at its `WorldPivotData` | the same | `to-model` makes the `Model` |
+| `Model` and every class under it (`Tool`, `Actor`, `WorldModel`, ...), `Folder`, `Accessory`, `Accoutrement`, `Hat` | an empty; a `Model` at its `WorldPivotData` | the same | `to-model` makes the `Model` |
 | `MeshPart` | a mesh, from the mesh file the caller supplies for its `MeshContent` | `MeshPart`, a new `.mesh` file where the mesh changed | `to-model`, `tree_to_fbx`, `fbx_to_tree` (slice 3); a placeholder box without a file |
-| `Part` (`Block`, `Ball`, `Cylinder`, `Wedge`, `CornerWedge`), `WedgePart`, `CornerWedgePart`, `TrussPart` | a generated mesh, `roblox_class` and `Shape` | the class, sized from the mesh's bounds, its geometry ignored; a `MeshPart` once `roblox_class` is deleted | `tree_to_fbx`, `fbx_to_tree` (slice 2) |
-| `UnionOperation`, `IntersectOperation`, `NegateOperation` | a mesh of its solved shape, its operands as hidden meshes under it | the union: as it was where nothing was edited, with new operands and flagged for re-solving where they were | no |
-| `Motor6D` | a bone, its part's mesh parented to it unless the part is skinned | `Motor6D` | `to-model`, `to-fbx`, `tree_to_fbx`, `fbx_to_tree` |
+| `Part` (`Block`, `Ball`, `Cylinder`, `Wedge`, `CornerWedge`), `WedgePart`, `CornerWedgePart`, `TrussPart`, every class under them (`Seat`, `SpawnLocation`, `FlagStand`, `SkateboardPlatform`), and `VehicleSeat` (a `BasePart`, drawn as a block) | a generated mesh, `roblox_class` and `Shape` | the class, sized from the mesh's bounds, its geometry ignored; a `MeshPart` once `roblox_class` is deleted | `tree_to_fbx`, `fbx_to_tree` (slice 2) |
+| `UnionOperation`, `IntersectOperation`, `NegateOperation` | not planned (the owner dropped unions): generic only, an empty at its `CFrame` with every property | the same | `tree_to_fbx`, `fbx_to_tree` |
+| `Motor6D`, `Motor` (its base class) | a bone, its part's mesh parented to it unless the part is skinned | the same | `to-model`, `to-fbx`, `tree_to_fbx`, `fbx_to_tree` |
 | `AnimationConstraint` | a bone between its two attachments | `AnimationConstraint` | `to-fbx`, `tree_to_fbx`, `fbx_to_tree` |
-| `Weld`, `ManualWeld`, `Snap`, `WeldConstraint`, `RigidConstraint` | the welded part's mesh parented to the other's, and an empty for the weld | the joint | `to-model` (`Weld`), `tree_to_fbx`, `fbx_to_tree` |
+| `Weld`, `ManualWeld`, `Snap`, `WeldConstraint`, `RigidConstraint`, and the legacy joints `Glue`, `ManualGlue`, `Rotate`, `RotateP`, `RotateV`, `VelocityMotor` | the welded part's mesh parented to the other's, and an empty for the weld | the joint | `to-model` (`Weld`), `tree_to_fbx`, `fbx_to_tree` |
 | `Attachment` | an empty under its part's mesh | `Attachment` | `to-model` |
 | `Bone` | a bone | `Bone` | no |
 | skinned `MeshPart` | a mesh with an FBX skin on its `Bone`s, hung from its armature | skinned `MeshPart` and `Bone`s | refused |
@@ -39,8 +40,12 @@ Words used here:
 | `SurfaceAppearance` | the part's FBX material, an image per map | `SurfaceAppearance`, image files | no |
 | a part's `Color`, `Transparency`, `TextureContent` | the part's own material: its colour, alpha and base colour image | the same | `to-model` (`Color`) |
 | `Shirt`, `Pants`, `ShirtGraphic` | an FBX material with the template, in a slot on each body part it covers | the same, image files | no |
-| `Decal`, `Texture`, `MaterialVariant`, `TerrainDetail`, `ParticleEmitter`, `Beam`, `Trail`, `SpecialMesh` | a card (a mesh for `SpecialMesh`) with its images | the same, image files | no |
-| `Humanoid`, scripts, values, lights, sounds, GUIs and every other class | an empty with custom properties | the same | `tree_to_fbx`, `fbx_to_tree` |
+| `Decal`, `Texture`, `MaterialVariant`, `TerrainDetail`, `ParticleEmitter`, `Beam`, `Trail`, `FileMesh`, `SpecialMesh`, `CharacterMesh` | a card (a mesh for the meshes) with its images | the same, image files | no |
+| `PointLight`, `SpotLight`, `SurfaceLight`, `Camera` | planned, slice 7: an FBX `Light` or `Camera` (see Planned forms); a `Camera`'s node is at its `CFrame` | the same | the node's place only |
+| `SpecialMesh` primitive types, `BlockMesh`, `CylinderMesh`, `Beam` and `Trail` ribbons, `CharacterMesh` on its body part | planned, slice 7 (see Planned forms) | the same | no |
+| `WrapLayer`, `WrapTarget`, `WrapDeformer` | planned, slice 8: hidden cage meshes | the same | no |
+| `FaceControls`, `NumberPose`, `CurveAnimation` and its curves | planned, slice 9: a face rig and blend shapes, a take | the same | no |
+| `Humanoid`, scripts, values, sounds, GUIs and every other class | an empty with custom properties | the same | `tree_to_fbx`, `fbx_to_tree` |
 | attributes | a custom property each | attributes | `to-model`, `tree_to_fbx`, `fbx_to_tree` |
 | tags | `roblox_tags` | tags | `tree_to_fbx`, `fbx_to_tree` |
 
@@ -63,8 +68,8 @@ layer); any other is an empty, at its place where it has one (see Places). Each 
 | `roblox_attributes` | `KString` | the attributes that can't be custom properties of their own | where one can't |
 | `roblox_properties` | `KString` | the properties the database doesn't know for the class, or holds as another type (see Unknown properties) | where it has any |
 | `roblox_ids` | `KString` | the asset ids the native form holds the files of, and each image's hash (see Assets and ids) | where it has any |
-| `roblox_operands` | `int` | 1: the node is a union's operand container (see Unions) | on that container only |
-| `roblox_operand` | `int` | the node's place among its union's operands, from 1 (see Unions) | on each operand only |
+| `roblox_operands` | `int` | 1: the node is a union's operand container (see Unions; not planned) | on that container only |
+| `roblox_operand` | `int` | the node's place among its union's operands, from 1 (see Unions; not planned) | on each operand only |
 | one per property | as Encodings says | a property's value, named after the property; every serialised property but `Name` | for each property the instance holds |
 | one per attribute | as Encodings says | an attribute's value, named after the attribute | for each attribute |
 
@@ -99,8 +104,9 @@ row for each of the 41.
 The reflection database in `Cargo.lock`, `rbx_reflection_database` 3.0.0 (Roblox version 728), counted with a program
 that reads `get_bundled()` and isn't in the repository:
 
-- 892 classes: 322 services, 536 not creatable, 348 creatable and no service. 394 classes declare a serialised
-  property of their own.
+- 892 classes: 322 services, 222 not creatable and no service, 348 creatable and no service (536 classes carry the
+  `NotCreatable` tag, 314 of them services, so 322 + 222 + 348 = 892). The 348 are in [`classes.md`](classes.md), checked
+  against the database by a test. 394 classes declare a serialised property of their own.
 - 2,593 serialised properties: canonical properties whose serialisation is `Serializes` (2,567) or `SerializesAs`
   (26). The rest are 1,236 that don't serialise, 65 that migrate to another and 42 aliases, none of which is in a file
   as itself.
@@ -249,8 +255,8 @@ added in Blender, is a container too, with a warning (a bone Blender adds at a c
 
 ### Places
 
-A node's transform is its instance's place where the instance has one: a part's `CFrame`, an `Attachment`'s or `Bone`'s
-`CFrame` on its parent, a `Model`'s `WorldPivotData`. A node of an instance with no place has its FBX parent's place,
+A node's transform is its instance's place where the instance has one: a part's `CFrame`, a `Camera`'s `CFrame` in the
+world, an `Attachment`'s or `Bone`'s `CFrame` on its parent, a `Model`'s `WorldPivotData`. A node of an instance with no place has its FBX parent's place,
 an identity local transform, and moving it in Blender changes nothing. A `Model` with no `WorldPivotData` is at the
 origin, and comes back with none while its empty is still there. Whether a node is still at its instance's place is
 judged in the world, an `Attachment`'s and a `Bone`'s on its parent's world, so that a child's float32 noise through
@@ -389,7 +395,9 @@ which tells an original from its duplicate (see Ids); coming back, the name of a
   held until slice 6. Without a file, or with one the library can't read, it is a placeholder: a box of its `Size`,
   with `roblox_placeholder` set to 1, its `MeshContent` kept as a generic property, and a warning that names the id;
   an edit to the box in Blender makes it a new mesh (see Assets and ids, In).
-- **`Part`, `WedgePart`, `CornerWedgePart`, `TrussPart`**: a mesh the library generates for the shape, filling `Size`:
+- **`Part`, `WedgePart`, `CornerWedgePart`, `TrussPart`, and every class under them** (`Seat`, `SpawnLocation`,
+  `FlagStand`, `SkateboardPlatform`: the code takes any `is_a` of them) **and `VehicleSeat`** (a `BasePart` and no `Part`,
+  with no `Shape`, drawn as a block): a mesh the library generates for the shape, filling `Size`:
   `Block` a box; `Ball` a sphere of 32 segments and 16 rings; `Cylinder` a 32-sided cylinder along X; `Wedge` and
   `WedgePart` a box whose top face is cut from the top back edge to the bottom front edge, as Roblox draws one;
   `CornerWedge` and `CornerWedgePart` the corner wedge Roblox draws, taken to be a pyramid on the bottom face whose
@@ -404,8 +412,8 @@ which tells an original from its duplicate (see Ids); coming back, the name of a
   frame and bounds, and its geometry ignored, with a warning where its hash changed (see Mesh hashes). Delete
   `roblox_class` in Blender to make it a `MeshPart` of that geometry; the shape classes' own properties a `MeshPart`
   lacks (`Shape`, `FormFactor`, `style`) are then left out with a warning, not made attributes.
-- **`UnionOperation`, `IntersectOperation`, `NegateOperation`**: a mesh of the shape Roblox solved, with its operands
-  under it (see Unions).
+- **`UnionOperation`, `IntersectOperation`, `NegateOperation`**: not planned: generic only, an empty at its `CFrame`
+  (see Unions).
 
 A mesh hangs from another mesh only where a weld joins them, as today, so a part whose parent is a part it isn't
 welded to is under the node of its nearest ancestor that is no part, with `roblox_parent`.
@@ -417,7 +425,13 @@ that Roblox does so on load isn't checked in Studio (see Open questions). Where 
 
 ### Unions
 
-Decision: a union comes back as a union, edited or not. A `PartOperation` (`UnionOperation`, `IntersectOperation`,
+**Not planned.** The owner dropped union support: a `UnionOperation`, `IntersectOperation`, `NegateOperation` and
+`PartOperationAsset` are generic only, an empty with every property, which comes back as it was (`shapes::of` gives a
+union no mesh). Nothing below is built or on the Slices list, and every other mention of unions in this document
+(`roblox_operands`, `roblox_operand`, `Tree::unsolved`, Conflicts, What can't round-trip, the Blender run, Open
+questions) is the same design, kept for the day it is wanted.
+
+Decision (the design if it is built): a union comes back as a union, edited or not. A `PartOperation` (`UnionOperation`, `IntersectOperation`,
 `NegateOperation`) holds two things: the parts it was made of, and the shape Roblox solved from them. Neither is a
 mesh file Blender can read as it is, and Roblox's solver isn't public, so rbx-fbx never solves one: it carries both,
 shows them, and hands an edited union back to Roblox to solve.
@@ -525,7 +539,10 @@ A `MeshPart` whose mesh is skinned (`HasSkinnedMesh`) is a mesh node with an FBX
 
 What is lost: a vertex weighted by more than four bones keeps the four largest, scaled to add to 1, with a warning, as
 Roblox takes four. A weight of 0 isn't kept, which plays the same. The mesh file's FACS data (a dynamic head's face
-poses) has no FBX form here, and a mesh whose hash changed loses it, with a warning. How many bones a subset may hold
+poses) has no FBX form until slice 9 (see Planned forms), and a mesh whose hash changed loses it, with a warning.
+`MeshPart.HasJointOffset` and `JointOffset` are generic: whether they move a skinned mesh against its bones is a Studio
+check (see Open questions). `DoubleSided`, `RenderFidelity`, `CollisionFidelity` and `FluidFidelityInternal` are generic
+too, rightly: Roblox makes its own levels of detail, and Blender's backface culling isn't in FBX. How many bones a subset may hold
 is checked against Roblox's mesh format when this is built (see Open questions).
 
 A skinned part keeps its joint: a `Motor6D` that moves it is a bone as any joint's (see Joints), carrying no mesh, and
@@ -539,7 +556,7 @@ moving a part in Blender moves what is jointed to it, as in Roblox. A skinned pa
 meshes).
 
 **Assemblies and their roots.** Parts joined by joints are an assembly. Its root is found as `rig.rs` finds a rig's:
-a part that is the `Part1` of no `Motor6D` or `AnimationConstraint`, and of a welded group, the `PrimaryPart` where it
+a part that is the `Part1` of no `Motor6D`, `Motor` or `AnimationConstraint`, and of a welded group, the `PrimaryPart` where it
 is in the group. From the root the joints are walked in their direction, `Part0` to `Part1`, and a joint that reaches a
 part not yet reached is its native form. A joint against the walk (one whose `Part1` is nearer the root), a second
 joint on a part, and a joint whose parts are in different assemblies are generic empties, which come back as they
@@ -561,18 +578,22 @@ armature, and its parts' meshes hang from its bones there, with `roblox_parent` 
 pack's empty, the torso's mesh and the empty between came back bones of the R15's armature). The assembly's root has a bone too, a container, named after the
 root part: `HumanoidRootPart` has no joint, but an animation can pose it (see [`conversion.md`](conversion.md), Pose).
 
-- **`Motor6D`**: a bone (`LimbNode`) named after the part it moves, under the bone of the part it hangs from, at the
-  joint's frame, its rest; the moved part's mesh is parented to it, unless the part is skinned (see Skinned meshes).
-  That is the convention of [`conversion.md`](conversion.md) (The convention the FBX follows, and Rigs under
-  KeyframeSequence to FBX): a pose's name is its bone's, so animations play. The bone's custom properties are the
-  joint's (see Names for its name).
+- **`Motor6D`, and `Motor`**, its base class (`DesiredAngle` and `MaxVelocity` generic; the test is `is_a(Motor)`, and
+  the class comes back from `roblox_class`): a bone (`LimbNode`) named after the part it moves, under the bone of the
+  part it hangs from, at the joint's frame, its rest; the moved part's mesh is parented to it, unless the part is
+  skinned (see Skinned meshes). That is the convention of [`conversion.md`](conversion.md) (The convention the FBX
+  follows, and Rigs under KeyframeSequence to FBX): a pose's name is its bone's, so animations play. The bone's custom
+  properties are the joint's (see Names for its name).
 - **`AnimationConstraint`**: a bone as a `Motor6D`'s, at `Attachment0`'s frame. It has no `C0`, `C1`, `Part0` or
   `Part1`: its rest is its two attachments' `CFrame`s, each an empty under its part's mesh, and its serialised
   `Transform` (the pose it was saved in) stays generic. Coming back, the attachments are read from their empties, and
   the bone's rest is checked against them: where it disagrees, the attachments win, with a warning.
-- **`Weld`, `ManualWeld`, `Snap`, `WeldConstraint`, `RigidConstraint`** (the welds `rig.rs` moves as one): the moved
-  part's mesh parented to the other's, holding it where it is, and an empty for the weld under the moved part's mesh,
-  with its class and properties, so its name, attributes and the like come back. Coming back, a mesh under a mesh is a
+- **`Weld`, `ManualWeld`, `Snap`, `WeldConstraint`, `RigidConstraint`** (the welds `rig.rs` moves as one), **and the
+  legacy joints**: a weld is any `JointInstance` that is no `Motor`, which adds `Glue` and `ManualGlue` (rigid; `F0` to
+  `F3` generic) and `Rotate`, `RotateP`, `RotateV` and `VelocityMotor` (legacy hinges, which at rest hold their parts at
+  `C0` and `C1` as a weld does; their angles and runtime rotation stay generic). Each is the moved part's mesh parented
+  to the other's, holding it where it is, and an empty for the weld under the moved part's mesh, with its class and
+  properties, so its name, attributes and the like come back. Coming back, a mesh under a mesh is a
   `Weld` as today, and the weld empty under it, where there is one, gives it its class and properties. A weld empty
   whose meshes are no longer parented so in Blender is the weld its generic properties say, with a warning: Roblox will
   pull the parts back together.
@@ -581,13 +602,16 @@ root part: `HumanoidRootPart` has no joint, but an animation can pose it (see [`
 
 - **`Attachment`**: an empty under its part's mesh at its `CFrame`, as today.
 - **`Bone`**: a bone, see Skinned meshes. Coming back, a bone with `roblox_class` `Bone` is a `Bone`, one with
-  `roblox_class` `Motor6D` is a `Motor6D` whether it carries a mesh or not (a skinned part's carries none), and a bone
+  `roblox_class` `Motor6D` (or `Motor`) is that class whether it carries a mesh or not (a skinned part's carries none), and a bone
   that carries a mesh and no class is a `Motor6D`, as today.
 
 ### Models and folders
 
-A `Model` is an empty at its `WorldPivotData` (see Places), so moving it in Blender moves what is under it. A `Folder`
-and every other class with no place is an empty at its FBX parent's place.
+A `Model` is an empty at its `WorldPivotData` (see Places), so moving it in Blender moves what is under it, and so is
+every class under it (`Tool`, `Actor`, `WorldModel`, `ProceduralModel`, `HopperBin`, `Flag`, the deprecated `Status`). A
+`Folder` (and `GeneratedFolder`), an `Accessory` and its deprecated `Accoutrement` and `Hat`, and every other class with
+no place is an empty at its FBX parent's place. An accessory's `Handle` is a part, hung from its body part by the `Weld`
+Roblox names `AccessoryWeld` (a `Weld`: there is no `AccessoryWeld` class in 728), and `AttachmentPoint` is generic.
 
 ### Animations
 
@@ -740,11 +764,226 @@ read as a part welded to it.
 | `Decal` | a quad on its part's `Face`, filling it | `TextureContent` on Base Color; `NormalMapContent`, `RoughnessMapContent`, `MetalnessMapContent` as SurfaceAppearance's |
 | `Texture` | the same, its UVs tiled by `StudsPerTileU` and `StudsPerTileV` and offset by `OffsetStudsU` and `OffsetStudsV` | as `Decal` |
 | `MaterialVariant`, `TerrainDetail` | a quad of `StudsPerTile` | `ColorMapContent`, `NormalMapContent`, `RoughnessMapContent`, `MetalnessMapContent`, `EmissiveMaskContent` |
-| `ParticleEmitter`, `Beam`, `Trail` | a quad one stud across at its parent's place | `TextureContent` |
-| `SpecialMesh`, `FileMesh`, `CharacterMesh` | the mesh file for its `MeshContent`, scaled by `Scale` and moved by `Offset` | `TextureContent` on Base Color |
+| `ParticleEmitter` | a quad one stud across at its parent's place | `TextureContent` |
+| `Beam`, `Trail` | a quad one stud across at its parent's place; slice 7 makes it a ribbon between its attachments (see Planned forms) | `TextureContent` |
+| `FileMesh`, `SpecialMesh` of `MeshType` `FileMesh` | the mesh file for its `MeshContent`, scaled by `Scale` (in the file's own units) and moved by `Offset` | `TextureContent` on Base Color |
+| `SpecialMesh` of another `MeshType`, `BlockMesh`, `CylinderMesh` | slice 7: a generated mesh (see Planned forms) | `TextureContent` on Base Color |
+| `CharacterMesh` | the mesh file for its `MeshContent`, on the R6 part its `BodyPart` names (no `Scale` or `Offset`: slice 7, see Planned forms) | `BaseTextureContent` on Base Color, `OverlayTextureContent` |
 
 Clothing is no card (see Clothing). A `SpecialMesh` card is a mesh like a `MeshPart`'s: an edit gives it a new mesh
 file.
+
+**What a `Decal` or `Texture` holds beyond its images** (read, the database: 728's `Decal` also serialises `Color3`,
+`Transparency`, `UVOffset`, `UVScale`, `Rotation`, `ZIndex` and `AutoLocalize`). `Color3` is the card's material colour
+(`DiffuseColor`) and `Transparency` its `TransparencyFactor`; `UVOffset`, `UVScale` and `Rotation` are the card's UVs, as
+a `Texture`'s tiling is (on top of it, for a `Texture`). Each is also a generic property, and coming back each is native
+where it disagrees (a colour or alpha edited in Blender; the UVs are the card's geometry, which is ignored, so those
+stay generic). `ZIndex` and `AutoLocalize` are generic. (Inferred from how Roblox applies them; to check in Studio when
+cards are built.)
+
+### Planned forms
+
+These classes have no native form yet. Each is a design from a class audit of every creatable class (see
+[`classes.md`](classes.md)), built in slices 7 to 9 (see Slices): lights, the camera, the mesh classes, ribbons and
+`CharacterMesh` first; then layered clothing's cages, once meshes are in; the face and curve animations last. What each
+says is marked **run** (Blender 5.3.1, headless, on scratch files), **read** (Blender's `io_scene_fbx` source,
+rbx-fbx's source, the reflection database or Roblox's documentation) or **inferred**, as the rest of this document
+marks it. Every form keeps the generic layer on its node, as every native form does, so a value the form can't hold is
+still a custom property.
+
+#### Lights: `PointLight`, `SpotLight`, `SurfaceLight`
+
+A `Model` node of type `Light`, with a `NodeAttribute` `Light`, under its parent's node (a part's mesh or an
+`Attachment`'s empty), carrying the generic layer on the `Model` node.
+
+| Roblox | FBX `Light` property | Blender | Survives a trip |
+|---|---|---|---|
+| class | `LightType`: 0 point, 2 spot (and 2 for `SurfaceLight`, below) | light type | point and spot, run |
+| `Color` | `Color` | Color | run |
+| `Brightness` | `Intensity`, `Brightness` times 100 | `energy` = `Intensity` / 100 (read: `blen_read_light`); the exporter writes `energy` * 100 * 2^exposure (read) | run |
+| `Shadows` | `CastShadows` | Shadow | run |
+| `SpotLight.Angle`, `SurfaceLight.Angle` | `OuterAngle`, degrees, the whole cone | `spot_size` | run, 70 degrees exactly |
+| (none) | `InnerAngle` = `OuterAngle` (a hard edge) | `spot_blend` 0 | Blender writes it back as `spot_size * (1 - blend)`; ignored coming back |
+| `Face` | the node's turn: FBX lights shine down local -Y (read: `MAT_CONVERT_LIGHT`) | direction | run: a spot turned 30 and 45 degrees kept its direction to 4 decimals through two trips |
+
+Generic: `Range` (Blender writes `DecayStart` as a constant 25 and never reads it, and FBX has no range: read),
+`Enabled` (Blender writes `CastLight` always true and never reads it: read), and every property again as custom
+properties.
+
+**Place.** A light in a part is at the part's centre, one in an `Attachment` at the attachment (inferred from how Roblox
+draws them; to check in Studio). The light has no place of its own, so moving it in Blender changes nothing, with a
+warning, as for any node with no place. A `SpotLight` points out of its `Face` in its parent's frame (an attachment's
+axes for one in an attachment).
+
+**`SurfaceLight`.** FBX has an area light (`LightType` 3) and Blender writes one, but its importer maps only 0, 1 and 2
+and makes anything else a point light with no size (run: an area light came back `POINT`, size gone; read:
+`blen_read_light`). So a `SurfaceLight` is written as a spot (type 2) at the centre of its `Face` on the part, pointing
+out of the face, `OuterAngle` its `Angle`; `roblox_class` keeps it a `SurfaceLight`. The face's area isn't shown.
+
+**Coming back.** The class is `roblox_class`. `Color`, `Brightness`, `Shadows` and `Angle` are native where they
+disagree with the generic values (Conflicts' float32 noise). `Face` is the nearest of the six directions to the light's
+direction in its parent's frame; one more than noise off an axis is warned of, as Roblox can't aim a light in a part
+other than by `Face` (aim one in an attachment by turning the attachment). A light whose node came back of another type
+(a spot made a point in Blender) keeps its generic `Angle`.
+
+**Blender.** Run: a point, a spot and a sun light, with object custom properties (`roblox_class`, `Range`), through two
+trips: type, energy, colour, shadow, spot size and blend, place, direction and custom properties came back the same.
+Read: the light's data-block custom properties are read on import but not written on export
+(`fbx_data_light_elements` writes none), so the generic layer goes on the object (the `Model` node).
+
+#### The camera: `Camera`
+
+A `Model` node of type `Camera` with a `NodeAttribute` `Camera`, at its `CFrame`. A `Camera`'s node is already at its
+`CFrame` (built, as a part's place is: see Places); this is the FBX camera. FBX cameras look down local +X (read:
+`MAT_CONVERT_CAMERA`), Roblox's down -Z, so the node is turned to match.
+
+| Roblox | FBX | Blender |
+|---|---|---|
+| `CFrame` | the node's transform | the camera's place and direction |
+| `FieldOfView` (vertical, degrees, with `FieldOfViewMode` `Vertical`) | `FilmHeight` 0.945 in (24 mm), `FilmWidth` 16/9 of it, `FocalLength` = 24 mm / (2 tan(`FieldOfView` / 2)) | `lens`, `sensor_width`, `sensor_height`; Blender's `angle_y` is then the field of view |
+| (none: Roblox's near plane is fixed, its far plane the render distance) | `NearPlane` 0.1, `FarPlane` a large constant | clip start and end; ignored coming back |
+
+Generic: `Focus`, `CameraType`, `CameraSubject`, `HeadLocked`, `HeadScale`, `VRTiltAndRollEnabled` and
+`FieldOfViewMode`. Where the mode is `Diagonal` or `MaxAxis`, the lens is worked out as if vertical and `FieldOfView`
+stays generic, with a warning. Coming back, `CFrame` is from the node (native, as a part's), and `FieldOfView` is 2
+atan(`FilmHeight` / (2 `FocalLength`)), native where it disagrees.
+
+**Blender.** Run: a camera (lens 40, sensor 30 by 20 mm, clip 0.1 to 500) through two trips kept lens, sensor size,
+clip, place, direction and its object's custom properties. Its `sensor_fit` (`VERTICAL`) came back `AUTO`: the importer
+never sets it (read), so Blender's viewport fits the sensor's width to the render's wider side. Hence the 16:9 sensor:
+with Blender's default 1920 by 1080 render the viewport's vertical angle is the field of view (inferred from Blender's
+fit rule; the numbers read back are exact either way). Read: the importer ignores `FieldOfView`, `FieldOfViewX` and
+`FieldOfViewY` and reads only `FocalLength`, `FilmWidth`, `FilmHeight`, `NearPlane` and `FarPlane`. A camera's
+`FocalLength` can be animated through Blender's FBX (read: `b'd|FocalLength'` in the importer), should a camera take ever
+be wanted.
+
+#### `SpecialMesh`, `BlockMesh` and `CylinderMesh`
+
+A `DataModelMesh` under a part replaces how Roblox draws the part. Cards has the row for a file mesh only.
+
+- **`SpecialMesh`** with `MeshType` `Brick`, `Sphere`, `Cylinder`, `Wedge`, `Head`, `Torso`, `Prism`, `Pyramid`,
+  `ParallelRamp`, `RightAngleRamp` or `CornerWedge`: a generated mesh, as a part's (a sphere, a box, a wedge; `Head` a
+  rounded cylinder; the rest their Roblox shapes), filling the part's `Size` times `Scale`, moved by `Offset`. For
+  `FileMesh`, `Scale` scales the mesh file's own units, not the part's `Size` (inferred from Roblox's behaviour: Cards'
+  "scaled by `Scale`" is right for that type alone).
+- **`BlockMesh`**: a box of `Size` times `Scale` at `Offset`. **`CylinderMesh`**: a cylinder along the part's Y (unlike a
+  `Part`'s cylinder, along X) of `Size` times `Scale` at `Offset` (inferred).
+- Generic: `VertexColor` (tints the texture), `Bevel`, `Bevel Roundness` and `Bulge`.
+- With any of them Roblox doesn't draw the part's own shape, so the part's mesh is hidden (`hide_viewport`, which Blender
+  keeps: run in slice 2), not shown overlapping the card.
+- Coming back as cards do: the geometry is ignored and the class is `roblox_class`.
+
+#### `Beam` and `Trail`
+
+Cards puts them at their parent's place, but Roblox draws a `Beam` between `Attachment0` and `Attachment1` and a `Trail`
+between its two attachments as they move. Better: a `Beam`'s card is a ribbon from `Attachment0` to `Attachment1`,
+`Width0` to `Width1` wide, bent by `CurveSize0` and `CurveSize1` over `Segments`; a `Trail`'s card is a quad between its
+attachments. The geometry is ignored coming back, as a card's is.
+
+#### `CharacterMesh`
+
+Cards gave it a `Scale` and an `Offset` it doesn't have: its properties are `BaseTextureContent`, `BodyPart`,
+`MeshContent`, `OverlayTextureContent` and `OverlayTextureId` (read, the database). It sits under an R6 character's
+`Model`, not under a part, and replaces the R6 part its `BodyPart` names (`Head`, `Torso`, `LeftArm` as `Left Arm`,
+`RightArm`, `LeftLeg`, `RightLeg`: inferred from the `BodyPart` enum). So its card, the mesh file for `MeshContent` with
+its textures, goes on that part's mesh, and that part's own box is hidden; with no such part, it is a card where it is.
+
+#### Layered clothing's cages: `WrapLayer`, `WrapTarget`, `WrapDeformer`
+
+Each cage is a mesh node, hidden (`hide_viewport`), under its part's mesh at its origin `CFrame`, named as Roblox's
+importer names cages: the accessory's name with `_InnerCage` and `_OuterCage` (read, Roblox's clothing specifications).
+
+| Instance | Property | Mesh | At |
+|---|---|---|---|
+| `WrapLayer` | `ReferenceMeshContent` (the inner cage; from memory, to check) | `<part>_InnerCage` | `ReferenceOrigin` |
+| `WrapLayer` | `CageMeshContent` (the outer cage) | `<part>_OuterCage` | `CageOrigin` |
+| `WrapTarget` | `CageMeshContent` (a body's outer cage) | `<part>_OuterCage` | `CageOrigin` |
+| `WrapDeformer` | `CageMeshContent` | `<part>_Cage` | `CageOrigin` (its use to check in Studio) |
+
+Each cage mesh carries the `roblox_class` of its wrap and the property it is (`roblox_cage`), so coming back it is that
+property's new `.mesh` file (or, unchanged by its hash, its old URI), never a part. Generic: `ImportOrigin`,
+`BindOffset`, `Order`, `Puffiness`, `ShrinkFactor`, `AutoSkin`, `Enabled`, `Stiffness`, `HSRAssetId`, `HSRData`,
+`HSRMeshIdData`, `TemporaryCageMeshId` and `TemporaryReferenceId`. Roblox matches cages by vertex and UV (read), so a
+cage whose vertex count or UVs changed is warned of. `WrapTextureTransfer` (`ReferenceCageMeshContent`, UV bounds) stays
+generic until this is built and its use is known.
+
+Inferred from the runs of slices 2 and 3 (hidden meshes with their place, parent and custom properties came back
+through two trips, and geometry arrays, UVs included, came back the same); **not run for cages themselves**. Needs the
+meshes of slice 3.
+
+#### The face: `FaceControls`, a dynamic head's FACS data, and `NumberPose`
+
+What Roblox holds (read): `FaceControls` serialises one property, `InternalOverrideFACSData` (a `BinaryString`); its
+`JawDrop`, `LeftEyeClosed` and the rest aren't serialised. The face is in the head `MeshPart`'s mesh file: face bones
+the head is skinned to and, for each FACS pose, those bones' transforms (and combination correctives). Roblox's own
+importer reads a head (read, Roblox's "create basic heads" page) as a head mesh skinned to face joints under a root face
+joint; an animation with frame 0 neutral and one FACS pose a frame after it; and, on the head mesh, string custom
+properties `Frame0`, `Frame1`, ... naming each frame's pose (`JawDrop`, combinations as `Funneler_JawDrop_Pucker`) and
+`RootFaceJoint` naming the root joint. It uses bones, not blend shapes.
+
+Two parts:
+
+1. **The face rig**, from the mesh's FACS data: the face bones as bones of the head's armature (from slice 6's skins), a
+   take named for the head holding one pose a frame, and `Frame<N>` and `RootFaceJoint` on the head's mesh node, as
+   Roblox's importer wants them, so a head that went through rbx-fbx also imports into Studio as a dynamic head. Coming
+   back, the poses are read from that take's frames into a new mesh file's FACS data; unedited (the head's mesh hash and
+   the take within the unedited level), the mesh's FACS data comes back as it was.
+2. **Face animation** (`NumberPose`s in a `KeyframeSequence`, today forcing the whole sequence generic): a `BlendShape`
+   deformer on the head with a `BlendShapeChannel` for each FACS control the sequence uses, each shape the head posed by
+   that control's FACS pose (baked from the rig), and the `NumberPose` values as the channel's `DeformPercent` (the value
+   times 100) keyed in the sequence's take. Coming back, a channel's curve is the `NumberPose` values and the shapes'
+   geometry is ignored. Shape keys are what Blender's FBX carries for an animated face: it writes and reads animated
+   `DeformPercent` and `FocalLength`, never an animated custom property (read: the importer's animation links).
+
+`FaceControls`' own blob stays generic; the instance marks the head. The head's `Frame<N>` and `RootFaceJoint` custom
+properties read as attributes today and must be the face map on a head with FACS data, and the face rig's take must be
+kept out of the takes matched to `KeyframeSequence`s. Needs the mesh file's FACS chunk decoded (mesh 6.00 and 7.00 are
+chunked, see Mesh files) and slice 6.
+
+**Blender (run).** A skinned cube with shape keys `JawDrop`, `LeftEyeClosed` and `Funneler_JawDrop_Pucker`, through two
+trips, kept their names, their geometry (a moved vertex exactly), the armature modifier and static values (0.3 and 0.75
+came back exactly). An animated value came back baked at every frame, with the scene take's one frame shift (keyed at
+0 and 10, imported at 1 to 11, as bone takes are). **With `bake_anim_use_all_actions` on, Blender's default and the mode
+Animations relies on for several takes, no shape key animation was written at all** (no `AnimationStack` in the file); it
+is written only with that option off, and then as one take of the scene. So face animation and several takes per file
+conflict on the Blender side: an open question for the face slice (see Open questions).
+
+#### Curve animations: `CurveAnimation` and its curves
+
+`CurveAnimation` is the Animation Editor's curve clip. Under it (inferred, from Roblox's documentation as remembered; to
+check on a saved file) is a `Folder` for each joint, named after its part and nested as the joints are, each holding a
+`Vector3Curve` `Position` and an `EulerRotationCurve` (or `RotationCurve`) `Rotation` of three `FloatCurve`s, and
+`MarkerCurve`s for markers; each `FloatCurve`'s keys, interpolation and tangents are in `ValuesAndTimes`, a
+`BinaryString` (read, the database). Face channels would be `FloatCurve`s of FACS controls.
+
+A take on its assembly's bones, as a `KeyframeSequence`'s, and an empty carrying its properties and the whole clip
+stored (`roblox_sequence`'s equivalent). FBX curves hold cubic keys and tangents, so a writer could keep the keys, but
+Blender bakes every frame on export (run, see Animations), so coming back it follows the `KeyframeSequence` rule: the
+stored clip where the take still plays it, a fit otherwise (as `FloatCurve`s with linear or cubic keys). Face
+`FloatCurve`s go to blend shape channels as `NumberPose`s do. Needs `ValuesAndTimes` decoded. `CompositeValueCurve` and
+`ValueCurve`, curves of a value that is no transform, stay generic: Blender's FBX carries no animated custom property.
+
+#### What was run, and what wasn't
+
+Blender 5.3.1, `--background --factory-startup --disable-autoexec --python-exit-code 1`, on scratch files only;
+exported with `use_custom_props`, `add_leaf_bones` off and `bake_anim` on, imported with `use_custom_props`.
+
+- **Lights** (two trips): point, spot (70 degrees, blend 0.25, turned) and sun: type, energy, colour, shadow, spot size
+  and blend, place, direction and object custom properties the same. Area (size 2): a point light came back, size gone.
+- **Camera** (two trips): lens, sensor width and height, clip start and end, place, direction and object custom
+  properties the same; `sensor_fit` `VERTICAL` came back `AUTO`.
+- **Shape keys**: as The face says.
+
+Read in `io_scene_fbx` (5.3): `blen_read_light` (types 0 to 2 only; `Intensity` / 100; `OuterAngle`, `InnerAngle`;
+`CastShadows`), `fbx_data_light_elements` (`DecayStart` fixed at 25, `CastLight` always true, no lamp data custom
+properties), `blen_read_camera` (reads `FocalLength`, `FilmWidth`, `FilmHeight`, `NearPlane`, `FarPlane`, ortho and
+depth of field; ignores `FieldOfView*`; leaves `sensor_fit`), `MAT_CONVERT_LIGHT` and `MAT_CONVERT_CAMERA` (FBX lights
+down -Y, cameras down +X), and the importer's animated properties (transforms, `DeformPercent`, `FocalLength`, focus
+distance; no custom properties).
+
+**Not run**: an FBX written by rbx-fbx with these forms (they don't exist yet), cage meshes, a real Roblox dynamic head
+through Blender, and every Studio check (light placement in a part, `WrapLayer`'s inner and outer properties,
+`CylinderMesh`'s axis, `SpecialMesh`'s scale, `CurveAnimation`'s layout, `JointOffset`).
 
 ### Assets of every class
 
@@ -951,7 +1190,7 @@ impl Tree {
     pub fn roots(&self) -> &[Ref];
     pub fn files(&self) -> &[TreeFile];
     pub fn unresolved(&self) -> &[UnresolvedRef];
-    /// The unions whose operands were edited in Blender, for Roblox to solve again (see Unions). From slice 7.
+    /// The unions whose operands were edited in Blender, for Roblox to solve again (see Unions). Not planned.
     pub fn unsolved(&self) -> &[Ref];
     /// Sets a content property the library left empty, as `Model::set_mesh_id` does today,
     /// and the older id paired with it (see Paired ids).
@@ -1110,7 +1349,7 @@ and, through a Normal Map node, Normal:
 - Not run: how far Blender moves a transform through a trip (it keeps object transforms in float32), and whether an
   FBX the library writes, rather than Blender, comes back with its geometry arrays the same.
 
-**Unions** (operands as hidden meshes under a union's mesh):
+**Unions** (not planned; operands as hidden meshes under a union's mesh):
 
 - Run: hidden child objects (`hide_viewport`) came back hidden, under the same parent, at the same place, with their
   custom properties, through two trips.
@@ -1163,8 +1402,8 @@ noise. Where they don't, the rule for the property decides:
 | content (`MeshContent`, `TextureContent`, maps) | the files | see Assets and ids, In |
 | `SurfaceAppearance.AlphaMode` | the alpha connection | generic: only `Transparency` has a form |
 | `Part.Shape` | the geometry | generic; the geometry is ignored |
-| a union's solved shape | the union's mesh | generic: the edit is dropped with a warning (see Unions) |
-| a union's operands | the operand nodes | native where any reads back other than its stored instance (place or `Size` past the noise, any other property or its look at all), and the union flagged for re-solving; generic otherwise |
+| a union's solved shape (not planned) | the union's mesh | generic: the edit is dropped with a warning (see Unions) |
+| a union's operands (not planned) | the operand nodes | native where any reads back other than its stored instance (place or `Size` past the noise, any other property or its look at all), and the union flagged for re-solving; generic otherwise |
 | clothing's template | the image on its material | see Assets and ids, In; the faces' slots mean nothing |
 | a `KeyframeSequence`'s keyframes | the take | the stored sequence where the take still plays it, the take otherwise |
 | `Loop`, `Priority` of a `KeyframeSequence` | `roblox_looped`, `roblox_priority` on the armature | the `KeyframeSequence` empty's |
@@ -1174,15 +1413,15 @@ noise. Where they don't, the rule for the property decides:
 
 Each is a warning unless it says otherwise, and the converter carries on.
 
-- **A union's solved shape edited in Blender.** Dropped; the union comes back from its stored bytes. A union whose
+- **A union's solved shape edited in Blender** (unions are not planned). Dropped; the union comes back from its stored bytes. A union whose
   operands were edited comes back with its old shape and collision until Roblox solves it again (see Unions).
 - **Clothing's faces.** Which faces use which clothing slot isn't read back; the layers are what Roblox draws.
 - **A part's shape, or a card, edited in Blender.** The geometry of a `Part`, `WedgePart`, `CornerWedgePart`,
   `TrussPart` or card is ignored; a changed hash is warned of.
 - **A skinned vertex of more than four bones**, and a skinned mesh's FACS data once its mesh is edited.
 - **An edited animation.** It is fitted again, and its `Keyframe`s' and `Pose`s' attributes are lost.
-- **A `KeyframeSequence` that can't be a take** (no bone, a weight other than 0 and 1, a `NumberPose`): generic
-  empties, which Blender can't play.
+- **A `KeyframeSequence` that can't be a take** (no bone, a weight other than 0 and 1, a `NumberPose` until slice 9):
+  generic empties, which Blender can't play.
 - **A Ref to a node deleted in Blender, or outside the tree.** Left empty and reported.
 - **A node moved in Blender that has `roblox_parent`.** The instance stays where `roblox_parent` says; delete
   `roblox_parent` to move it.
@@ -1190,8 +1429,9 @@ Each is a warning unless it says otherwise, and the converter carries on.
   to keep the id, the original loses them instead, and Refs go to the copy; the warning names both.
 - **An integer past 32 bits** (`Int64`, `SecurityCapabilities`) is text in Blender, not a number.
 - **A `Tags` of one empty tag** is the empty string, and comes back as no tags.
-- **Classes Blender could show that aren't native here**: lights, cameras, GUIs, layered clothing's cages. Generic
-  empties.
+- **Classes Blender could show that aren't native yet**: lights, cameras, layered clothing's cages, a dynamic head's
+  face and curve animations are planned (see Planned forms). GUIs stay generic empties, as does every class
+  [`classes.md`](classes.md) lists as generic only.
 - **A string edited in Blender**: Blender's custom property panel edits a string on one line, so a script's `Source` is
   carried but not edited there (not tried).
 - **A property the reader's database removed or stopped serialising** since the writer's: left out (see Database
@@ -1281,15 +1521,29 @@ The design is built in slices, each one useful alone and tested before the next.
    turn (see Changes to the rules today).
 6. **Skins.** `Bone`s, skinned `.mesh` files and FBX skins, hung from the armature. Tested on a skinned R15 body
    through Blender, posed off rest.
-7. **Unions.** The solved shape from `SolidMeshHolder`, `MeshData` or the caller's `SolidModel`, the operands from
-   `ChildData2` and `ChildData` as hidden meshes, the three ways back, the `RbxFbxResolve` tag and `Tree::unsolved`.
-   Tested on omni-forge's `cinder.rbxm` (35 unions) unedited, byte for byte, and with an operand moved, the written
-   `ChildData2` read back by `rbx_binary` with the operand moved in the union's frame. Needs `SolidMeshHolder`'s
-   triangle indices decoded first (see Open questions), else its unions are placeholders.
+7. **Lights, the camera, the mesh classes, ribbons and `CharacterMesh`.** Planned (see Planned forms), in the order of
+   value to someone editing models in Blender, needing no assets beyond the meshes of slice 3: `PointLight`, `SpotLight`
+   and `SurfaceLight` (a spot at its face's centre, as Blender imports an area light as a point; `Range` and `Enabled`
+   generic); `Camera` (`FieldOfView` as `FocalLength` over `FilmHeight`, `sensor_fit` coming back changed);
+   `SpecialMesh`'s primitive types, `BlockMesh` and `CylinderMesh` (the part's own box hidden); `Beam` and `Trail` as
+   ribbons between their attachments; `CharacterMesh` on the R6 part its `BodyPart` names. Tested through Blender on a
+   model with each, twice through.
+8. **Layered clothing's cages.** Planned, after the meshes of slice 3: `WrapLayer`, `WrapTarget` and `WrapDeformer` as
+   hidden `<part>_InnerCage` and `<part>_OuterCage` meshes. Tested through Blender on a body and a layered accessory.
+9. **The face and curve animations.** Planned, last, after slice 6's skins: `FaceControls` with the head's FACS data as
+   face bones and a pose a frame as Roblox's head importer reads them, `NumberPose` as shape keys for face animation,
+   and `CurveAnimation` with its curves (see the open question on Blender's shape keys and takes). Needs the mesh file's
+   FACS chunk and `FloatCurve`'s `ValuesAndTimes` decoded.
+
+Unions are not on the list: the owner dropped them (see Unions).
+
+The audit's quick fixes are built in slice 2's code, not a slice of their own: the legacy joints (`Glue`, `ManualGlue`,
+`Rotate`, `RotateP`, `RotateV` and `VelocityMotor` as welds, a plain `Motor` as a bone), `VehicleSeat`'s block and a
+`Camera`'s place (see Joints, Parts and Places). Tested in `src/parts_tests.rs`, and through Blender (ignored).
 
 ## Open questions
 
-Settled by the owner: unions come back as unions (see Unions); one material per part (see Materials); clothing is a
+Settled by the owner: unions are dropped (see Unions: generic only, not planned); one material per part (see Materials); clothing is a
 texture on the body, not a card (see Clothing); an `Animation` keeps its id and isn't fetched; `to-fbx` takes the half
 turn (see Changes to the rules today). Cards for `MaterialVariant`s, `TerrainDetail`s and effects stay as Cards says;
 the owner's decision on cards was about clothing.
@@ -1311,12 +1565,22 @@ To check when built:
 - **Transforms through Blender.** How far a part's place moves through an import and an export, against the float32
   noise Conflicts allows. Measured in slice 2 on the R15 and the parts model only: up to about five float32 steps for a
   part under bones, within the sixteen Conflicts allows there.
-- **Layered clothing.** Whether a `WrapLayer`'s and `WrapTarget`'s cages should be meshes in Blender, to edit there.
-- **Re-solving a written union.** Whether Studio's Separate and then Union of a union whose `ChildData2` rbx-fbx wrote
+- **Layered clothing.** Whether a `WrapLayer`'s and `WrapTarget`'s cages should be meshes in Blender, to edit there:
+  planned so, as hidden meshes (slice 8); which of `ReferenceMeshContent` and `CageMeshContent` is the inner cage, and what
+  a `WrapDeformer`'s cage is for, are Studio checks.
+- **Re-solving a written union** (unions are not planned). Whether Studio's Separate and then Union of a union whose `ChildData2` rbx-fbx wrote
   puts its operands where they were moved and solves them right (a Studio check, which the owner may run by hand).
-- **`SolidMeshHolder`'s triangles.** Its positions and normals are plain, but its triangle indices are packed in a form
+- **`SolidMeshHolder`'s triangles** (unions are not planned). Its positions and normals are plain, but its triangle indices are packed in a form
   not yet decoded; until they are, a union solved so is a placeholder box in Blender.
-- **A scaled operand container.** Whether an operand turned under a container scaled unevenly shows in Blender where
+- **A scaled operand container** (unions are not planned). Whether an operand turned under a container scaled unevenly shows in Blender where
   Roblox puts it.
 - **The clothing template on body meshes.** Whether a template lines up on Roblox's R15 and R6 body meshes in Blender
   as Roblox draws it (read, not run), and how a `Shirt` and `Pants` on the torso are layered where both cover it.
+- **Face animation against several takes.** Measured (run): with `bake_anim_use_all_actions` on, Blender's default, which
+  Animations relies on for several takes in a file, **no shape key animation is exported**; it is written only with the
+  option off, as one take of the scene, and animated shape key values come back baked at every frame and shifted one
+  frame. The face slice has to pick: a face clip goes through its own export with the option off, or its channels
+  are baked some other way, or the file holds one take.
+- **Studio checks the planned forms need.** A light's place in a part or an attachment, `CylinderMesh`'s axis (Y,
+  inferred), `SpecialMesh`'s `Scale` for its primitive types, `WrapLayer`'s inner and outer cage properties,
+  `CurveAnimation`'s layout, and whether `MeshPart.JointOffset` moves a skinned mesh against its bones.

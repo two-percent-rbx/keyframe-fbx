@@ -686,6 +686,8 @@ fn write_keyframe_sequence(clip: &Clip, name: &str) -> anyhow::Result<Vec<u8>> {
 #[cfg(test)]
 mod assets_tests;
 #[cfg(test)]
+mod classes_tests;
+#[cfg(test)]
 mod encoding_tests;
 #[cfg(test)]
 mod mesh_file_tests;
