@@ -102,8 +102,9 @@ enum Command {
     /// docs/mapping.md says. A MeshPart's or file mesh's mesh and each
     /// image a material holds are read from the assets folder by asset id,
     /// <ID>.mesh and <ID>.png (or .jpg, .tga, .bmp), or downloaded with your
-    /// Open Cloud API key and saved there; a mesh neither gives is a
-    /// placeholder box, and an image keeps its URI.
+    /// Open Cloud API key and saved there, and so is each layered clothing
+    /// cage's mesh; a part's mesh neither gives is a placeholder box, and a
+    /// cage or an image keeps its URI.
     Export {
         /// An .rbxm or .rbxmx file
         input: PathBuf,

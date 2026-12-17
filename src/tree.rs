@@ -3,11 +3,11 @@
 //! parts as meshes and its joints as bones and welded meshes.
 
 use super::{
-    Error, cards, fbx_to_keyframe_sequence, generic, looks, mesh_file, model,
+    Error, cages, cards, fbx_to_keyframe_sequence, generic, looks, mesh_file, model,
     reader::{self, Property},
     scene::{self, Kind},
     schema::{self, Known},
-    takes, to_model,
+    shapes, takes, to_model,
 };
 use anyhow::Context;
 use rbx_dom_weak::{
@@ -42,7 +42,8 @@ pub struct AssetRequest {
 
 /// The assets the native forms of the tree under `roots` need, in the order
 /// the tree first uses each: the mesh file of each `MeshPart`'s and file
-/// mesh's `MeshContent`, and the images of the materials (`docs/mapping.md`,
+/// mesh's `MeshContent` and of each cage of a wrap on a part, and the
+/// images of the materials (`docs/mapping.md`,
 /// Assets of every class). A `Content` paired with an older id asks for the
 /// older id's URI where it holds none of its own.
 pub fn assets_needed(dom: &WeakDom, roots: &[Ref]) -> Vec<AssetRequest> {
@@ -77,6 +78,17 @@ pub fn assets_needed(dom: &WeakDom, roots: &[Ref]) -> Vec<AssetRequest> {
             let uri = generic::mesh_uri(instance);
             if !uri.is_empty() {
                 ask(uri, AssetKind::Mesh, (referent, "MeshContent".to_owned()));
+            }
+        }
+        // A wrap's cages, where it is on a part.
+        let is_on_part = parents[index].is_some_and(|part| {
+            shapes::of(database, dom.get_by_ref(referents[part]).unwrap()).is_some()
+        });
+        if is_on_part {
+            for cage in cages::cages_of(database, &instance.class) {
+                if let Some(uri) = cages::uri(|name| instance.properties.get(&name.into()), cage) {
+                    ask(&uri, AssetKind::Mesh, (referent, cage.property.to_owned()));
+                }
             }
         }
         for &(property, _) in plan.images(database, index, instance) {

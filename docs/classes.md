@@ -23,7 +23,7 @@ class is decided here.
 
 **Native form.**
 
-- **native, built**: code gives it a form today (slices 1 to 7 and the audit's fixes, see mapping.md, Slices).
+- **native, built**: code gives it a form today (slices 1 to 8 and the audit's fixes, see mapping.md, Slices).
 - **native, planned (slice N)**: mapping.md designs a form (Cards, Clothing, Animations, Skinned meshes, Planned forms)
   and slice N builds it. Until then the class is a generic empty, apart from a part, whose mesh and place are native.
 - **generic only**: no FBX form, or none worth editing in Blender. The class is a node with all its properties as
@@ -32,8 +32,8 @@ class is decided here.
 
 | Native form | Classes |
 |---|---|
-| built | 62 |
-| planned | 11 |
+| built | 65 |
+| planned | 8 |
 | generic only | 275 |
 
 ## Every creatable class
@@ -143,17 +143,17 @@ class is decided here.
 
 ### Character and avatar
 
-18 classes: 3 built, 4 planned, 11 generic only.
+18 classes: 6 built, 1 planned, 11 generic only.
 
 | Class | Native form | Why |
 |---|---|---|
 | `Pants`, `Shirt`, `ShirtGraphic` | native, built | one FBX material in a slot of each body part it covers; with no body, a generic empty |
-| `WrapTarget` | native, planned (slice 8) | a body's outer cage (`CageMeshContent`) as a hidden mesh, `<part>_OuterCage` |
-| `WrapDeformer` | native, planned (slice 8) | a cage-driven deformer: its cage as a hidden mesh |
-| `WrapLayer` | native, planned (slice 8) | layered clothing: its inner and outer cages as hidden meshes, `<part>_InnerCage` and `<part>_OuterCage` |
+| `WrapTarget` | native, built | on a part, a body's outer cage (`CageMeshContent`) as a mesh, `<part>_OuterCage`, at `CageOrigin`; elsewhere, a generic empty |
+| `WrapDeformer` | native, built | on a part, its cage (`CageMeshContent`) as a mesh, `<part>_Cage`, at `CageOrigin`; elsewhere, a generic empty |
+| `WrapLayer` | native, built | on a part, layered clothing's inner and outer cages as meshes, `<part>_InnerCage` and `<part>_OuterCage`, at `ReferenceOrigin` and `CageOrigin`; elsewhere, a generic empty |
 | `FaceControls` | native, planned (slice 9) | marks a dynamic head; the face rig (face bones and a pose a frame) is made from the head mesh's FACS data; the instance's own blob stays generic |
 | `BodyColors` | generic only | Roblox sets the body parts' Color from it on load, and Studio has already done so in a saved file; the looks show the parts' Color |
-| `WrapTextureTransfer` | generic only | a texture-transfer setting for cages (`ReferenceCageMeshContent`, UV bounds): generic until the cages are built and its use is known |
+| `WrapTextureTransfer` | generic only | a texture-transfer setting for cages (`ReferenceCageMeshContent`, UV bounds): generic until its use is known |
 | `AccessoryDescription`, `BodyPartDescription`, `HumanoidDescription`, `MakeupDescription` | generic only | avatar description data, applied by Roblox at runtime |
 | `Humanoid` | generic only | behaviour and scaling settings; HipHeight and the rest stay custom properties |
 | `HiddenSurfaceRemovalAsset` | generic only | layered clothing hidden-surface data, binary, derived by Roblox |

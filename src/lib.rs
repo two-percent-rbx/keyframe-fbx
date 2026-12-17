@@ -55,6 +55,7 @@ use rbx_dom_weak::{
 };
 use std::fmt;
 
+mod cages;
 mod cards;
 mod compare;
 mod encoding;

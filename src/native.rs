@@ -7,6 +7,7 @@
 //! of its parent, as the generic layer has it.
 
 use super::{
+    cages,
     cards::Card,
     generic, lights,
     looks::{Form, Plan},
@@ -41,6 +42,9 @@ pub enum Kind {
     Light(lights::LightKind),
     /// A `Camera`: an FBX camera at its `CFrame`.
     Camera,
+    /// A wrap's cage: a mesh of its mesh file under the wrap's node, at its
+    /// origin on the wrap's part (`cages`). A container.
+    Cage(cages::Cage),
 }
 
 /// A node of the FBX: an instance's, at the instance's index, or a
@@ -925,12 +929,35 @@ pub fn file_geometry_with_points(
     size: [f32; 3],
 ) -> (shapes::Mesh, Vec<u32>) {
     let (used, faces) = used_vertices(file);
+    let space = space_of(file, &used, size);
+    geometry_in_space(file, &used, &faces, space)
+}
+
+/// A mesh file's FBX geometry as its file has it, neither centred nor
+/// scaled, in its node's space as [`file_geometry`] gives one: a cage's.
+pub fn file_geometry_as_it_is(file: &mesh_file::Mesh) -> shapes::Mesh {
+    let (used, faces) = used_vertices(file);
+    let space = Space {
+        centre: [0.0; 3],
+        scale: [1.0; 3],
+    };
+    geometry_in_space(file, &used, &faces, space).0
+}
+
+/// The geometry of a mesh file's faces `faces`, of the vertices `used`, put
+/// in a part's space by `space`.
+fn geometry_in_space(
+    file: &mesh_file::Mesh,
+    used: &[u32],
+    faces: &[[u32; 3]],
+    space: Space,
+) -> (shapes::Mesh, Vec<u32>) {
     let index_of: HashMap<u32, usize> = used
         .iter()
         .enumerate()
         .map(|(at, &vertex)| (vertex, at))
         .collect();
-    let Space { centre, scale } = space_of(file, &used, size);
+    let Space { centre, scale } = space;
     let positions: Vec<Vec3> = used
         .iter()
         .map(|&vertex| {
@@ -944,7 +971,7 @@ pub fn file_geometry_with_points(
         positions,
         ..shapes::Mesh::default()
     };
-    for face in &faces {
+    for face in faces {
         let corners = face.map(|vertex| index_of[&vertex]);
         let [a, b, c] = corners.map(|at| mesh.positions[at]);
         let face_normal = math::normalize3(&math::cross(&math::sub(&b, &a), &math::sub(&c, &a)))
@@ -988,7 +1015,10 @@ pub fn file_geometry_with_points(
         }
         mesh.polygons.push(corners.to_vec());
     }
-    (mesh.turned(&math::transpose(&BLENDER_TO_ROBLOX)), used)
+    (
+        mesh.turned(&math::transpose(&BLENDER_TO_ROBLOX)),
+        used.to_vec(),
+    )
 }
 
 /// Whether a bone of the class is a joint's.

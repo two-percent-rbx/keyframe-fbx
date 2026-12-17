@@ -45,7 +45,7 @@ Words used here:
 | `Decal`, `Texture`, `MaterialVariant`, `TerrainDetail`, `ParticleEmitter`, `Beam`, `Trail`, `FileMesh`, `SpecialMesh` of `MeshType` `FileMesh` | a card (a mesh for the meshes) with its images | the same, image files | no |
 | `PointLight`, `SpotLight`, `SurfaceLight`, `Camera` | an FBX `Light` or `Camera` (see Planned forms, As built (slice 7)); a `Camera`'s node is at its `CFrame` | the same | `tree_to_fbx`, `fbx_to_tree` (slice 7) |
 | `SpecialMesh` primitive types, `BlockMesh`, `CylinderMesh`, `Beam` and `Trail` ribbons, `CharacterMesh` on its body part | a generated mesh, a ribbon or a quad, a mesh file on the body part (see Planned forms, As built (slice 7)) | the same | `tree_to_fbx`, `fbx_to_tree` (slice 7) |
-| `WrapLayer`, `WrapTarget`, `WrapDeformer` | planned, slice 8: hidden cage meshes | the same | no |
+| `WrapLayer`, `WrapTarget`, `WrapDeformer` on a part | an empty under the part's mesh, with a mesh for each cage it has a file for (see Planned forms, As built (slice 8)) | the same, each cage a mesh file for its property | `tree_to_fbx`, `fbx_to_tree` (slice 8) |
 | `FaceControls`, `NumberPose`, `CurveAnimation` and its curves | planned, slice 9: a face rig and blend shapes, a take | the same | no |
 | `Humanoid`, scripts, values, sounds, GUIs and every other class | an empty with custom properties | the same | `tree_to_fbx`, `fbx_to_tree` |
 | attributes | a custom property each | attributes | `to-model`, `tree_to_fbx`, `fbx_to_tree` |
@@ -976,7 +976,8 @@ library's: an edit to it is warned of and left out, but for a generated primitiv
 
 Each is a design from a class audit of every creatable class (see [`classes.md`](classes.md)), built in slices 7 to 9
 (see Slices): lights, the camera, the mesh classes, ribbons and `CharacterMesh` first, **built in slice 7, where As built
-(slice 7) after them says what the code does differently from what is written here**; then layered clothing's cages, once meshes are in; the face and curve animations last. What each
+(slice 7) after them says what the code does differently from what is written here**; then layered clothing's cages,
+**built in slice 8, with As built (slice 8) after them**; the face and curve animations last. What each
 says is marked **run** (Blender 5.3.1, headless, on scratch files), **read** (Blender's `io_scene_fbx` source,
 rbx-fbx's source, the reflection database or Roblox's documentation) or **inferred**, as the rest of this document
 marks it. Every form keeps the generic layer on its node, as every native form does, so a value the form can't hold is
@@ -1197,7 +1198,70 @@ generic until this is built and its use is known.
 
 Inferred from the runs of slices 2 and 3 (hidden meshes with their place, parent and custom properties came back
 through two trips, and geometry arrays, UVs included, came back the same); **not run for cages themselves**. Needs the
-meshes of slice 3.
+meshes of slice 3. Built in slice 8; As built (slice 8) says what the code does differently.
+
+#### As built (slice 8)
+
+What the code does (`src/cages.rs`, with the writing in `src/generic.rs`), where it differs from the design above or
+settles what it left open. Marked **run** (Blender 5.3.1, headless, on files rbx-fbx wrote), **read** or **inferred**.
+
+**Roblox's convention, followed.** Read on Roblox's Creator Hub, *Create cages*
+(`create.roblox.com/docs/art/modeling/cage-meshes/create-cages`) and the clothing specifications: a cage is named after
+the mesh it fits with `_InnerCage` or `_OuterCage`; an outer cage alone imports as a `WrapTarget`, both as a
+`WrapLayer`; a cage's vertices and UVs aren't to be added, deleted or changed, as Roblox pairs inner and outer
+vertices by UV. And on the API reference: `ReferenceMeshContent` is the inner cage (the open question is settled, read),
+`CageOrigin` and `ReferenceOrigin` are the cage's offset from its `MeshPart`, and `ImportOrigin` is where the world's
+origin was while it was made, which the deformer doesn't use. So a cage is named `<part>_InnerCage`, `<part>_OuterCage`,
+or for a `WrapDeformer`, which Roblox's importer doesn't name, `<part>_Cage`; `<part>` is the wrap's part's name, the
+`Handle` of an accessory, not the accessory's.
+
+**Differences from the design.**
+
+- **Not hidden** (run). A cage is written visible. Blender's FBX importer reads `Visibility` 0 as `hide_viewport`, and
+  an object disabled in viewports that nothing depends on has no world matrix worked out: Blender 5.3.1's exporter wrote
+  each hidden cage at the scene's origin, as its local place (`matrix_local` is taken from the stale `matrix_world`),
+  and every origin came back wrong. Hiding it in Blender after the import (`H`, which hides it in the view layer and
+  still works out its place) should keep it (inferred, not run).
+- **A container, not its wrap's class.** A cage's node has an empty `roblox_class` and stands for no instance, as an
+  empty container does; `roblox_cage` names the property it is. Its parent is the wrap's node, an empty at the wrap's
+  part (a wrap has no place of its own); the cage's local transform is its origin on the part. Coming back, the wrap is
+  the nearest node above the cage that is an instance, so a cage moved under another node of the same wrap still comes
+  back to it.
+- **The mesh is the file's vertices as they are** (inferred, a Studio check): not centred on its bounds and not scaled
+  by the part's `Size` against `InitialSize`, as a part's mesh is, since a cage's origin is a place on the part and
+  nothing says Roblox scales a cage with it. In Blender a cage sits on its part only where the part is at its
+  `InitialSize`.
+- **Its hash.** `roblox_mesh_hash` on a cage is the SHA-256 of a mesh file of its triangles at their raw places, with
+  face normals, not normalised: a cage that comes back scaled or with any vertex moved is a new file. `roblox_cage_uvs`
+  hashes its point count and each corner's UV; a new file whose hash differs warns that Roblox may no longer pair its
+  vertices.
+- **What a new file loses.** A new cage file is a version 2.00 mesh with one vertex per point and UV, and normals
+  averaged per point and UV as Blender shades it. `roblox_cage_loses` lists what the given file had that it can't hold
+  (`skin`, `FACS`), and a new file warns of each.
+- **A file not given.** A cage whose file wasn't given, can't be read or has no faces has no mesh, and the wrap keeps
+  its URI as a generic property (a part's mesh would be a placeholder box). `assets_needed` asks for every cage of a
+  wrap on a part with a native shape, the wrap its user.
+- **Its origin, per component** (run). Coming back, the origin is the cage's world against its part's world, and where
+  it doesn't agree with the generic value within the node's float32 noise it is merged with it component by
+  component (`merged_cframe`): a cage moved up its part's Y changes only `CageOrigin.Y`. Moving or turning a cage is
+  no new file; editing its mesh is.
+- **The URIs.** The wrap's cage properties are written empty and their URIs go to its `roblox_ids`, as a part's mesh
+  does. Coming back a cage's file is `<id>.<property>.mesh`, `previous` the URI, `is_unchanged` where its hash matches;
+  the older `CageMeshId` or `ReferenceMeshId`, where a file holds one, is left empty with it.
+- **Edits that are dropped warn**: a cage with no wrap above it, a cage of a property its wrap's class hasn't, a second
+  cage of one property (each left out), and a cage the FBX held that has no mesh any more (its property comes back
+  empty, with no file).
+
+**Generic, as designed**: `ImportOrigin`, `BindOffset`, `Order`, `Puffiness`, `ShrinkFactor`, `AutoSkin`, `Enabled`,
+`Stiffness` and the HSR and temporary ids. `WrapTextureTransfer` stays generic only. A wrap whose parent isn't a part
+with a shape is a generic empty, its URIs kept.
+
+**Run** (Blender 5.3.1, headless): a `WrapTarget` on an `UpperTorso` on its waist, a `WrapLayer` with both cages on a
+skinned `Handle` of an `Accessory`, a `WrapDeformer` on a `Part`, near the origin and at (5000, 50, 3500): unedited
+through the default export and the Fixture's settings, each at frame 0 and 10, and the default export twice, every
+file unchanged, each cage's corners exact, and the model equal (`compare_models`); a cage vertex moved in Blender a
+new file, the jacket's skinned mesh unchanged. **Not run**: a cage from a real Roblox layered accessory, and every
+Studio check (whether Roblox scales a cage with its part, and what a `WrapDeformer`'s cage is for).
 
 #### The face: `FaceControls`, a dynamic head's FACS data, and `NumberPose`
 
@@ -1269,7 +1333,7 @@ depth of field; ignores `FieldOfView*`; leaves `sensor_fit`), `MAT_CONVERT_LIGHT
 down -Y, cameras down +X), and the importer's animated properties (transforms, `DeformPercent`, `FocalLength`, focus
 distance; no custom properties).
 
-**Run on rbx-fbx's own files** (slice 7, Blender 5.3.1): as As built (slice 7) says. **Not run**: cage meshes, a real Roblox dynamic head
+**Run on rbx-fbx's own files** (slices 7 and 8, Blender 5.3.1): as As built (slice 7) and As built (slice 8) say. **Not run**: a real Roblox layered accessory's cages, a real Roblox dynamic head
 through Blender, and every Studio check (light placement in a part, `WrapLayer`'s inner and outer properties,
 `CylinderMesh`'s axis, `SpecialMesh`'s scale, `CurveAnimation`'s layout, `JointOffset`).
 
@@ -1279,12 +1343,12 @@ The database has 66 `Content` and 14 `ContentId` properties. By class:
 
 | Asked for as a file | Properties |
 |---|---|
-| a mesh | `MeshPart.MeshContent`; a published union's `PartOperation.AssetId`, its `SolidModel` (a union with its solved shape in `SolidMeshHolder` or `MeshData` needs none); `FileMesh.MeshContent` (`SpecialMesh` of `MeshType` `FileMesh`), `CharacterMesh.MeshContent` |
+| a mesh | `MeshPart.MeshContent`; a published union's `PartOperation.AssetId`, its `SolidModel` (a union with its solved shape in `SolidMeshHolder` or `MeshData` needs none); `FileMesh.MeshContent` (`SpecialMesh` of `MeshType` `FileMesh`), `CharacterMesh.MeshContent`; `BaseWrap.CageMeshContent` and `WrapLayer.ReferenceMeshContent` |
 | an image | `MeshPart.TextureContent` (where it has no `SurfaceAppearance`); `SurfaceAppearance`'s five maps; `Decal`'s and `Texture`'s four; `MaterialVariant`'s and `TerrainDetail`'s five; `Shirt.ShirtTemplateContent`, `Pants.PantsTemplateContent`, `ShirtGraphic.TextureContent`, where the clothing has a body to wear it; `ParticleEmitter`, `Beam`, `Trail` `TextureContent`; `FileMesh.TextureContent`; `CharacterMesh.BaseTextureContent` and `OverlayTextureContent` |
 
-Built in slices 3, 4 and 7: every row but unions (dropped). An instance asks only where it
+Built in slices 3, 4, 7 and 8: every row but unions (dropped). An instance asks only where it
 has its native form: a `SurfaceAppearance` on a `MeshPart`, clothing with a body, a `Decal`, `Texture` or file mesh on
-a part, a `CharacterMesh` anywhere. A `Content` paired with an older id asks for the older id's URI where it holds none of its own.
+a part, a `CharacterMesh` anywhere, a wrap on a part. A `Content` paired with an older id asks for the older id's URI where it holds none of its own.
 
 Not asked for, generic URIs only, each for its reason:
 
@@ -1297,9 +1361,9 @@ Not asked for, generic URIs only, each for its reason:
   isn't fetched as a take), `Sound.AudioContent`,
   `AudioPlayer.AudioContent`, `VideoFrame.VideoContent`, `VideoPlayer.VideoContent`, `PackageLink.PackageContent`,
   `BaseScript.LinkedSource` and `ModuleScript.LinkedSource`.
-- **Layered clothing's cages**: `BaseWrap.CageMeshContent`, `WrapLayer.ReferenceMeshContent`,
-  `WrapTextureTransfer.ReferenceCageMeshContent`, and the ids `BaseWrap.HSRAssetId`, `BaseWrap.TemporaryCageMeshId`,
-  `WrapLayer.TemporaryReferenceId` (see Open questions).
+- **Layered clothing's other ids**: `WrapTextureTransfer.ReferenceCageMeshContent`, and the ids
+  `BaseWrap.HSRAssetId`, `BaseWrap.TemporaryCageMeshId`, `WrapLayer.TemporaryReferenceId` (see Open questions); and a
+  wrap's cages where it isn't on a part.
 - **Packs and legacy ids**: `Decal`, `MaterialVariant`, `SurfaceAppearance` and `TerrainDetail` `TexturePack`, and
   `FloorWire.Texture`. The four older ids serialised beside a `Content` of the same image aren't asked for either; they
   go with it (see Paired ids).
@@ -1927,8 +1991,16 @@ The design is built in slices, each one useful alone and tested before the next.
    unedited, a light's colour, brightness, cone and shadows, a camera's lens and place, a primitive's object scale and a
    ribbon's first ring edited. omni-forge's 57 clips convert to byte-identical `KeyframeSequence`s and its `watch.fbx`
    gives a byte-identical `.rbxm` and `.mesh` files, `to-model` and `import`.
-8. **Layered clothing's cages.** Planned, after the meshes of slice 3: `WrapLayer`, `WrapTarget` and `WrapDeformer` as
-   hidden `<part>_InnerCage` and `<part>_OuterCage` meshes. Tested through Blender on a body and a layered accessory.
+8. **Layered clothing's cages.** Built: `WrapLayer`, `WrapTarget` and `WrapDeformer` on a part, each cage a mesh
+   `<part>_InnerCage`, `<part>_OuterCage` or `<part>_Cage` under its wrap's empty at its origin, written visible, as
+   Planned forms says with what As built (slice 8) says (`src/cages.rs`). Tested: unit tests (`src/cages_tests.rs`) of
+   a body with a `WrapTarget`, a skinned accessory with a `WrapLayer` and a part with a `WrapDeformer`, near and far,
+   through unedited exactly (the files, their corners and `compare_models`), the FBX's layout and `assets_needed`, a
+   cage vertex and a UV edited, a cage moved and turned per component, a cage file not given and a cage moved off its
+   wrap; and through headless Blender 5.3 (ignored), the unedited trip at the default and the Fixture's settings, at
+   frame 0 and 10, near and far, and a cage vertex moved in Blender, the clothing's skinned mesh unchanged. omni-forge's
+   57 clips convert to byte-identical `KeyframeSequence`s and its `watch.fbx` gives a byte-identical `.rbxm` and
+   `.mesh` files, `to-model` and `import`.
 9. **The face and curve animations.** Planned, last, after slice 6's skins: `FaceControls` with the head's FACS data as
    face bones and a pose a frame as Roblox's head importer reads them, `NumberPose` as shape keys for face animation,
    and `CurveAnimation` with its curves (see the open question on Blender's shape keys and takes). Needs the mesh file's
@@ -1966,9 +2038,9 @@ To check when built:
 - **Transforms through Blender.** How far a part's place moves through an import and an export, against the float32
   noise Conflicts allows. Measured in slice 2 on the R15 and the parts model only: up to about five float32 steps for a
   part under bones, within the sixteen Conflicts allows there.
-- **Layered clothing.** Whether a `WrapLayer`'s and `WrapTarget`'s cages should be meshes in Blender, to edit there:
-  planned so, as hidden meshes (slice 8); which of `ReferenceMeshContent` and `CageMeshContent` is the inner cage, and what
-  a `WrapDeformer`'s cage is for, are Studio checks.
+- **Layered clothing.** Built as meshes in Blender (slice 8), visible, as a hidden one doesn't keep its place through
+  Blender's export (As built (slice 8)). `ReferenceMeshContent` is the inner cage (read). Studio checks: whether Roblox
+  scales a cage with its part's `Size`, and what a `WrapDeformer`'s cage is for.
 - **Re-solving a written union** (unions are not planned). Whether Studio's Separate and then Union of a union whose `ChildData2` rbx-fbx wrote
   puts its operands where they were moved and solves them right (a Studio check, which the owner may run by hand).
 - **`SolidMeshHolder`'s triangles** (unions are not planned). Its positions and normals are plain, but its triangle indices are packed in a form
@@ -1985,5 +2057,5 @@ To check when built:
 - **Studio checks the forms need.** A light's place in a part or an attachment, `CylinderMesh`'s axis (Y,
   inferred), `SpecialMesh`'s `Scale` for its primitive types and the shapes of `Head`, `Prism`, `Pyramid`, `ParallelRamp` and
   `RightAngleRamp`, which direction a `Beam`'s `CurveSize1` bends and how long a `Trail` is, whether `CharacterMesh`'s
-  overlay is drawn over its base, `WrapLayer`'s inner and outer cage properties,
+  overlay is drawn over its base, whether a cage scales with its part,
   `CurveAnimation`'s layout, and whether `MeshPart.JointOffset` moves a skinned mesh against its bones.

@@ -4,6 +4,7 @@
 //! native layer yet.
 
 use super::{
+    cages,
     cards::{self, Card},
     encoding::{self, Custom, Raw, Type},
     export::{self, model, model_template, object_name, p, properties, vector},
@@ -497,8 +498,8 @@ fn read_mesh_file(
             Ok(file) => Some(file),
             Err(error) => {
                 warn!(
-                    "The mesh file given for {uri} can't be read, so what uses it is a \
-                     placeholder box: {error:#}"
+                    "The mesh file given for {uri} can't be read, so a part or card that uses it \
+                     is a placeholder box and a cage that uses it keeps its URI: {error:#}"
                 );
                 None
             }
@@ -581,7 +582,62 @@ pub fn nodes_with_assets(
             skinned.insert(index, file);
         }
     }
-    let layout = native::layout(dom, &referents, &parents, &plan, &skinned, database);
+    let mut layout = native::layout(dom, &referents, &parents, &plan, &skinned, database);
+    // Each wrap's cages on its part, from the mesh files given: a hidden
+    // mesh under the wrap's node, at its origin on the part.
+    let mut cage_meshes: HashMap<usize, cages::Written> = HashMap::new();
+    let mut cages_held: HashMap<usize, Vec<(&str, String)>> = HashMap::new();
+    for index in 0..count {
+        let wrap_cages = cages::cages_of(database, &instance(index).class);
+        if wrap_cages.is_empty() {
+            continue;
+        }
+        let Some(part) =
+            parents[index].filter(|&part| matches!(layout.nodes[part].kind, native::Kind::Mesh(_)))
+        else {
+            continue;
+        };
+        let path = &instance(index).name;
+        let properties = &migrated_properties[index];
+        for cage in wrap_cages {
+            let Some(uri) = cages::uri(|name| properties.get(&Ustr::from(name)), cage) else {
+                continue;
+            };
+            let key = AssetKey::Uri(uri.clone());
+            let Some((key, bytes)) = assets.0.get_key_value(&key) else {
+                warn!(
+                    "{path}'s {} keeps its URI ({uri}), as no mesh file was given for it",
+                    cage.property
+                );
+                continue;
+            };
+            used_assets.insert(key);
+            let Some(file) = read_mesh_file(&mut mesh_files, &uri, bytes) else {
+                continue;
+            };
+            let Some(written) = cages::written(&file) else {
+                warn!(
+                    "{path}'s {} keeps its URI ({uri}), as its mesh file has no faces",
+                    cage.property
+                );
+                continue;
+            };
+            let origin = cages::origin(properties.get(&Ustr::from(cage.origin)));
+            layout.nodes.push(native::Node {
+                kind: native::Kind::Cage(*cage),
+                parent: Some(index),
+                world: layout.nodes[part].world.mul(&origin),
+                carries: None,
+                name: Some(format!("{}{}", instance(part).name, cage.suffix)),
+            });
+            cage_meshes.insert(layout.nodes.len() - 1, written);
+            cages_held
+                .entry(index)
+                .or_default()
+                .push((cage.property, uri));
+        }
+    }
+    let layout = layout;
     let skin_of: HashMap<usize, &native::SkinLayout> =
         layout.skins.iter().map(|skin| (skin.part, skin)).collect();
     let take_list = takes::place(dom, &chosen, &walked, &layout);
@@ -960,6 +1016,9 @@ pub fn nodes_with_assets(
                 }
                 _ => {}
             }
+            for (property, uri) in cages_held.get(&node).into_iter().flatten() {
+                held.push((property, uri.clone(), None));
+            }
             // The images, on the material that holds them.
             for &(property, channel) in plan.images(database, node, instance) {
                 let Some(uri) = looks::uri(database, instance, property) else {
@@ -1120,6 +1179,25 @@ pub fn nodes_with_assets(
             }
         } else {
             customs.push((CLASS.to_owned(), Custom::Text(String::new())));
+            if let (native::Kind::Cage(cage), Some(written)) =
+                (&layout_node.kind, cage_meshes.remove(&node))
+            {
+                customs.extend([
+                    (
+                        cages::CAGE.to_owned(),
+                        Custom::Text(cage.property.to_owned()),
+                    ),
+                    (MESH_HASH.to_owned(), Custom::Text(written.hash)),
+                    (cages::CAGE_UVS.to_owned(), Custom::Text(written.uvs)),
+                ]);
+                if !written.loses.is_empty() {
+                    customs.push((
+                        cages::CAGE_LOSES.to_owned(),
+                        Custom::Text(written.loses.join(",")),
+                    ));
+                }
+                geometry = Some((node_names[node].clone(), written.mesh));
+            }
         }
 
         customs.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
@@ -1165,7 +1243,10 @@ pub fn nodes_with_assets(
         let name = &node_names[node];
         let parent_id = layout_node.parent.map_or(0, |parent| fbx_ids[parent]);
         match layout_node.kind {
-            native::Kind::Mesh(_) | native::Kind::Card(_) => {
+            native::Kind::Mesh(_) | native::Kind::Card(_) | native::Kind::Cage(_) => {
+                // A cage isn't hidden: Blender works out no place for an
+                // object disabled in viewports that nothing depends on, and
+                // its exporter writes such a mesh's stale place.
                 if plan.hidden.contains(&node) {
                     props.push(p(
                         "Visibility",
@@ -2089,6 +2170,29 @@ pub fn read(
         });
     }
 
+    // The cages' meshes: containers of a wrap's cage (`cages`).
+    let mut cage_nodes: BTreeMap<usize, cages::CageNode> = BTreeMap::new();
+    for (index, info) in infos.iter().enumerate() {
+        if objects[index].kind != Kind::Mesh || info.class.is_some() {
+            continue;
+        }
+        let text = |name: &str| match info.settings.get(name).map(Raw::text) {
+            Some(Ok(text)) => Some(text.to_owned()),
+            _ => None,
+        };
+        if let Some(property) = text(cages::CAGE) {
+            cage_nodes.insert(
+                index,
+                cages::CageNode {
+                    property,
+                    hash: text(MESH_HASH),
+                    uvs: text(cages::CAGE_UVS),
+                    loses: text(cages::CAGE_LOSES),
+                },
+            );
+        }
+    }
+
     // Each node's root of the tree: the nearest node at or above it with a
     // schema.
     let mut roots: Vec<Root> = Vec::new();
@@ -2150,7 +2254,10 @@ pub fn read(
         .iter()
         .enumerate()
         .map(|(index, affine)| {
-            if let Some(mesh) = meshes.get(&index) {
+            // A cage's mesh is at its node's place, which is its origin.
+            if let Some(mesh) = meshes.get(&index)
+                && !cage_nodes.contains_key(&index)
+            {
                 return mesh.frame;
             }
             let rotation = math::rotation_of(&affine.linear).unwrap_or(BLENDER_TO_ROBLOX);
@@ -3031,6 +3138,24 @@ pub fn read(
         database,
     );
 
+    let mut files = files;
+    files.extend(cages::read(
+        &cages::ReadCages {
+            objects,
+            cages: &cage_nodes,
+            classes: &classes,
+            referents: &referents,
+            parents: &parents,
+            affines: &affines,
+            worlds: &worlds,
+            noise: &scales,
+            ids: &ids,
+            held: &held,
+        },
+        &mut dom,
+        database,
+    )?);
+
     lights::read(
         &lights::ReadLights {
             objects,
@@ -3044,7 +3169,6 @@ pub fn read(
         database,
     );
 
-    let mut files = files;
     files.extend(looks::read(
         &looks::ReadLooks {
             objects,
