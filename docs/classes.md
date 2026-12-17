@@ -23,7 +23,7 @@ class is decided here.
 
 **Native form.**
 
-- **native, built**: code gives it a form today (slices 1 to 3 and the audit's fixes, see mapping.md, Slices).
+- **native, built**: code gives it a form today (slices 1 to 4 and the audit's fixes, see mapping.md, Slices).
 - **native, planned (slice N)**: mapping.md designs a form (Cards, Clothing, Animations, Skinned meshes, Planned forms)
   and slice N builds it. Until then the class is a generic empty, apart from a part, whose mesh and place are native.
 - **generic only**: no FBX form, or none worth editing in Blender. The class is a node with all its properties as
@@ -32,8 +32,8 @@ class is decided here.
 
 | Native form | Classes |
 |---|---|
-| built | 37 |
-| planned | 36 |
+| built | 50 |
+| planned | 23 |
 | generic only | 275 |
 
 ## Every creatable class
@@ -55,13 +55,13 @@ class is decided here.
 
 ### Meshes (DataModelMesh)
 
-5 classes: 0 built, 5 planned, 0 generic only.
+5 classes: 2 built, 3 planned, 0 generic only.
 
 | Class | Native form | Why |
 |---|---|---|
-| `CharacterMesh` | native, planned (slice 4) | a card: its mesh file, on the R6 part its `BodyPart` names (slice 7 moves it there; it has no `Scale` or `Offset`) |
-| `FileMesh` | native, planned (slice 4) | a card: its mesh file, scaled by `Scale` (in the file's own units) and moved by `Offset` |
-| `SpecialMesh` | native, planned (slice 4) | a card: its mesh file. Only `MeshType` `FileMesh` has a form; the primitive types come with slice 7 |
+| `CharacterMesh` | native, planned (slice 7) | a card: its mesh file, on the R6 part its `BodyPart` names (it has no `Scale` or `Offset`); a generic empty until then |
+| `FileMesh` | native, built | a card on its part: its mesh file, scaled by `Scale` (in the file's own units) and moved by `Offset`; a placeholder box where the file isn't given |
+| `SpecialMesh` | native, built | a card: its mesh file. Only `MeshType` `FileMesh` has a form; the primitive types come with slice 7 |
 | `BlockMesh`, `CylinderMesh` | native, planned (slice 7) | reshapes its part as Roblox draws it: a box or a cylinder along Y of `Size` times `Scale` at `Offset`, the part's own shape hidden |
 
 ### Joints
@@ -132,22 +132,22 @@ class is decided here.
 
 ### Surfaces and materials
 
-5 classes: 0 built, 5 planned, 0 generic only.
+5 classes: 5 built, 0 planned, 0 generic only.
 
 | Class | Native form | Why |
 |---|---|---|
-| `Texture` | native, planned (slice 4) | a card as `Decal`, its UVs tiled by `StudsPerTileU` and `StudsPerTileV` and offset by `OffsetStudsU` and `OffsetStudsV` |
-| `MaterialVariant`, `TerrainDetail` | native, planned (slice 4) | a card: a quad of `StudsPerTile` with its five maps |
-| `Decal` | native, planned (slice 4) | a card: a quad on its part's `Face` with its images; `Color3`, `Transparency`, `UVOffset`, `UVScale` and `Rotation` as Cards says |
-| `SurfaceAppearance` | native, planned (slice 4) | its part's FBX material, an image per map |
+| `Texture` | native, built | a card as `Decal`, its UVs tiled by `StudsPerTileU` and `StudsPerTileV` and offset by `OffsetStudsU` and `OffsetStudsV` |
+| `MaterialVariant`, `TerrainDetail` | native, built | a card: a quad of `StudsPerTile` with its five maps |
+| `Decal` | native, built | a card: a quad on its part's `Face` with its images; `Color3`, `Transparency`, `UVOffset`, `UVScale` and `Rotation` as Cards says |
+| `SurfaceAppearance` | native, built | its `MeshPart`'s FBX material, an image per map; under anything else, a generic empty |
 
 ### Character and avatar
 
-18 classes: 0 built, 7 planned, 11 generic only.
+18 classes: 3 built, 4 planned, 11 generic only.
 
 | Class | Native form | Why |
 |---|---|---|
-| `Pants`, `Shirt`, `ShirtGraphic` | native, planned (slice 4) | one FBX material in a slot of each body part it covers |
+| `Pants`, `Shirt`, `ShirtGraphic` | native, built | one FBX material in a slot of each body part it covers; with no body, a generic empty |
 | `WrapTarget` | native, planned (slice 8) | a body's outer cage (`CageMeshContent`) as a hidden mesh, `<part>_OuterCage` |
 | `WrapDeformer` | native, planned (slice 8) | a cage-driven deformer: its cage as a hidden mesh |
 | `WrapLayer` | native, planned (slice 8) | layered clothing: its inner and outer cages as hidden meshes, `<part>_InnerCage` and `<part>_OuterCage` |
@@ -180,12 +180,12 @@ class is decided here.
 
 ### Effects and environment
 
-18 classes: 0 built, 3 planned, 15 generic only.
+18 classes: 3 built, 0 planned, 15 generic only.
 
 | Class | Native form | Why |
 |---|---|---|
-| `Beam`, `Trail` | native, planned (slice 4) | a card with its `TextureContent`; slice 7 makes it a ribbon between `Attachment0` and `Attachment1` |
-| `ParticleEmitter` | native, planned (slice 4) | a card: a quad with its `TextureContent` |
+| `Beam`, `Trail` | native, built | a card with its `TextureContent`; slice 7 makes it a ribbon between `Attachment0` and `Attachment1` |
+| `ParticleEmitter` | native, built | a card: a quad with its `TextureContent` |
 | `Atmosphere`, `Clouds`, `Sky` | generic only | a place's environment (Lighting), not a model's; FBX has no environment |
 | `BloomEffect`, `BlurEffect`, `ColorCorrectionEffect`, `ColorGradingEffect`, `DepthOfFieldEffect`, `SunRaysEffect` | generic only | a post-processing effect, no FBX form |
 | `Fire`, `Smoke`, `Sparkles` | generic only | legacy procedural effect with no image or shape: no FBX form |

@@ -1,9 +1,10 @@
 # Roblox and FBX: the mapping
 
 What rbx-fbx is for: a Roblox instance tree in, an FBX scene out, and back, with nothing a Roblox instance carries left
-behind. This is a design, built in the slices Slices lists: slice 1, the generic layer, slice 2, parts and joints, and
-slice 3, assets, are built (`src/generic.rs`, `src/tree.rs`, `src/native.rs`, `src/shapes.rs`, `src/mesh_file.rs`), and
-of the rest only the rows marked as built today are code. [`classes.md`](classes.md) says, for each of the 348 creatable
+behind. This is a design, built in the slices Slices lists: slice 1, the generic layer, slice 2, parts and joints,
+slice 3, assets, and slice 4, materials and images, are built (`src/generic.rs`, `src/tree.rs`, `src/native.rs`,
+`src/shapes.rs`, `src/mesh_file.rs`, `src/looks.rs`, `src/cards.rs`), and of the rest only the rows marked as built
+today are code. [`classes.md`](classes.md) says, for each of the 348 creatable
 classes, whether it has a native form (built or planned) or is generic only.
 
 The rules in [`conversion.md`](conversion.md) are the parts of this that exist: KeyframeSequence to FBX and back (the
@@ -40,7 +41,7 @@ Words used here:
 | `SurfaceAppearance` | the part's FBX material, an image per map | `SurfaceAppearance`, image files | no |
 | a part's `Color`, `Transparency`, `TextureContent` | the part's own material: its colour, alpha and base colour image | the same | `to-model` (`Color`) |
 | `Shirt`, `Pants`, `ShirtGraphic` | an FBX material with the template, in a slot on each body part it covers | the same, image files | no |
-| `Decal`, `Texture`, `MaterialVariant`, `TerrainDetail`, `ParticleEmitter`, `Beam`, `Trail`, `FileMesh`, `SpecialMesh`, `CharacterMesh` | a card (a mesh for the meshes) with its images | the same, image files | no |
+| `Decal`, `Texture`, `MaterialVariant`, `TerrainDetail`, `ParticleEmitter`, `Beam`, `Trail`, `FileMesh`, `SpecialMesh` of `MeshType` `FileMesh` | a card (a mesh for the meshes) with its images | the same, image files | no |
 | `PointLight`, `SpotLight`, `SurfaceLight`, `Camera` | planned, slice 7: an FBX `Light` or `Camera` (see Planned forms); a `Camera`'s node is at its `CFrame` | the same | the node's place only |
 | `SpecialMesh` primitive types, `BlockMesh`, `CylinderMesh`, `Beam` and `Trail` ribbons, `CharacterMesh` on its body part | planned, slice 7 (see Planned forms) | the same | no |
 | `WrapLayer`, `WrapTarget`, `WrapDeformer` | planned, slice 8: hidden cage meshes | the same | no |
@@ -709,7 +710,14 @@ An FBX `Material` is an instance's node (a `SurfaceAppearance` or clothing), a p
 - **Clothing** (`Shirt`, `Pants`, `ShirtGraphic`): see Clothing.
 
 A `MeshPart` with a `SurfaceAppearance` has it as its material and no look: Roblox draws the `SurfaceAppearance` over
-`TextureContent`, which stays generic and isn't asked for.
+`TextureContent`, which stays generic and isn't asked for. Only a `MeshPart`'s first `SurfaceAppearance` is its
+material; one under anything else, or a second, is a generic empty with its maps' URIs, warned of, and its maps aren't
+asked for (decision, from building slice 4: Roblox draws a `SurfaceAppearance` only on a `MeshPart`, read, and a
+material is in the slots of the meshes it covers, which such an instance has none of).
+
+Coming back, a look's `DiffuseColor` is the part's `Color` and its `TransparencyFactor` its `Transparency` where they
+disagree with the generic values (a `Color3uint8` compared by its bytes), as a place is. A look is the first material in
+the mesh's slots with no `roblox_class`; a mesh with none keeps its generic values.
 
 `Material` (the enum) and `MaterialVariant` (a name; the variant itself lives in `MaterialService`) are generic
 properties of a part.
@@ -770,7 +778,7 @@ read as a part welded to it.
 | `Beam`, `Trail` | a quad one stud across at its parent's place; slice 7 makes it a ribbon between its attachments (see Planned forms) | `TextureContent` |
 | `FileMesh`, `SpecialMesh` of `MeshType` `FileMesh` | the mesh file for its `MeshContent`, scaled by `Scale` (in the file's own units) and moved by `Offset` | `TextureContent` on Base Color |
 | `SpecialMesh` of another `MeshType`, `BlockMesh`, `CylinderMesh` | slice 7: a generated mesh (see Planned forms) | `TextureContent` on Base Color |
-| `CharacterMesh` | the mesh file for its `MeshContent`, on the R6 part its `BodyPart` names (no `Scale` or `Offset`: slice 7, see Planned forms) | `BaseTextureContent` on Base Color, `OverlayTextureContent` |
+| `CharacterMesh` | slice 7: the mesh file for its `MeshContent`, on the R6 part its `BodyPart` names (see Planned forms); a generic empty until then | slice 7: `BaseTextureContent` on Base Color, `OverlayTextureContent` |
 
 Clothing is no card (see Clothing). A `SpecialMesh` card is a mesh like a `MeshPart`'s: an edit gives it a new mesh
 file.
@@ -780,8 +788,28 @@ file.
 (`DiffuseColor`) and `Transparency` its `TransparencyFactor`; `UVOffset`, `UVScale` and `Rotation` are the card's UVs, as
 a `Texture`'s tiling is (on top of it, for a `Texture`). Each is also a generic property, and coming back each is native
 where it disagrees (a colour or alpha edited in Blender; the UVs are the card's geometry, which is ignored, so those
-stay generic). `ZIndex` and `AutoLocalize` are generic. (Inferred from how Roblox applies them; to check in Studio when
-cards are built.)
+stay generic). `ZIndex` and `AutoLocalize` are generic. (Inferred from how Roblox applies them; to check in Studio.)
+
+**The cards as built (slice 4).** A `Decal` or `Texture` is a card only on a part with a mesh, and a file mesh only
+under a part; elsewhere each is a generic empty and its images aren't asked for. Each card's node is at its parent's
+place, its geometry in its node's space:
+
+- **`Decal`, `Texture`**: a quad as large as its part's `Face` (`Enum.NormalId`: Right, Top, Back, Left, Bottom,
+  Front), 0.001 studs off it so Blender doesn't draw the two in one plane, facing out. Its UVs run 0 to 1 from the
+  bottom left as the face is seen from outside, the top face's up its back edge and the bottom face's its front;
+  a `Texture`'s are then the studs from that corner less `OffsetStudsU` and `OffsetStudsV`, over `StudsPerTileU` and
+  `StudsPerTileV`; then each is turned by `Rotation` about the quad's centre, scaled by `UVScale` and moved by
+  `UVOffset` (inferred, to check in Studio).
+- **`MaterialVariant`, `TerrainDetail`**: a quad of `StudsPerTile` lying flat, facing up.
+- **`ParticleEmitter`, `Beam`, `Trail`**: a quad a stud across, facing front (Roblox's -Z).
+- **File mesh**: the mesh file, centred on its bounds, scaled to its bounds times `Scale`, and moved by `Offset`. A
+  file mesh whose file wasn't given is a placeholder box of `Scale` with `roblox_placeholder`, and comes back as it was,
+  as a `MeshPart`'s does. Coming back, an edited one is a new `.mesh`: the node's geometry, centred, divided by `Scale`
+  so it is in the file's units again. An unchanged one is a file with its old URI, as a `MeshPart`'s is.
+
+A card's material is named after it: a `Decal`'s or `Texture`'s colour is its `Color3` and its transparency its
+`Transparency`, and every other card's is white and opaque. The geometry of a card other than a file mesh is the
+library's: an edit to it is warned of and left out.
 
 ### Planned forms
 
@@ -993,8 +1021,12 @@ The database has 66 `Content` and 14 `ContentId` properties. By class:
 
 | Asked for as a file | Properties |
 |---|---|
-| a mesh | `MeshPart.MeshContent`; a published union's `PartOperation.AssetId`, its `SolidModel` (a union with its solved shape in `SolidMeshHolder` or `MeshData` needs none); `FileMesh.MeshContent` (`SpecialMesh`), `CharacterMesh.MeshContent` |
-| an image | `MeshPart.TextureContent` (where it has no `SurfaceAppearance`); `SurfaceAppearance`'s five maps; `Decal`'s and `Texture`'s four; `MaterialVariant`'s and `TerrainDetail`'s five; `Shirt.ShirtTemplateContent`, `Pants.PantsTemplateContent`, `ShirtGraphic.TextureContent`, where the clothing has a body to wear it; `ParticleEmitter`, `Beam`, `Trail` `TextureContent`; `FileMesh.TextureContent`; `CharacterMesh.BaseTextureContent` and `OverlayTextureContent` |
+| a mesh | `MeshPart.MeshContent`; a published union's `PartOperation.AssetId`, its `SolidModel` (a union with its solved shape in `SolidMeshHolder` or `MeshData` needs none); `FileMesh.MeshContent` (`SpecialMesh` of `MeshType` `FileMesh`), `CharacterMesh.MeshContent` (slice 7) |
+| an image | `MeshPart.TextureContent` (where it has no `SurfaceAppearance`); `SurfaceAppearance`'s five maps; `Decal`'s and `Texture`'s four; `MaterialVariant`'s and `TerrainDetail`'s five; `Shirt.ShirtTemplateContent`, `Pants.PantsTemplateContent`, `ShirtGraphic.TextureContent`, where the clothing has a body to wear it; `ParticleEmitter`, `Beam`, `Trail` `TextureContent`; `FileMesh.TextureContent`; `CharacterMesh.BaseTextureContent` and `OverlayTextureContent` (slice 7) |
+
+Built in slices 3 and 4: every row but unions (dropped) and `CharacterMesh` (slice 7). An instance asks only where it
+has its native form: a `SurfaceAppearance` on a `MeshPart`, clothing with a body, a `Decal`, `Texture` or file mesh on
+a part. A `Content` paired with an older id asks for the older id's URI where it holds none of its own.
 
 Not asked for, generic URIs only, each for its reason:
 
@@ -1080,7 +1112,10 @@ Blender imports an embedded image packed and exports it embedded again with `emb
 beside the FBX would carry a path, which Blender writes absolute (`FileName` and `Path`, the user's folder in each)
 as well as relative, even for an embedded image (run). The library writes neither, only a `RelativeFilename` of the
 image's name. Coming back, it never reads `FileName` or `Path`, and never puts them in a `Tree`, a warning or
-`files.json`, so no user's folder leaves the FBX through it; it reads an image from `Content`, or else from
+`files.json`, so no user's folder leaves the FBX through it. An image given is embedded once, however many channels and
+instances use it, in a file named after its first user's id and property and its kind (`40.ColorMapContent.png`); an
+image given that is no PNG, JPEG, TGA or BMP by its header (read with `imagesize`) keeps its URI, warned of. Coming
+back, it reads an image from `Content`, or else from
 `RelativeFilename` beside the FBX (Blender's export without `embed_textures` puts
 them in `<file>.fbm/`), which the library lists for the caller to read. Two `Video`s of one file, which Blender writes
 when one image is on two channels, share the bytes of whichever has them.
@@ -1088,7 +1123,9 @@ when one image is on two channels, share the bytes of whichever has them.
 **In.** For each asset the FBX holds, the library writes a file and leaves the property empty: a `.mesh` for each
 `MeshPart`, each part that comes back as one and each `SpecialMesh` card (version 2.00, as today, or 4.00 for a skin),
 and each image as its bytes. Files are named after the instance's id and the property (`12.MeshContent.mesh`,
-`40.ColorMapContent.png`). For each file the library reports the instance, the property, the URI `roblox_ids` held for
+`40.ColorMapContent.png`, the extension the image's kind by its header, else its `RelativeFilename`'s). An image the
+FBX names that neither its `Content` nor the files beside it hold is warned of, and its property left empty. For each
+file the library reports the instance, the property, the URI `roblox_ids` held for
 it, if any, and whether it is unchanged: a mesh whose hash is the one written out (see Mesh hashes), an image whose
 SHA-256 is the one in `roblox_ids`. A mesh's file is the 2.00 file of the node's geometry, unchanged or not: the FBX
 doesn't hold the caller's file, and the caller keeps the URI of an unchanged one. Blender keeps an embedded image's bytes (see The Blender round trip), so an image
@@ -1126,14 +1163,16 @@ and the parts model came back through Blender with its hash.
 ## API
 
 The library's functions for the tree, beside today's (`fbx_to_keyframe_sequence`, `keyframe_sequence_to_fbx`,
-`fbx_to_model`). Built in slices 1 to 3 as below, in `src/tree.rs`. From slice 3, `assets_needed` lists each
+`fbx_to_model`). Built in slices 1 to 4 as below, in `src/tree.rs`. From slice 3, `assets_needed` lists each
 `MeshPart`'s mesh, `tree_to_fbx` holds the mesh files it is handed, and `Tree::files` holds a `MeshContent` `.mesh` for
 each `MeshPart` whose node is a mesh of the tree's own: one from a mesh file, unchanged or not, one whose
-`roblox_class` was deleted in Blender, and a placeholder modelled over. Images are asked for and held from slice 4:
-until then `fbx_files_needed` lists the files and `fbx_to_tree` reads none of them for a file of the tree. `Assets` is
-a public tuple struct with `new`. `set_content` knows the pairs of 728's database: `Shirt.ShirtTemplate`,
-`Pants.PantsTemplate`, `ShirtGraphic.Graphic` and `CharacterMesh.OverlayTextureId`. Three functions the command line
-needed are added beside the design's: `read_model_file`, `check_mesh` and `Tree::path`.
+`roblox_class` was deleted in Blender, and a placeholder modelled over. From slice 4, `assets_needed` also lists each
+file mesh's mesh and each image a material holds (see Assets of every class), `tree_to_fbx` embeds the images it is
+handed, `fbx_to_tree` reads the files `fbx_files_needed` names (a `Video`'s `RelativeFilename` that no `Video` of the
+file holds the bytes of), and `Tree::files` holds an image file for each image the FBX holds. `Assets` is a public
+tuple struct with `new`. `set_content` knows the pairs of 728's database: `Shirt.ShirtTemplate`,
+`Pants.PantsTemplate`, `ShirtGraphic.Graphic` and `CharacterMesh.OverlayTextureId`. Four functions the command line
+needed are added beside the design's: `read_model_file`, `check_mesh`, `check_image` and `Tree::path`.
 
 ```rust
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -1162,6 +1201,9 @@ pub fn read_model_file(data: &[u8]) -> Result<WeakDom, Error>;
 
 /// Whether the library reads a `.mesh` file (see Mesh files); the error says why not.
 pub fn check_mesh(bytes: &[u8]) -> Result<(), Error>;
+
+/// The extension of an image the library embeds, `png`, `jpg`, `tga` or `bmp`, by its header.
+pub fn check_image(bytes: &[u8]) -> Result<&'static str, Error>;
 
 /// The files an FBX names beside it (`RelativeFilename` with no `Content`), for the caller to read.
 pub fn fbx_files_needed(fbx: &[u8]) -> Result<Vec<String>, Error>;
@@ -1212,14 +1254,16 @@ know which kind of file it was handed, and a file of today means what it meant.
 Warnings go to `log`, as today. The command line has two commands, built in slice 3 (`src/tree_commands.rs`):
 
 ```sh
-rbx-fbx export model.rbxm -o model.fbx --assets cache       # cache/<id>.mesh by asset id
+rbx-fbx export model.rbxm -o model.fbx --assets cache       # cache/<id>.mesh, <id>.png by asset id
 rbx-fbx export model.rbxm --list-assets                      # the URIs it would ask for, one a line
 rbx-fbx import model.fbx -o model.rbxm --files files        # files/<id>.<property>.<ext>, ids left empty
 ```
 
-`export` reads each asset the tree asks for from `--assets`, `<id>.mesh` by the asset id its URI names
-(`rbxassetid://<id>`, or a `roblox.com` asset URL with `id=<id>`), and downloads one that isn't there with the user's
-own Open Cloud API key, saving it there. Decision: `--list-assets` prints the URIs, not ids, since a URI such as
+`export` reads each asset the tree asks for from `--assets`, `<id>.mesh` for a mesh and `<id>.png`, `.jpg`, `.tga` or
+`.bmp` for an image (slice 4), by the asset id its URI names (`rbxassetid://<id>`, or a `roblox.com` asset URL with
+`id=<id>`), and downloads one that isn't there with the user's own Open Cloud API key, saving it there: an image under
+the extension of its kind, and a download that is no image (`check_image`) as `<id>.bin`, so it isn't downloaded
+again. Decision: `--list-assets` prints the URIs, not ids, since a URI such as
 `rbxasset://` names no id; a URI with no id is warned of and its part is a placeholder. The command line never relies
 on a Studio plugin or Studio's saved login. The key is `--api-key`, or else the environment variable
 `RBX_FBX_API_KEY`, which keeps it out of the command line; it is never printed, and isn't read through `clap`'s `env`,
@@ -1232,7 +1276,8 @@ on each read rather than on the whole file, so a large mesh on a slow link still
 byte of a request out at trace, so the command line's logger drops each trace record of ureq's, whatever `RUST_LOG`
 asks for (ureq's debug records leave the key out). A 401 or 403 says the key can't download it, a 404 that Roblox has no such asset, and a
 file the library can't read (`check_mesh`) is kept in the cache, so that it isn't downloaded again; each of these, and
-every mesh left undownloaded for want of a key, is warned of with its URI, and its part is a placeholder. The HTTP
+every mesh left undownloaded for want of a key, is warned of with its URI, and its part is a placeholder; an image left
+out the same way keeps its URI. The HTTP
 client (`ureq`) and `serde_json` are behind the `cli` feature: the library downloads nothing.
 
 `import` reads the files `fbx_files_needed` names beside the FBX, each kept to a plain path under its folder (an
@@ -1531,9 +1576,24 @@ The design is built in slices, each one useful alone and tested before the next.
    file that doesn't read, tree to FBX to tree, unchanged and with a vertex moved; and through headless Blender 5.3
    (ignored), twice, with a real mesh of each version Roblox served added, every mesh unchanged and its URI back, and
    with a vertex moved in Blender, that mesh a new file; and the command line against a fetcher put in its place (a
-   key missing, 403, 404, a version it can't read) and its download against a local server, never Roblox. Images (`TextureContent` and the rest) wait for slice 4.
-4. **Materials and images.** Looks, one per part, `SurfaceAppearance`s, clothing on the body parts it covers, and
-   cards. Tested through Blender on an R15 character wearing a `Shirt`, `Pants` and a `ShirtGraphic`.
+   key missing, 403, 404, a version it can't read) and its download against a local server, never Roblox. Images (`TextureContent` and the rest) are slice 4's.
+4. **Materials and images.** Built (`src/looks.rs`, the plan of each instance's form, the materials, textures and
+   videos, and the looks and images coming back; `src/cards.rs`, the cards' geometry; `src/scene.rs`, the FBX's
+   materials and their images read; `imagesize`, an image's kind by its header). Looks, one per part,
+   `SurfaceAppearance`s on `MeshPart`s, clothing on the body parts it covers with the top layer on the faces, cards
+   for `Decal`, `Texture`, `MaterialVariant`, `TerrainDetail`, `ParticleEmitter`, `Beam`, `Trail` and file meshes, the
+   images given embedded with their SHA-256 in `roblox_ids` and paired ids moving with them, and the command line's
+   `export` reading and downloading images as it does meshes. `CharacterMesh` moved to slice 7, as its card needs the
+   R6 part its `BodyPart` names. Tested (`src/looks_tests.rs`, the command line's own tests) on a part's colour and
+   transparency, each `SurfaceAppearance` map on its channel and its alpha, a map not given, a replaced image and a
+   removed one, an R15 with a `Humanoid` wearing a `Shirt`, `Pants` and a `ShirtGraphic` (slots, faces, paired ids),
+   clothing with no body, each card, a file mesh given, edited and not given, images read from beside the FBX, and the
+   command line against a fetcher put in its place and a local server, never Roblox; and through headless Blender 5.3
+   (ignored, `embed_textures` and `path_mode` `COPY`): a part's colour and `Material`, a `SurfaceAppearance`'s five
+   maps unchanged, the R15 coming back with all three clothes, a Base Color image replaced in Blender a new file with
+   its old URI and a normal map's image deleted staying deleted through a second trip, and the cards. Images are
+   generated PNGs, as Studio's cache on this machine held none. omni-forge's `watch.fbx` still gives a byte-identical `.rbxm`
+   and `.mesh` files.
 5. **Animations.** Takes on the tree's armatures, the stored sequence, the matching of takes, and `to-fbx`'s half
    turn (see Changes to the rules today).
 6. **Skins.** `Bone`s, skinned `.mesh` files and FBX skins, hung from the armature. Tested on a skinned R15 body

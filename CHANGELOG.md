@@ -25,6 +25,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `CFrame`, not at its parent's place.
 - `docs/mapping.md` takes unions out of the slices: the owner dropped them,
   so they are generic only, and the design stays marked not planned.
+- `docs/mapping.md` moves `CharacterMesh` from slice 4's cards to slice 7,
+  where it goes on the R6 part its `BodyPart` names, and takes a
+  `SurfaceAppearance` as a material only on a `MeshPart`, its first.
+- `fbx_files_needed` leaves out a file another `Video` of the FBX embeds.
 
 ### Added
 
@@ -84,6 +88,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   user's Open Cloud API key (`--api-key` or `RBX_FBX_API_KEY`) through
   Roblox's asset delivery API, and back to a model with its files and a
   `files.json`.
+- Materials and images, slice 4 of `docs/mapping.md`: in `tree_to_fbx` each
+  part has a look, an FBX material of its `Color` and `Transparency` (and a
+  `MeshPart`'s `TextureContent`); a `MeshPart`'s `SurfaceAppearance` is its
+  material with each map on its channel; a `Shirt`, `Pants` or
+  `ShirtGraphic` is a material in a slot of each body part of its character
+  it covers, the top layer on the faces; and a `Decal`, `Texture`,
+  `MaterialVariant`, `TerrainDetail`, `ParticleEmitter`, `Beam`, `Trail`, or a
+  `FileMesh` or `SpecialMesh` of a mesh file, is a card with its images. Each
+  image given is embedded once, its URI and SHA-256 moved into `roblox_ids`
+  with any paired older id. `fbx_to_tree` reads colours back where they
+  changed and gives each image the FBX holds as a file, `is_unchanged` by its
+  SHA-256, an image removed in Blender leaving its property empty; it reads
+  the files beside the FBX it is handed. `assets_needed` lists images and
+  file meshes, and `check_image` tells an image by its header, with
+  `imagesize`.
+- `rbx-fbx export` reads and downloads images as it does meshes, cached as
+  `<id>.png`, `.jpg`, `.tga` or `.bmp`, a download that is no image kept as
+  `<id>.bin`.
 - `docs/classes.md`, every creatable class (348 in `rbx_reflection_database`
   3.0.0, Roblox 728) by family as a native form, built or planned, or generic
   only, with a test that keeps it true to the database. `docs/mapping.md`
