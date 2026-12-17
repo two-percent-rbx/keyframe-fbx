@@ -33,7 +33,7 @@ Words used here:
 | `Weld`, `ManualWeld`, `Snap`, `WeldConstraint`, `RigidConstraint` | the welded part's mesh parented to the other's, and an empty for the weld | the joint | `to-model` (`Weld`) |
 | `Attachment` | an empty under its part's mesh | `Attachment` | `to-model` |
 | `Bone` | a bone | `Bone` | no |
-| skinned `MeshPart` | a mesh with an FBX skin on its `Bone`s | skinned `MeshPart` and `Bone`s | refused |
+| skinned `MeshPart` | a mesh with an FBX skin on its `Bone`s, hung from its armature | skinned `MeshPart` and `Bone`s | refused |
 | `KeyframeSequence` | an animation take, an empty for its settings, and the original sequence stored on it | the original where the take still plays it, a new fit otherwise | `to-fbx`, `to-keyframes` |
 | `SurfaceAppearance` | the part's FBX material, an image per map | `SurfaceAppearance`, image files | no |
 | a part's `Color`, `Transparency`, `TextureContent` | the part's material: its colour, alpha and base colour image | the same | `to-model` (`Color`) |
@@ -219,14 +219,17 @@ instance and the Ref to the caller, which can resolve an outside path in the pla
 ### Parents, order and containers
 
 A node's FBX parent is the node of its instance's parent, except where the native layer puts it elsewhere: a part's
-mesh hangs from the bone or the part it is jointed to (see Joints). Where the FBX parent isn't the node of the
-instance's parent, `roblox_parent` is the parent's id.
+mesh hangs from the bone or the part it is jointed to (see Joints), and a skinned part's from its armature (see Skinned
+meshes). Where the FBX parent isn't the node of the instance's parent, `roblox_parent` is the parent's id.
 
-Coming back, an instance's parent is the node `roblox_parent` names, where the node has one that resolves, and
-otherwise the instance of the nearest FBX ancestor that is one, as today. Where those make a circle, as deleting
-`roblox_parent` on a part whose FBX parent is a bone below it can, every node of the circle takes the instance of its
-nearest FBX ancestor instead, with a warning; a circle that remains (an FBX hierarchy has none, so only through ids) is
-an error.
+Coming back, an instance's parent is the node `roblox_parent` names, where the node has one that resolves. Otherwise it
+is the instance of its nearest FBX ancestor that can be one here, passing over containers, joints' bones (a joint's
+bone carries the part it moves, which is the joint's `Part1`, not its child) and, for a part, other parts as well, so
+that a part made in Blender under a mesh or a bone is under its `Model`, as `to-model` puts every part today; for a
+skinned mesh, it is the instance of its armature. Where `roblox_parent`s make a circle, which only ids edited in Blender
+can, every node of the circle takes that fallback instead, with a warning; a circle that remains (an FBX hierarchy has
+none, so only through ids) is an error. Decision: without the passing over, a part whose `roblox_parent` was deleted
+would become a child of the `Motor6D` that moves it, which is usually its own child, a circle.
 
 Siblings come back in `roblox_order`, then by name bytes; a node with no `roblox_order`, one made in Blender, comes
 after those with one.
@@ -365,22 +368,43 @@ that Roblox does so on load isn't checked in Studio (see Open questions). Where 
 
 A `MeshPart` whose mesh is skinned (`HasSkinnedMesh`) is a mesh node with an FBX skin, as Blender writes one:
 
-- Each `Bone` of the tree is a bone (`LimbNode`) of the armature of its assembly (see Joints), at its `CFrame` on its
-  parent, with `roblox_class` `Bone`.
+- Each `Bone` of the tree is a bone (`LimbNode`) of the armature of its assembly (see Joints), with `roblox_class`
+  `Bone`, hung from the bone of what it moves with: its parent `Bone`'s, or for a `Bone` under a part, the bone of that
+  part's joint (the root's container bone for the root part), with `roblox_parent` naming its part. It is at its place:
+  its parent's frame times its `CFrame`.
+- The mesh hangs from its armature's node, not from a bone, at its part's place. Posed, the armature moves its vertices
+  once, through the skin. A mesh that hung from its joint's bone as well would move twice: in Blender, a mesh parented to
+  a bone of the armature that deforms it, posed 60 degrees, was 2.0 studs off (run). Blender's importer parents a
+  skinned mesh to the armature object with an armature modifier whatever the FBX hangs it from, a bone, the armature's
+  `Null` or the root, and its exporter writes one at the scene root (run). So coming back a skinned mesh's FBX parent
+  says nothing: its parent is `roblox_parent`, or without one the instance of its armature.
 - The mesh has a `Skin` deformer with a `Cluster` for each bone its mesh file names: the cluster's `Indexes` and
-  `Weights` are the vertices that bone moves and by how much, its `Transform` the mesh's frame and its `TransformLink`
-  the bone's, at the bind pose. A `BindPose` holds the mesh's and each bone's frame there. The weights are in the mesh
-  file the caller supplies (version 4.00 and up: a bone list, subsets of bones, up to four bones a vertex).
-- Coming back, the clusters' weights are written into a skinned `.mesh`, the bones are `Bone`s under the part or
-  `Bone` above them, and `HasSkinnedMesh` is set.
+  `Weights` are the vertices that bone moves and by how much. The weights are in the mesh file the caller supplies
+  (version 4.00 and up: a bone list, subsets of bones, up to four bones a vertex). A bone name is the `Bone` of that name
+  in the assembly or, where there is none, the part of that name, whose joint's bone the cluster is on: an R15 body
+  is skinned so, its mesh bones named after its parts, and its parts jointed by `Motor6D`s (see Open questions, To
+  check). A name that is neither is an error.
+- **The bind pose** is the mesh file's: each bone's record, its frame in the mesh's space taken to the part's place as
+  the vertices are, is its cluster's `TransformLink` and the bone's node in the `BindPose`, and the part's place is the
+  cluster's `Transform` and the mesh's node there. A bone's `Lcl` values are its instance's place now. Where a `Bone`'s
+  `CFrame` isn't its record (a `Bone` moved in Studio after the mesh was made, which Roblox draws as the mesh bent),
+  Blender's importer makes the record the bone's rest and the difference its pose (run: a bone exported 30 degrees off
+  its bind came in resting at the bind and posed 30 degrees, the mesh where it was exported, and at its bind with the
+  pose cleared), so Blender draws the mesh as Roblox does. A joint's bone rests at its joint, which an animation is
+  posed against (see Joints and [`conversion.md`](conversion.md), The convention the FBX follows), so a cluster on one
+  has the joint's frame as its `TransformLink`; a record more than float32 noise from it is warned of, and comes back as
+  the joint's frame.
+- Coming back, the clusters' weights are written into a skinned `.mesh`, each bone's record from its `TransformLink`;
+  the bones are `Bone`s, each `CFrame` from its `Lcl` (but see Conflicts), and `HasSkinnedMesh` is set.
 
 What is lost: a vertex weighted by more than four bones keeps the four largest, scaled to add to 1, with a warning, as
 Roblox takes four. A weight of 0 isn't kept, which plays the same. The mesh file's FACS data (a dynamic head's face
 poses) has no FBX form here, and a mesh whose hash changed loses it, with a warning. How many bones a subset may hold
 is checked against Roblox's mesh format when this is built (see Open questions).
 
-A skinned mesh moves with its bones, not with a joint, so a skinned part is jointed as any other part, and its bones
-belong to the armature of its assembly.
+A skinned part keeps its joint: a `Motor6D` that moves it is a bone as any joint's (see Joints), carrying no mesh, and
+its `Part1` stays generic. Moving that bone in Blender moves the part's vertices through the skin, and a `Bone` under
+the part with them, but not the mesh object, which stays at the part's place.
 
 ### Joints
 
@@ -404,7 +428,8 @@ instance already has the armature of another assembly. The assembly's root has a
 root part: `HumanoidRootPart` has no joint, but an animation can pose it (see [`conversion.md`](conversion.md), Pose).
 
 - **`Motor6D`**: a bone (`LimbNode`) named after the part it moves, under the bone of the part it hangs from, at the
-  joint's frame, its rest; the moved part's mesh is parented to it. That is the convention of
+  joint's frame, its rest; the moved part's mesh is parented to it, unless the part is skinned (see Skinned meshes).
+  That is the convention of
   [`conversion.md`](conversion.md) (The convention the FBX follows, and Rigs under KeyframeSequence to FBX): a pose's
   name is its bone's, so animations play. The bone's custom properties are the joint's (see Names for its name).
 - **`AnimationConstraint`**: a bone as a `Motor6D`'s, at `Attachment0`'s frame. It has no `C0`, `C1`, `Part0` or
@@ -421,8 +446,9 @@ root part: `HumanoidRootPart` has no joint, but an animation can pose it (see [`
 ### Attachments and bones
 
 - **`Attachment`**: an empty under its part's mesh at its `CFrame`, as today.
-- **`Bone`**: a bone, see Skinned meshes. Coming back, a bone with `roblox_class` `Bone` is a `Bone`, and a bone that
-  carries a mesh and no class is a `Motor6D`, as today.
+- **`Bone`**: a bone, see Skinned meshes. Coming back, a bone with `roblox_class` `Bone` is a `Bone`, one with
+  `roblox_class` `Motor6D` is a `Motor6D` whether it carries a mesh or not (a skinned part's carries none), and a bone
+  that carries a mesh and no class is a `Motor6D`, as today.
 
 ### Models and folders
 
@@ -778,6 +804,17 @@ and, through a Normal Map node, Normal:
   off), imported, exported and imported: the file has a `Skin`, a `Cluster` per bone with `Indexes`, `Weights`,
   `Transform` and `TransformLink`, and a `BindPose`, both times; every weight above 0 came back exactly, the mesh kept
   its armature modifier and parent, and a pose bone's `roblox_class` came back. A weight of 0 isn't written.
+- Run: an armature of three bones in a chain and a box of 20 vertices skinned to the second and third, posed 60
+  degrees at the second. Parented to the armature object, the mesh's vertices moved once (as the bone's turn moves
+  them, to 0.000001 studs); parented to the second bone (Blender's bone parent) as well, they moved twice, up to 2.0
+  studs off. Each exported: Blender wrote the mesh at the scene root in the first case and under the bone's `LimbNode`
+  in the second, its `Lcl` values its place in the world in both. Imported, each was parented to the armature object
+  with an armature modifier, at rest where it was and posed 60 degrees within 0.000001 studs of moving once. So was the
+  second file edited (with `fbx2json.py` and `json2fbx.py`) to hang the mesh from the armature's `Null`, its `Lcl` the
+  identity.
+- Run: the same armature, the mesh parented to the armature object, exported posed 30 degrees: imported, the bone
+  rests where it rested before (the bind), its pose 30 degrees, the mesh where it was exported; with the pose cleared,
+  the mesh is at its bind.
 
 **Geometry and animation.**
 
