@@ -1516,6 +1516,10 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
             Link::Joint { from, .. } => from,
             _ => None,
         };
+        // A skinned part's mesh doesn't hang from its joint's bone, so the
+        // bone moved in edit mode leaves both parts where they were: the
+        // bone has to be where the generic joint puts it too.
+        let is_skinned = hierarchy.skin_bone.contains_key(&part1);
         let is_kept = part0.is_some_and(|part0| {
             joint_pair(dom, bone).is_some_and(|((generic0, generic1), offset)| {
                 is_same_pair((generic0, generic1), (part0, part1))
@@ -1524,6 +1528,12 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
                         &world(generic1),
                         scale(&[generic0, generic1]),
                     )
+                    && (!is_skinned
+                        || generic::agree_at(
+                            &world(generic1).mul(&generic_frame(dom, bone, "C1")),
+                            &joint,
+                            scale(&[generic1, bone]),
+                        ))
             })
         });
         if is_kept {
