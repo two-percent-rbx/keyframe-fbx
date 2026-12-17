@@ -28,7 +28,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `docs/mapping.md` moves `CharacterMesh` from slice 4's cards to slice 7,
   where it goes on the R6 part its `BodyPart` names, and takes a
   `SurfaceAppearance` as a material only on a `MeshPart`, its first.
-- `fbx_files_needed` leaves out a file another `Video` of the FBX embeds.
+- `fbx_files_needed` leaves out a file another `Video` of the FBX embeds,
+  and lists each file by its name alone, as Blender can write the path
+  absolute.
 
 ### Added
 
@@ -100,12 +102,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   with any paired older id. `fbx_to_tree` reads colours back where they
   changed and gives each image the FBX holds as a file, `is_unchanged` by its
   SHA-256, an image removed in Blender leaving its property empty; it reads
-  the files beside the FBX it is handed. `assets_needed` lists images and
+  the files beside the FBX it is handed, by file name only. An image the
+  FBX names without its bytes, as Blender's exports without Embed Textures
+  write it, keeps the URI it had. Only clothing directly under its
+  character is worn. `assets_needed` lists images and
   file meshes, and `check_image` tells an image by its header, with
   `imagesize`.
 - `rbx-fbx export` reads and downloads images as it does meshes, cached as
   `<id>.png`, `.jpg`, `.tga` or `.bmp`, a download that is no image kept as
   `<id>.bin`.
+  `rbx-fbx import` reads an image the FBX names beside it or in its `.fbm`
+  folder.
 - `docs/classes.md`, every creatable class (348 in `rbx_reflection_database`
   3.0.0, Roblox 728) by family as a native form, built or planned, or generic
   only, with a test that keeps it true to the database. `docs/mapping.md`

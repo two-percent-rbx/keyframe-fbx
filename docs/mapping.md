@@ -729,8 +729,8 @@ is one FBX `Material`, the instance's node as a `SurfaceAppearance` is, carrying
 material has no FBX parent), its generic properties, and its template on Base Color (`DiffuseColor`):
 `ShirtTemplateContent`, `PantsTemplateContent`, `ShirtGraphic.TextureContent`.
 
-The material is in a slot of every body part it covers, the parts of the character it is under (the `Model` with the
-`Humanoid`), by name (read: Roblox's documentation and the DevForum, not run):
+The material is in a slot of every body part it covers, the parts of the character it is directly under (the `Model`
+with the `Humanoid`), by name (read: Roblox's documentation and the DevForum, not run):
 
 | Clothing | R15 | R6 |
 |---|---|---|
@@ -752,8 +752,10 @@ template over the colour is lost on export (run, below). What comes back is unaf
 Coming back, clothing is read from any slot of any mesh by its `roblox_class`, one instance for each `roblox_id`
 however many slots hold it, and the faces' assignment is ignored: moving faces between slots in Blender changes
 nothing. A clothing material that lost every slot is gone, as its instance is. A `Shirt`, `Pants` or `ShirtGraphic`
-with no body to wear it (not under a character, or under one with none of the parts above) is a generic empty with its
-template's URI, and its image isn't asked for. So no clothing is a card.
+with no body to wear it (not directly under a character, or under one with none of the parts above) is a generic empty
+with its template's URI, and its image isn't asked for. So no clothing is a card. Decision (from slice 4's review):
+only clothing that is a child of the character's `Model` is worn, as Roblox puts it there; a `Shirt` deeper down, in a
+`Folder` or an `Accessory`, is kept, not worn, as a character doesn't wear it there either (inferred).
 
 Layers stay separate materials. Decision: a composite of the layers in one image can't be edited back into its layers.
 In Blender (run, below), each material keeps one image a channel: a Mix node into Base Color lost its image, two
@@ -785,7 +787,9 @@ file.
 
 **What a `Decal` or `Texture` holds beyond its images** (read, the database: 728's `Decal` also serialises `Color3`,
 `Transparency`, `UVOffset`, `UVScale`, `Rotation`, `ZIndex` and `AutoLocalize`). `Color3` is the card's material colour
-(`DiffuseColor`) and `Transparency` its `TransparencyFactor`; `UVOffset`, `UVScale` and `Rotation` are the card's UVs, as
+(`DiffuseColor`, unclamped: a tint past 1 is written past 1, and compared in linear space coming back; Blender's Base
+Color stops at 1, so a tint past 1 that comes back at 1 is kept, and Blender can't set one) and `Transparency` its
+`TransparencyFactor`; `UVOffset`, `UVScale` and `Rotation` are the card's UVs, as
 a `Texture`'s tiling is (on top of it, for a `Texture`). Each is also a generic property, and coming back each is native
 where it disagrees (a colour or alpha edited in Blender; the UVs are the card's geometry, which is ignored, so those
 stay generic). `ZIndex` and `AutoLocalize` are generic. (Inferred from how Roblox applies them; to check in Studio.)
@@ -1124,8 +1128,13 @@ when one image is on two channels, share the bytes of whichever has them.
 `MeshPart`, each part that comes back as one and each `SpecialMesh` card (version 2.00, as today, or 4.00 for a skin),
 and each image as its bytes. Files are named after the instance's id and the property (`12.MeshContent.mesh`,
 `40.ColorMapContent.png`, the extension the image's kind by its header, else its `RelativeFilename`'s). An image the
-FBX names that neither its `Content` nor the files beside it hold is warned of, and its property left empty. For each
-file the library reports the instance, the property, the URI `roblox_ids` held for
+FBX names that neither its `Content` nor the files beside it hold keeps the URI `roblox_ids` held for it, and its
+paired older id, unchecked, with a warning to export with Embed Textures; with nothing held, its property is left empty,
+warned of. Blender's default export (no `embed_textures`) writes no bytes for an image it imported embedded, as it holds
+it packed, and with `path_mode` `COPY` copies only images that are files on disk into `<file>.fbm/` (run, slice 4's
+review); so an export without Embed Textures keeps every image it didn't change, by its URI. Of a `RelativeFilename`,
+which Blender can write absolute, only the file name is read, listed and warned of, so no user's folder leaves the FBX;
+the command line reads each beside the FBX or in its `<name>.fbm/`. For each file the library reports the instance, the property, the URI `roblox_ids` held for
 it, if any, and whether it is unchanged: a mesh whose hash is the one written out (see Mesh hashes), an image whose
 SHA-256 is the one in `roblox_ids`. A mesh's file is the 2.00 file of the node's geometry, unchanged or not: the FBX
 doesn't hold the caller's file, and the caller keeps the URI of an unchanged one. Blender keeps an embedded image's bytes (see The Blender round trip), so an image
@@ -1140,6 +1149,7 @@ So each content property comes back one of three ways:
 | a file on the native form | empty, the file and the old URI reported |
 | a generic URI (never supplied) | that URI |
 | neither (the image or mesh removed in Blender) | empty, no file |
+| an image the FBX names without its bytes, its URI in `roblox_ids` (an export without Embed Textures) | that URI, unchecked, no file |
 
 A placeholder mesh (`roblox_placeholder`) whose hash is the one written out is the library's box: its geometry is
 ignored and it keeps its generic `MeshContent`, so a mesh the caller didn't supply comes back as it was. One whose hash
@@ -1591,7 +1601,8 @@ The design is built in slices, each one useful alone and tested before the next.
    command line against a fetcher put in its place and a local server, never Roblox; and through headless Blender 5.3
    (ignored, `embed_textures` and `path_mode` `COPY`): a part's colour and `Material`, a `SurfaceAppearance`'s five
    maps unchanged, the R15 coming back with all three clothes, a Base Color image replaced in Blender a new file with
-   its old URI and a normal map's image deleted staying deleted through a second trip, and the cards. Images are
+   its old URI and a normal map's image deleted staying deleted through a second trip, and the cards; Blender's
+   default export keeping every image's URI, and an export with `path_mode` `COPY` read from its `.fbm` folder. Images are
    generated PNGs, as Studio's cache on this machine held none. omni-forge's `watch.fbx` still gives a byte-identical `.rbxm`
    and `.mesh` files.
 5. **Animations.** Takes on the tree's armatures, the stored sequence, the matching of takes, and `to-fbx`'s half
