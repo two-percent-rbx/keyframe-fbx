@@ -43,8 +43,8 @@ Words used here:
 | a part's `Color`, `Transparency`, `TextureContent` | the part's own material: its colour, alpha and base colour image | the same | `to-model` (`Color`) |
 | `Shirt`, `Pants`, `ShirtGraphic` | an FBX material with the template, in a slot on each body part it covers | the same, image files | no |
 | `Decal`, `Texture`, `MaterialVariant`, `TerrainDetail`, `ParticleEmitter`, `Beam`, `Trail`, `FileMesh`, `SpecialMesh` of `MeshType` `FileMesh` | a card (a mesh for the meshes) with its images | the same, image files | no |
-| `PointLight`, `SpotLight`, `SurfaceLight`, `Camera` | planned, slice 7: an FBX `Light` or `Camera` (see Planned forms); a `Camera`'s node is at its `CFrame` | the same | the node's place only |
-| `SpecialMesh` primitive types, `BlockMesh`, `CylinderMesh`, `Beam` and `Trail` ribbons, `CharacterMesh` on its body part | planned, slice 7 (see Planned forms) | the same | no |
+| `PointLight`, `SpotLight`, `SurfaceLight`, `Camera` | an FBX `Light` or `Camera` (see Planned forms, As built (slice 7)); a `Camera`'s node is at its `CFrame` | the same | `tree_to_fbx`, `fbx_to_tree` (slice 7) |
+| `SpecialMesh` primitive types, `BlockMesh`, `CylinderMesh`, `Beam` and `Trail` ribbons, `CharacterMesh` on its body part | a generated mesh, a ribbon or a quad, a mesh file on the body part (see Planned forms, As built (slice 7)) | the same | `tree_to_fbx`, `fbx_to_tree` (slice 7) |
 | `WrapLayer`, `WrapTarget`, `WrapDeformer` | planned, slice 8: hidden cage meshes | the same | no |
 | `FaceControls`, `NumberPose`, `CurveAnimation` and its curves | planned, slice 9: a face rig and blend shapes, a take | the same | no |
 | `Humanoid`, scripts, values, sounds, GUIs and every other class | an empty with custom properties | the same | `tree_to_fbx`, `fbx_to_tree` |
@@ -929,10 +929,10 @@ read as a part welded to it.
 | `Texture` | the same, its UVs tiled by `StudsPerTileU` and `StudsPerTileV` and offset by `OffsetStudsU` and `OffsetStudsV` | as `Decal` |
 | `MaterialVariant`, `TerrainDetail` | a quad of `StudsPerTile` | `ColorMapContent`, `NormalMapContent`, `RoughnessMapContent`, `MetalnessMapContent`, `EmissiveMaskContent` |
 | `ParticleEmitter` | a quad one stud across at its parent's place | `TextureContent` |
-| `Beam`, `Trail` | a quad one stud across at its parent's place; slice 7 makes it a ribbon between its attachments (see Planned forms) | `TextureContent` |
+| `Beam`, `Trail` | slice 7: a ribbon from `Attachment0` to `Attachment1`, a quad between a `Trail`'s attachments; a quad one stud across at its parent's place where either isn't in the tree (see Planned forms, As built (slice 7)) | `TextureContent` |
 | `FileMesh`, `SpecialMesh` of `MeshType` `FileMesh` | the mesh file for its `MeshContent`, scaled by `Scale` (in the file's own units) and moved by `Offset` | `TextureContent` on Base Color |
-| `SpecialMesh` of another `MeshType`, `BlockMesh`, `CylinderMesh` | slice 7: a generated mesh (see Planned forms) | `TextureContent` on Base Color |
-| `CharacterMesh` | slice 7: the mesh file for its `MeshContent`, on the R6 part its `BodyPart` names (see Planned forms); a generic empty until then | slice 7: `BaseTextureContent` on Base Color, `OverlayTextureContent` |
+| `SpecialMesh` of another `MeshType`, `BlockMesh`, `CylinderMesh` | slice 7: a generated mesh, its part hidden (see Planned forms, As built (slice 7)) | `TextureContent` on Base Color |
+| `CharacterMesh` | slice 7: the mesh file for its `MeshContent`, on the R6 part its `BodyPart` names, that part hidden (see Planned forms, As built (slice 7)) | `BaseTextureContent` on Base Color, `OverlayTextureContent` on Emission |
 
 Clothing is no card (see Clothing). A `SpecialMesh` card is a mesh like a `MeshPart`'s: an edit gives it a new mesh
 file.
@@ -960,7 +960,8 @@ place, its geometry in its node's space:
   `StudsPerTileV`; then each is turned by `Rotation` about the quad's centre, scaled by `UVScale` and moved by
   `UVOffset` (inferred, to check in Studio).
 - **`MaterialVariant`, `TerrainDetail`**: a quad of `StudsPerTile` lying flat, facing up.
-- **`ParticleEmitter`, `Beam`, `Trail`**: a quad a stud across, facing front (Roblox's -Z).
+- **`ParticleEmitter`**: a quad a stud across, facing front (Roblox's -Z). A `Beam` or `Trail` is one too where either of its
+  attachments isn't in the tree; otherwise slice 7's ribbon or quad (see As built (slice 7)).
 - **File mesh**: the mesh file, centred on its bounds, scaled to its bounds times `Scale`, and moved by `Offset`. A
   file mesh whose file wasn't given is a placeholder box of `Scale` with `roblox_placeholder`, and comes back as it was,
   as a `MeshPart`'s does. Coming back, an edited one is a new `.mesh`: the node's geometry, centred, divided by `Scale`
@@ -968,13 +969,14 @@ place, its geometry in its node's space:
 
 A card's material is named after it: a `Decal`'s or `Texture`'s colour is its `Color3` and its transparency its
 `Transparency`, and every other card's is white and opaque. The geometry of a card other than a file mesh is the
-library's: an edit to it is warned of and left out.
+library's: an edit to it is warned of and left out, but for a generated primitive's size and place and a ribbon's widths
+(slice 7).
 
 ### Planned forms
 
-These classes have no native form yet. Each is a design from a class audit of every creatable class (see
-[`classes.md`](classes.md)), built in slices 7 to 9 (see Slices): lights, the camera, the mesh classes, ribbons and
-`CharacterMesh` first; then layered clothing's cages, once meshes are in; the face and curve animations last. What each
+Each is a design from a class audit of every creatable class (see [`classes.md`](classes.md)), built in slices 7 to 9
+(see Slices): lights, the camera, the mesh classes, ribbons and `CharacterMesh` first, **built in slice 7, where As built
+(slice 7) after them says what the code does differently from what is written here**; then layered clothing's cages, once meshes are in; the face and curve animations last. What each
 says is marked **run** (Blender 5.3.1, headless, on scratch files), **read** (Blender's `io_scene_fbx` source,
 rbx-fbx's source, the reflection database or Roblox's documentation) or **inferred**, as the rest of this document
 marks it. Every form keeps the generic layer on its node, as every native form does, so a value the form can't hold is
@@ -1060,14 +1062,15 @@ A `DataModelMesh` under a part replaces how Roblox draws the part. Cards has the
 - Generic: `VertexColor` (tints the texture), `Bevel`, `Bevel Roundness` and `Bulge`.
 - With any of them Roblox doesn't draw the part's own shape, so the part's mesh is hidden (`hide_viewport`, which Blender
   keeps: run in slice 2), not shown overlapping the card.
-- Coming back as cards do: the geometry is ignored and the class is `roblox_class`.
+- Coming back as cards do: the geometry is ignored and the class is `roblox_class`, but for the size and place (As built
+  (slice 7)).
 
 #### `Beam` and `Trail`
 
 Cards puts them at their parent's place, but Roblox draws a `Beam` between `Attachment0` and `Attachment1` and a `Trail`
 between its two attachments as they move. Better: a `Beam`'s card is a ribbon from `Attachment0` to `Attachment1`,
 `Width0` to `Width1` wide, bent by `CurveSize0` and `CurveSize1` over `Segments`; a `Trail`'s card is a quad between its
-attachments. The geometry is ignored coming back, as a card's is.
+attachments. The geometry is ignored coming back, as a card's is, but for a `Beam`'s widths (As built (slice 7)).
 
 #### `CharacterMesh`
 
@@ -1076,6 +1079,88 @@ Cards gave it a `Scale` and an `Offset` it doesn't have: its properties are `Bas
 `Model`, not under a part, and replaces the R6 part its `BodyPart` names (`Head`, `Torso`, `LeftArm` as `Left Arm`,
 `RightArm`, `LeftLeg`, `RightLeg`: inferred from the `BodyPart` enum). So its card, the mesh file for `MeshContent` with
 its textures, goes on that part's mesh, and that part's own box is hidden; with no such part, it is a card where it is.
+
+#### As built (slice 7)
+
+What the code does, where it differs from the design above or settles what it left open. Marked **run** (Blender 5.3.1,
+headless, on files rbx-fbx wrote, through one or two trips), **read** or **inferred**.
+
+**Lights** (`src/lights.rs`). A `Light` node is a `Model` of type `Light` under its parent's node, with a `NodeAttribute`
+`Light`. Differences from the table:
+
+- `Color` is written **linear** (`Color3` is sRGB, Blender's colour is linear, as a material's `DiffuseColor` already is),
+  per channel, and read back with `read_colour`'s rule (a channel that agrees keeps its generic value, one past 1 is
+  kept). Run: a `Color3` of (1, 0.5, 0.25) is Blender's (1, 0.214041, 0.050876), and an edit of the colour in Blender
+  (linear 1, 1, 0) is `Color3` (1, 1, 0).
+- `OuterAngle` is `Angle` clamped to 1 to 180 degrees (Blender's range; read: its importer divides by `OuterAngle` for
+  the blend, so 0 would fail) and `InnerAngle` equals it; the generic `Angle` stays where it agrees with the clamped
+  value, so an `Angle` outside 1 to 180 comes back as it was. Run: 70 comes back as `spot_size` 69.99999967 degrees.
+- `Intensity` is `Brightness` times 100, `DecayType` 2, `DecayStart` 25, `CastLight` true, `ShadowColor` black, as
+  Blender writes a light. Run: `Brightness` 2.5 is `energy` 2.5. A `SurfaceLight` is a spot (type 2), as designed.
+- **The light's node has the axes of an FBX light**, not Blender's object axes as a part's has: the node's own +Y
+  points opposite the light. Blender's `MAT_CONVERT_LIGHT` makes that Blender's -Z, so a light's direction in Blender
+  is the light's. The node's frame is the parent's rotation turned so that -Y is the `Face`'s normal: Right, Top,
+  Back, Left, Bottom, Front take -Y to +X, +Y, +Z, -X, -Y, -Z. A `PointLight` has its parent's rotation. A `SurfaceLight`
+  is at the middle of its face (its parent's position plus half the part's extent along the normal); every other light
+  at its parent's. Run, on a block turned 30 degrees: the `Top` spot shone along Blender's +Z, the `Back` surface light
+  along (-0.5, 0.866, 0) from 3 studs out of the block's middle, a spot in an attachment turned 45 degrees along
+  (0.9659, -0.2588, 0), all to 4 decimals.
+- A light's `Face` is read as the nearest of the six face normals to the light's direction in its parent's frame, and a
+  direction more than 0.001 radians off warns. A light moved in Blender (its node isn't where its parent puts it) warns
+  and stays; it has no place of its own. A light turned to another face has that `Face`. A light that came back as a
+  point light in Blender keeps its generic `Angle` (the reader needs `LightType` 2 to read the cone).
+- **Absent properties.** Blender's exporter leaves a property out of a light that equals its default, and its
+  `Definitions` for the light (run) hold the *camera's* template under the name `FbxLight`, so the file can't be trusted
+  for a default. The reader takes an absent `Color` as white, `Intensity` as 100, `CastShadows` as true and
+  `OuterAngle` as 45 degrees, as the exporter and importer do (read).
+
+**The camera.** `FilmHeight` is 24 mm in inches, `FilmWidth` 16/9 of it, `FocalLength` = 12 mm / tan(`FieldOfView` / 2),
+with `FieldOfView` clamped to 1 to 120 degrees (Roblox's range) in what is written, and `FieldOfView`, `FieldOfViewX`
+and `FieldOfViewY` written too for other readers. `NearPlane` is 0.1, `FarPlane` 1000. The camera's node has the axes
+of an FBX camera: its +X looks along Roblox's -Z and its +Y is up, so its own axes are the `CFrame`'s times a fixed
+turn. Run: a camera of `FieldOfView` 55 turned 20 degrees at (10, 5, -3) imported with lens 23.0518 mm, sensor 42.667
+by 24 mm, `angle_y` 54.99999925 degrees, clip 0.1 to 1000, looking along (0.342, -0.9397, 0) with up +Z (Roblox's
+(-0.342, 0, -0.9397) taken through Blender's axes), `sensor_fit` `AUTO`, as designed; a lens edited to 24 mm came back
+`FieldOfView` 53.1301 and the camera moved 2 up came back 2 studs higher. A `FieldOfViewMode` other than `Vertical`
+warns when written and keeps the generic `FieldOfView`; the clip planes are ignored coming back.
+
+**`SpecialMesh`, `BlockMesh`, `CylinderMesh`** (`src/cards.rs`). A card whose geometry is the shape filling the part's
+`Size` times `Scale`, at `Offset`, and the part's node hidden: a `Visibility` of 0 on the part's `Model`, which Blender
+imports as `hide_viewport` and keeps (run: every such part came back hidden, every other not). The shapes:
+`Torso`, `Brick`, `BlockMesh` a block; `Sphere` a ball; `Wedge`, `RightAngleRamp`, `CornerWedge` the part shapes of
+those names; `Cylinder`, `Head`, `CylinderMesh` a cylinder along Y; `Prism` and `ParallelRamp` a triangular prism, its
+ridge along X over the middle of the top; `Pyramid` a square pyramid. **Inferred**: Roblox's own `Head`, `Prism`,
+`Pyramid`, `ParallelRamp` and `RightAngleRamp` meshes weren't read, so these are the nearest shape. The mesh's bounds
+are the size exactly (run: a sphere, pyramid, prism, wedge, corner wedge, brick, torso, head, cylinder and `BlockMesh`
+each had the extents of `Size` times `Scale`, and the offset was the middle of the bounds). Coming back, an unedited
+hash leaves the card alone; where the hash is unchanged and the size or middle of the bounds differ, `Scale` is the
+bounds over the part's `Size` and `Offset` the generic one moved by the difference, each axis that agrees with the
+generic value keeping it. Scaling the card's object scales about the part's middle, so `Offset` scales with it: an object
+scaled 2 on Blender's X changed `Scale` x by 2 and `Offset` x by 2 (run). A change to the shape (an edit of vertices
+that isn't a scale) is warned of and left out, as before.
+
+**`Beam`, `Trail`.** A `Beam`'s card is a ribbon: `Segments` (default 10, at most 64) quads of two points a ring, `Width0`
+wide at the first ring and `Width1` at the last, along the cubic Bézier from `Attachment0` to `Attachment1` with control
+points `CurveSize0` along the first attachment's X axis from it and `CurveSize1` along the second's from it, its width
+across the chord and Roblox's up (or the first attachment's X where the chord is vertical), UVs 0 to 1 across and
+along. **Inferred**: the direction `CurveSize1` bends (equal values bend the ribbon one way, as an arch). A `Trail`'s card
+is the quad of its two attachments and the points a stud behind them along the first's +Z (inferred: a trail has no shape
+at rest). Where either attachment isn't in the tree, either is the one-stud quad of before. Coming back, `Width0` and
+`Width1` are the first ring's and last ring's width where either differs from the generic one (run: the first ring's
+two vertices pulled apart in Blender gave a new `Width0`, with `Width1` unchanged; the node scaled 1.5 across, edited in
+the FBX, gave both widths 1.5 times); the curve, the segments and a `Trail`'s card are ignored. Run: unedited, both come back exactly.
+
+**`CharacterMesh`.** A card as a file mesh is (the mesh file for `MeshContent`, centred on its bounds, a placeholder box
+where none was given), hanging from the R6 part its `BodyPart` names (`Head`, `Torso`, `Left Arm`, `Right Arm`,
+`Left Leg`, `Right Leg`, among its `Model`'s children), at that part's place, and that part hidden, so its FBX parent is
+not its instance's parent (`roblox_parent` carries that). With no such part it is a card where it is. `BaseTextureContent`
+is the card's material's Base Color image and `OverlayTextureContent` its Emission image (**inferred**: Roblox draws
+the overlay over the base; a material has no such layer). Coming back it is a mesh file as a `FileMesh`'s is, an
+unchanged one with its old URI. `tree_to_fbx` asks for its `MeshContent` and both images.
+
+Not changed: a file without these classes converts as before (omni-forge's 57 clips and `watch.fbx` give byte-identical
+files). The mixed fixture's `PointLight`, `SpotLight` and `SurfaceLight` now come back through a native form, exactly,
+including through Blender.
 
 #### Layered clothing's cages: `WrapLayer`, `WrapTarget`, `WrapDeformer`
 
@@ -1170,7 +1255,7 @@ depth of field; ignores `FieldOfView*`; leaves `sensor_fit`), `MAT_CONVERT_LIGHT
 down -Y, cameras down +X), and the importer's animated properties (transforms, `DeformPercent`, `FocalLength`, focus
 distance; no custom properties).
 
-**Not run**: an FBX written by rbx-fbx with these forms (they don't exist yet), cage meshes, a real Roblox dynamic head
+**Run on rbx-fbx's own files** (slice 7, Blender 5.3.1): as As built (slice 7) says. **Not run**: cage meshes, a real Roblox dynamic head
 through Blender, and every Studio check (light placement in a part, `WrapLayer`'s inner and outer properties,
 `CylinderMesh`'s axis, `SpecialMesh`'s scale, `CurveAnimation`'s layout, `JointOffset`).
 
@@ -1180,12 +1265,12 @@ The database has 66 `Content` and 14 `ContentId` properties. By class:
 
 | Asked for as a file | Properties |
 |---|---|
-| a mesh | `MeshPart.MeshContent`; a published union's `PartOperation.AssetId`, its `SolidModel` (a union with its solved shape in `SolidMeshHolder` or `MeshData` needs none); `FileMesh.MeshContent` (`SpecialMesh` of `MeshType` `FileMesh`), `CharacterMesh.MeshContent` (slice 7) |
-| an image | `MeshPart.TextureContent` (where it has no `SurfaceAppearance`); `SurfaceAppearance`'s five maps; `Decal`'s and `Texture`'s four; `MaterialVariant`'s and `TerrainDetail`'s five; `Shirt.ShirtTemplateContent`, `Pants.PantsTemplateContent`, `ShirtGraphic.TextureContent`, where the clothing has a body to wear it; `ParticleEmitter`, `Beam`, `Trail` `TextureContent`; `FileMesh.TextureContent`; `CharacterMesh.BaseTextureContent` and `OverlayTextureContent` (slice 7) |
+| a mesh | `MeshPart.MeshContent`; a published union's `PartOperation.AssetId`, its `SolidModel` (a union with its solved shape in `SolidMeshHolder` or `MeshData` needs none); `FileMesh.MeshContent` (`SpecialMesh` of `MeshType` `FileMesh`), `CharacterMesh.MeshContent` |
+| an image | `MeshPart.TextureContent` (where it has no `SurfaceAppearance`); `SurfaceAppearance`'s five maps; `Decal`'s and `Texture`'s four; `MaterialVariant`'s and `TerrainDetail`'s five; `Shirt.ShirtTemplateContent`, `Pants.PantsTemplateContent`, `ShirtGraphic.TextureContent`, where the clothing has a body to wear it; `ParticleEmitter`, `Beam`, `Trail` `TextureContent`; `FileMesh.TextureContent`; `CharacterMesh.BaseTextureContent` and `OverlayTextureContent` |
 
-Built in slices 3 and 4: every row but unions (dropped) and `CharacterMesh` (slice 7). An instance asks only where it
+Built in slices 3, 4 and 7: every row but unions (dropped). An instance asks only where it
 has its native form: a `SurfaceAppearance` on a `MeshPart`, clothing with a body, a `Decal`, `Texture` or file mesh on
-a part. A `Content` paired with an older id asks for the older id's URI where it holds none of its own.
+a part, a `CharacterMesh` anywhere. A `Content` paired with an older id asks for the older id's URI where it holds none of its own.
 
 Not asked for, generic URIs only, each for its reason:
 
@@ -1813,13 +1898,21 @@ The design is built in slices, each one useful alone and tested before the next.
    joints' bones only is where it was within 0.000001 studs. Not tested on an R15 body Roblox made (none in the cache
    was a whole one) or in Studio. omni-forge's 57 clips convert to byte-identical `KeyframeSequence`s and its
    `watch.fbx` gives a byte-identical `.rbxm` and `.mesh` files, `to-model` and `import`.
-7. **Lights, the camera, the mesh classes, ribbons and `CharacterMesh`.** Planned (see Planned forms), in the order of
-   value to someone editing models in Blender, needing no assets beyond the meshes of slice 3: `PointLight`, `SpotLight`
-   and `SurfaceLight` (a spot at its face's centre, as Blender imports an area light as a point; `Range` and `Enabled`
-   generic); `Camera` (`FieldOfView` as `FocalLength` over `FilmHeight`, `sensor_fit` coming back changed);
-   `SpecialMesh`'s primitive types, `BlockMesh` and `CylinderMesh` (the part's own box hidden); `Beam` and `Trail` as
-   ribbons between their attachments; `CharacterMesh` on the R6 part its `BodyPart` names. Tested through Blender on a
-   model with each, twice through.
+7. **Lights, the camera, the mesh classes, ribbons and `CharacterMesh`.** Built (`src/lights.rs`, lights and the camera;
+   `src/cards.rs`, the primitives, ribbons and `CharacterMesh`; `src/shapes.rs`, the prism and the pyramid;
+   `src/scene.rs`, the `NodeAttribute`s read), as Planned forms says, with what it says under As built (slice 7).
+   `PointLight`, `SpotLight` and `SurfaceLight` (a spot at its face's centre, as Blender imports an area light as a point;
+   `Range` and `Enabled` generic); `Camera` (`FieldOfView` as `FocalLength` over `FilmHeight`, `sensor_fit` coming back
+   changed); `SpecialMesh`'s primitive types, `BlockMesh` and `CylinderMesh` (the part's own box hidden); `Beam` and
+   `Trail` as ribbons between their attachments; `CharacterMesh` on the R6 part its `BodyPart` names. Tested
+   (`src/lights_tests.rs`, `src/generated_tests.rs`) on a model of a block with each light, an attachment's light and a
+   camera, and one of each `MeshType`, a `BlockMesh`, a `CylinderMesh`, a beam and trail between two parts, a beam with
+   no attachments and an R6 character with a `CharacterMesh`: tree to FBX to tree exactly; each light's colour,
+   brightness, shadows and cone, a camera's lens and place, a light turned to another face and one moved, a primitive's
+   scale and offset and a ribbon's widths edited; and through headless Blender 5.3 (ignored), each model through
+   unedited, a light's colour, brightness, cone and shadows, a camera's lens and place, a primitive's object scale and a
+   ribbon's first ring edited. omni-forge's 57 clips convert to byte-identical `KeyframeSequence`s and its `watch.fbx`
+   gives a byte-identical `.rbxm` and `.mesh` files, `to-model` and `import`.
 8. **Layered clothing's cages.** Planned, after the meshes of slice 3: `WrapLayer`, `WrapTarget` and `WrapDeformer` as
    hidden `<part>_InnerCage` and `<part>_OuterCage` meshes. Tested through Blender on a body and a layered accessory.
 9. **The face and curve animations.** Planned, last, after slice 6's skins: `FaceControls` with the head's FACS data as
@@ -1875,6 +1968,8 @@ To check when built:
   option off, as one take of the scene, and animated shape key values come back baked at every frame and shifted one
   frame. The face slice has to pick: a face clip goes through its own export with the option off, or its channels
   are baked some other way, or the file holds one take.
-- **Studio checks the planned forms need.** A light's place in a part or an attachment, `CylinderMesh`'s axis (Y,
-  inferred), `SpecialMesh`'s `Scale` for its primitive types, `WrapLayer`'s inner and outer cage properties,
+- **Studio checks the forms need.** A light's place in a part or an attachment, `CylinderMesh`'s axis (Y,
+  inferred), `SpecialMesh`'s `Scale` for its primitive types and the shapes of `Head`, `Prism`, `Pyramid`, `ParallelRamp` and
+  `RightAngleRamp`, which direction a `Beam`'s `CurveSize1` bends and how long a `Trail` is, whether `CharacterMesh`'s
+  overlay is drawn over its base, `WrapLayer`'s inner and outer cage properties,
   `CurveAnimation`'s layout, and whether `MeshPart.JointOffset` moves a skinned mesh against its bones.

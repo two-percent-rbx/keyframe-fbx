@@ -23,7 +23,7 @@ class is decided here.
 
 **Native form.**
 
-- **native, built**: code gives it a form today (slices 1 to 6 and the audit's fixes, see mapping.md, Slices).
+- **native, built**: code gives it a form today (slices 1 to 7 and the audit's fixes, see mapping.md, Slices).
 - **native, planned (slice N)**: mapping.md designs a form (Cards, Clothing, Animations, Skinned meshes, Planned forms)
   and slice N builds it. Until then the class is a generic empty, apart from a part, whose mesh and place are native.
 - **generic only**: no FBX form, or none worth editing in Blender. The class is a node with all its properties as
@@ -32,8 +32,8 @@ class is decided here.
 
 | Native form | Classes |
 |---|---|
-| built | 55 |
-| planned | 18 |
+| built | 62 |
+| planned | 11 |
 | generic only | 275 |
 
 ## Every creatable class
@@ -55,14 +55,14 @@ class is decided here.
 
 ### Meshes (DataModelMesh)
 
-5 classes: 2 built, 3 planned, 0 generic only.
+5 classes: 5 built, 0 planned, 0 generic only.
 
 | Class | Native form | Why |
 |---|---|---|
-| `CharacterMesh` | native, planned (slice 7) | a card: its mesh file, on the R6 part its `BodyPart` names (it has no `Scale` or `Offset`); a generic empty until then |
+| `CharacterMesh` | native, built | a card: its mesh file, on the R6 part its `BodyPart` names (it has no `Scale` or `Offset`), that part hidden; `BaseTextureContent` and `OverlayTextureContent` on Base Color and Emission; with no such part, a card where it is |
 | `FileMesh` | native, built | a card on its part: its mesh file, scaled by `Scale` (in the file's own units) and moved by `Offset`; a placeholder box where the file isn't given |
-| `SpecialMesh` | native, built | a card: its mesh file. Only `MeshType` `FileMesh` has a form; the primitive types come with slice 7 |
-| `BlockMesh`, `CylinderMesh` | native, planned (slice 7) | reshapes its part as Roblox draws it: a box or a cylinder along Y of `Size` times `Scale` at `Offset`, the part's own shape hidden |
+| `SpecialMesh` | native, built | a card: its mesh file for `MeshType` `FileMesh`, a generated mesh of the part's `Size` times `Scale` at `Offset` (the part hidden) for every other `MeshType` |
+| `BlockMesh`, `CylinderMesh` | native, built | reshapes its part as Roblox draws it: a box or a cylinder along Y of `Size` times `Scale` at `Offset`, the part's own shape hidden |
 
 ### Joints
 
@@ -162,21 +162,21 @@ class is decided here.
 
 ### Lights
 
-3 classes: 0 built, 3 planned, 0 generic only.
+3 classes: 3 built, 0 planned, 0 generic only.
 
 | Class | Native form | Why |
 |---|---|---|
-| `PointLight` | native, planned (slice 7) | an FBX `Light`, type 0 (point); survives Blender (run) |
-| `SpotLight` | native, planned (slice 7) | an FBX `Light`, type 2 (spot), aimed out of its `Face`; survives Blender (run) |
-| `SurfaceLight` | native, planned (slice 7) | an FBX `Light`; Blender imports an area light as a point, so it is written as a spot at the centre of its face (run) |
+| `PointLight` | native, built | an FBX `Light`, type 0 (point), at its parent's place; colour, brightness and shadows come back as edited in Blender (run) |
+| `SpotLight` | native, built | an FBX `Light`, type 2 (spot), aimed out of its `Face`; `Angle` as the cone (run) |
+| `SurfaceLight` | native, built | an FBX `Light`; Blender imports an area light as a point, so it is written as a spot at the centre of its face (run) |
 
 ### Cameras
 
-1 classes: 0 built, 1 planned, 0 generic only.
+1 classes: 1 built, 0 planned, 0 generic only.
 
 | Class | Native form | Why |
 |---|---|---|
-| `Camera` | native, planned (slice 7) | an FBX `Camera`, `FieldOfView` as `FocalLength` over `FilmHeight`; its node is already at its `CFrame` (built); lens, sensor and clip survive Blender (run) |
+| `Camera` | native, built | an FBX `Camera` at its `CFrame`, `FieldOfView` as `FocalLength` over a 24 mm `FilmHeight`; lens and place come back as edited in Blender (run) |
 
 ### Effects and environment
 
@@ -184,7 +184,7 @@ class is decided here.
 
 | Class | Native form | Why |
 |---|---|---|
-| `Beam`, `Trail` | native, built | a card with its `TextureContent`; slice 7 makes it a ribbon between `Attachment0` and `Attachment1` |
+| `Beam`, `Trail` | native, built | a card with its `TextureContent`: a `Beam` a ribbon from `Attachment0` to `Attachment1` (a quad where either isn't in the tree), a `Trail` a quad between its two |
 | `ParticleEmitter` | native, built | a card: a quad with its `TextureContent` |
 | `Atmosphere`, `Clouds`, `Sky` | generic only | a place's environment (Lighting), not a model's; FBX has no environment |
 | `BloomEffect`, `BlurEffect`, `ColorCorrectionEffect`, `ColorGradingEffect`, `DepthOfFieldEffect`, `SunRaysEffect` | generic only | a post-processing effect, no FBX form |

@@ -38,9 +38,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `fbx_files_needed` leaves out a file another `Video` of the FBX embeds,
   and lists each file by its name alone, as Blender can write the path
   absolute.
+- A `Beam` or `Trail` whose two attachments are in the tree is a ribbon or a
+  quad between them, not a one-stud quad, and a `SpecialMesh` is a card by
+  its `MeshType`, the database's default where it has none stored.
 
 ### Added
 
+- Lights, the camera, the mesh classes, ribbons and `CharacterMesh`, slice 7
+  of `docs/mapping.md`: in `tree_to_fbx` a `PointLight`, `SpotLight` and
+  `SurfaceLight` are FBX lights (a spot out of its `Face`, a surface light at
+  the face's middle) and a `Camera` an FBX camera, with `FieldOfView` as the
+  lens of a 24 mm sensor; a `SpecialMesh` of a generated `MeshType`, a
+  `BlockMesh` and a `CylinderMesh` are a mesh of the part's `Size` times
+  `Scale` at `Offset` with the part hidden; a `Beam` is a ribbon and a `Trail`
+  a quad between their attachments; a `CharacterMesh` is its mesh file on the
+  R6 part its `BodyPart` names. `fbx_to_tree` reads a light's colour,
+  brightness, shadows, cone and face, a camera's field of view, a
+  primitive's `Scale` and `Offset` and a ribbon's widths where Blender
+  edited them, and the rest as the generic layer holds it.
 - The FBX to KeyframeSequence converter, moved from the asphalt fork it was
   written in with its output unchanged, as the `rbx_fbx` library:
   `fbx_to_keyframe_sequence` and `fbx_to_keyframe_sequence_xml`.
