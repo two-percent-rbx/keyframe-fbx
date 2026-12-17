@@ -192,11 +192,13 @@ impl Format {
 }
 
 fn main() -> ExitCode {
-    env_logger::Builder::new()
+    let logger = env_logger::Builder::new()
         .filter_level(log::LevelFilter::Warn)
         .parse_default_env()
         .format_timestamp(None)
-        .init();
+        .build();
+    log::set_max_level(logger.filter());
+    log::set_boxed_logger(Box::new(delivery::KeyOut(logger))).expect("no logger is set before");
 
     let Cli { command } = Cli::parse();
     let result = match command {

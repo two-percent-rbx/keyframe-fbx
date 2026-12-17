@@ -985,8 +985,11 @@ on a Studio plugin or Studio's saved login. The key is `--api-key`, or else the 
 which could show it in `--help`. It needs legacy-asset manage, as asphalt's does to download, and access to the asset.
 A download goes through Roblox's asset delivery API as asphalt's does: `GET
 https://apis.roblox.com/asset-delivery-api/v1/assetId/<id>` with the key in `x-api-key`, no redirect followed, so the key
-reaches no other host; the JSON answer's `location` is fetched without the key. A 429 is waited out (its `retry-after`,
-or a backoff) up to four tries. A 401 or 403 says the key can't download it, a 404 that Roblox has no such asset, and a
+reaches no other host; the JSON answer's `location`, which must be https, is fetched without the key, with a time limit
+on each read rather than on the whole file, so a large mesh on a slow link still arrives. A 429 is waited out (its
+`retry-after`, at most a minute, or a backoff) up to four tries. The log never holds the key: ureq-proto writes every
+byte of a request out at trace, so the command line's logger drops each trace record of ureq's, whatever `RUST_LOG`
+asks for (ureq's debug records leave the key out). A 401 or 403 says the key can't download it, a 404 that Roblox has no such asset, and a
 file the library can't read (`check_mesh`) is kept in the cache, so that it isn't downloaded again; each of these, and
 every mesh left undownloaded for want of a key, is warned of with its URI, and its part is a placeholder. The HTTP
 client (`ureq`) and `serde_json` are behind the `cli` feature: the library downloads nothing.

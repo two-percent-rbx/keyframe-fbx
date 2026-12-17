@@ -17,7 +17,15 @@ const MOST_BYTES: u64 = 512 * 1024 * 1024;
 /// How many times a rate-limited request is made again.
 const RATE_LIMIT_TRIES: u32 = 4;
 
+/// The longest a rate limit is waited out at a time.
+const LONGEST_WAIT: u64 = 60;
+
+/// For the delivery API's short answer, the whole call.
 const TIMEOUT: Duration = Duration::from_secs(60);
+
+/// For a file, each read and the connection, so that a large mesh on a slow
+/// link still arrives.
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Why an asset wasn't downloaded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +64,34 @@ pub struct Delivery {
     keyed: ureq::Agent,
     /// For the file's location, without the key.
     open: ureq::Agent,
+    /// Whether a file's location must be https; a test's server is http.
+    is_https_only: bool,
+}
+
+/// Keeps the API key out of the log: ureq-proto logs every byte of a
+/// request at trace, `x-api-key` among them, so this drops each trace record
+/// of ureq's, whatever `RUST_LOG` asks for. Its debug records leave out
+/// headers but a few known to be harmless.
+pub struct KeyOut<L>(pub L);
+
+fn is_http_trace(metadata: &log::Metadata) -> bool {
+    metadata.level() == log::Level::Trace && metadata.target().starts_with("ureq")
+}
+
+impl<L: log::Log> log::Log for KeyOut<L> {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        !is_http_trace(metadata) && self.0.enabled(metadata)
+    }
+
+    fn log(&self, record: &log::Record) {
+        if !is_http_trace(record.metadata()) {
+            self.0.log(record);
+        }
+    }
+
+    fn flush(&self) {
+        self.0.flush();
+    }
 }
 
 impl Delivery {
@@ -63,31 +99,40 @@ impl Delivery {
         Self::at(DELIVERY_URL)
     }
 
-    /// The delivery API at `url`, for a test's server.
+    /// The delivery API at `url`.
     pub fn at(url: &str) -> Self {
-        let agent = |redirects: u32| -> ureq::Agent {
-            ureq::Agent::config_builder()
-                .http_status_as_error(false)
-                .max_redirects(redirects)
-                .timeout_global(Some(TIMEOUT))
-                .build()
-                .into()
-        };
         Self {
             url: url.trim_end_matches('/').to_owned(),
-            keyed: agent(0),
-            open: agent(10),
+            keyed: ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .max_redirects(0)
+                .timeout_global(Some(TIMEOUT))
+                .build()
+                .into(),
+            open: ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .timeout_connect(Some(READ_TIMEOUT))
+                .timeout_per_read(Some(READ_TIMEOUT))
+                .build()
+                .into(),
+            is_https_only: true,
         }
+    }
+
+    /// Takes an http location, as a test's server gives.
+    #[cfg(test)]
+    fn allowing_http(mut self) -> Self {
+        self.is_https_only = false;
+        self
     }
 }
 
 /// How long a rate-limited response says to wait, or else a backoff.
-fn wait_of(response: &ureq::http::Response<ureq::Body>, attempt: u32) -> Duration {
+fn wait_of(headers: &ureq::http::HeaderMap, attempt: u32) -> Duration {
     ["retry-after", "x-ratelimit-reset"]
         .iter()
         .find_map(|name| {
-            response
-                .headers()
+            headers
                 .get(*name)?
                 .to_str()
                 .ok()?
@@ -97,7 +142,7 @@ fn wait_of(response: &ureq::http::Response<ureq::Body>, attempt: u32) -> Duratio
         })
         .map_or_else(
             || Duration::from_secs(1 << attempt.min(5)),
-            Duration::from_secs,
+            |seconds| Duration::from_secs(seconds.min(LONGEST_WAIT)),
         )
 }
 
@@ -139,7 +184,7 @@ impl Fetch for Delivery {
                 401 | 403 => return Err(FetchError::Forbidden),
                 404 => return Err(FetchError::NotFound),
                 429 if attempt + 1 < RATE_LIMIT_TRIES => {
-                    thread::sleep(wait_of(&response, attempt));
+                    thread::sleep(wait_of(response.headers(), attempt));
                     attempt += 1;
                 }
                 status => {
@@ -150,6 +195,14 @@ impl Fetch for Delivery {
             }
         };
 
+        let is_https = location
+            .parse::<ureq::http::Uri>()
+            .is_ok_and(|uri| uri.scheme_str() == Some("https"));
+        if self.is_https_only && !is_https {
+            return Err(FetchError::Failed(
+                "the delivery API gave a location that isn't https".to_owned(),
+            ));
+        }
         let mut file = self.open.get(&location).call().map_err(failed)?;
         match file.status().as_u16() {
             200 => file
@@ -234,7 +287,10 @@ mod tests {
             "/files/12" => (200, vec![], b"version 2.00\n".to_vec()),
             _ => (500, vec![], vec![]),
         });
-        let bytes = Delivery::at(&url).fetch(12, "a key").unwrap();
+        let bytes = Delivery::at(&url)
+            .allowing_http()
+            .fetch(12, "a key")
+            .unwrap();
         assert_eq!(bytes, b"version 2.00\n");
         assert_eq!(
             seen.recv().unwrap(),
@@ -253,7 +309,7 @@ mod tests {
             "/v1/assetId/5" => (200, vec![], b"{}".to_vec()),
             _ => (500, vec![], vec![]),
         });
-        let delivery = Delivery::at(&url);
+        let delivery = Delivery::at(&url).allowing_http();
         assert_eq!(delivery.fetch(1, "key"), Err(FetchError::Forbidden));
         assert_eq!(delivery.fetch(2, "key"), Err(FetchError::Forbidden));
         assert_eq!(delivery.fetch(3, "key"), Err(FetchError::NotFound));
@@ -281,8 +337,120 @@ mod tests {
             "/files/7" => (200, vec![], b"mesh".to_vec()),
             _ => (500, vec![], vec![]),
         });
-        assert_eq!(Delivery::at(&url).fetch(7, "key").unwrap(), b"mesh");
+        assert_eq!(
+            Delivery::at(&url).allowing_http().fetch(7, "key").unwrap(),
+            b"mesh"
+        );
         assert_eq!(tries.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn a_rate_limit_is_waited_out_a_minute_at_most() {
+        let mut headers = ureq::http::HeaderMap::new();
+        assert_eq!(wait_of(&headers, 2), Duration::from_secs(4));
+        headers.insert("retry-after", "3".parse().unwrap());
+        assert_eq!(wait_of(&headers, 0), Duration::from_secs(3));
+        headers.insert("retry-after", "86400".parse().unwrap());
+        assert_eq!(wait_of(&headers, 0), Duration::from_secs(LONGEST_WAIT));
+    }
+
+    #[test]
+    fn a_location_that_isnt_https_is_refused() {
+        let (url, seen) = serve(|path, port| match path {
+            "/v1/assetId/12" => (200, vec![], location(port, "/files/12")),
+            _ => (200, vec![], b"mesh".to_vec()),
+        });
+        assert_eq!(
+            Delivery::at(&url).fetch(12, "key"),
+            Err(FetchError::Failed(
+                "the delivery API gave a location that isn't https".to_owned()
+            ))
+        );
+        assert_eq!(seen.recv().unwrap().0, "/v1/assetId/12");
+        assert!(seen.recv_timeout(Duration::from_millis(300)).is_err());
+    }
+
+    /// Each record logged, and the ones `KeyOut` keeps.
+    struct Capture {
+        all: std::sync::Mutex<Vec<(String, String)>>,
+        kept: KeyOut<Kept>,
+    }
+
+    struct Kept(std::sync::Mutex<Vec<String>>);
+
+    impl log::Log for Kept {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+
+        fn log(&self, record: &log::Record) {
+            self.0.lock().unwrap().push(record.args().to_string());
+        }
+
+        fn flush(&self) {}
+    }
+
+    impl log::Log for Capture {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+
+        fn log(&self, record: &log::Record) {
+            self.all
+                .lock()
+                .unwrap()
+                .push((record.target().to_owned(), record.args().to_string()));
+            self.kept.log(record);
+        }
+
+        fn flush(&self) {}
+    }
+
+    /// The bytes of ureq-proto's trace rows, each `0102 0304 ... ascii`.
+    fn bytes_of_rows<'a>(rows: impl Iterator<Item = &'a String>) -> String {
+        rows.map(|row| {
+            row.get(..40)
+                .unwrap_or_default()
+                .replace([' ', '-'], "")
+                .to_ascii_lowercase()
+        })
+        .collect()
+    }
+
+    fn hex(text: &str) -> String {
+        text.bytes().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    #[test]
+    fn the_key_is_never_logged_even_at_trace() {
+        let capture: &'static Capture = Box::leak(Box::new(Capture {
+            all: std::sync::Mutex::new(Vec::new()),
+            kept: KeyOut(Kept(std::sync::Mutex::new(Vec::new()))),
+        }));
+        log::set_logger(capture).unwrap();
+        log::set_max_level(log::LevelFilter::Trace);
+        let (url, _seen) = serve(|path, port| match path {
+            "/v1/assetId/12" => (200, vec![], location(port, "/files/12")),
+            _ => (200, vec![], b"mesh".to_vec()),
+        });
+        let key = "SECRETKEYabcdefghijklmnopqrstuvwxyz0123456789";
+        Delivery::at(&url).allowing_http().fetch(12, key).unwrap();
+        log::set_max_level(log::LevelFilter::Off);
+
+        // ureq-proto does write the request's bytes out at trace, the key
+        // among them, so the test would see it.
+        let all = capture.all.lock().unwrap();
+        let rows = all
+            .iter()
+            .filter(|(target, _)| target.starts_with("ureq_proto"))
+            .map(|(_, message)| message);
+        assert!(bytes_of_rows(rows).contains(&hex(key)));
+
+        let kept = capture.kept.0.0.lock().unwrap();
+        assert!(!kept.is_empty(), "ureq's debug records are kept");
+        assert!(!kept.iter().any(|message| message.contains(key)));
+        assert!(!bytes_of_rows(kept.iter()).contains(&hex(key)));
+        assert!(!kept.concat().contains(&hex(key)));
     }
 
     #[test]
@@ -299,7 +467,7 @@ mod tests {
             _ => (200, vec![], vec![]),
         });
         assert!(matches!(
-            Delivery::at(&url).fetch(9, "key"),
+            Delivery::at(&url).allowing_http().fetch(9, "key"),
             Err(FetchError::Failed(_))
         ));
         assert_eq!(seen.recv().unwrap().0, "/v1/assetId/9");
