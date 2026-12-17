@@ -552,8 +552,10 @@ properties of a part.
 
 An instance with images and no shape of its own is a card: its node is a flat mesh, not an empty, with a `Material` of
 its images on the channels SurfaceAppearance's table gives, so Blender shows the images and keeps them through a trip
-(an image on no material isn't kept). The card's geometry is the library's and is ignored coming back; its images are
-written back as files (see Assets and ids).
+(an image on no material isn't kept). The card's geometry is the library's, named as a part's is (see Parts), and is
+ignored coming back; its images are written back as files (see Assets and ids). Coming back, a mesh whose `roblox_class`
+is a card's class is that instance and never a part: a `Decal`'s card hangs under its part's mesh, and would otherwise
+read as a part welded to it.
 
 | Class | The card | Images |
 |---|---|---|
@@ -656,8 +658,9 @@ part, and dropping it, warned of or not, would lose work; the caller, told the o
 
 **Mesh hashes.** A mesh made from the caller's file isn't the `.mesh` the library writes back, so the caller can't
 tell by its bytes that it is the same. The library writes, on each mesh node, `roblox_mesh_hash`: the SHA-256 of the
-`.mesh` it would build from the node's geometry, its positions scaled to fit a box of 1 stud centred on the origin, so
-that resizing a part in Blender isn't a new mesh. Coming back, a mesh whose hash is the same is reported unchanged, and
+`.mesh` it would build from the node's geometry, its positions scaled on each axis to fit a box of 1 stud centred on
+the origin, an axis with no extent (a card, a flat plane) left at 0, so that resizing a part in Blender isn't a new
+mesh. Coming back, a mesh whose hash is the same is reported unchanged, and
 keeps its `InitialSize` and physics data. The library writes every vertex as a double that is exactly a float32, which
 Blender keeps (its meshes are float32): in the probes below, Blender exported the geometry it had imported with every
 array the same. That wasn't tried on an FBX the library wrote.
@@ -854,10 +857,11 @@ noise. Where they don't, the rule for the property decides:
 | `Name` | the node's name | the node's, unless it is one Blender made of `roblox_name`; a joint's is always `roblox_name` (see Names) |
 | `ClassName` | the node's kind | `roblox_class`; a class whose native form isn't the node's kind (`Attachment` on a mesh, `MeshPart` on an empty) is an error |
 | `Parent` | the FBX parent | `roblox_parent` where it resolves and makes no circle |
-| a part's `CFrame`, an `Attachment`'s and `Bone`'s `CFrame`, a `Model`'s `WorldPivotData` | the node's transform | native |
+| a part's `CFrame`, an `Attachment`'s `CFrame`, a `Model`'s `WorldPivotData` | the node's transform | native |
+| a `Bone`'s `CFrame` | the bone's `Lcl` values | native, except where they are its bind and the generic value isn't, as an export with the armature at rest writes: then generic |
 | a part's `Size` | the mesh's bounds | native |
 | `MeshPart.InitialSize` and the physics data | the mesh | generic while `roblox_mesh_hash` matches; otherwise the new mesh's bounds and no physics data |
-| a joint's `Part0`, `Part1`, `C0`, `C1` (`Motor6D` and the welds) | the bone or the mesh's parent, and the place it gives | generic where the native form joins the same two parts, either way round, and `C0` times `C1` inverted agrees; native otherwise |
+| a joint's `Part0`, `Part1`, `C0`, `C1` (`Motor6D` and the welds) | the bone or the mesh's parent, and the place it gives | generic where the native form joins the same two parts, either way round, a welded group counting as one part (as `rig.rs` moves one, so a `Motor6D` whose `Part0` is welded to the part its bone hangs from joins the same two), and `C0` times `C1` inverted agrees; the `Part1` of a skinned part's joint, whose bone carries no mesh, is generic; native otherwise |
 | an `AnimationConstraint`'s attachments | their empties | the attachments; the bone is checked against them |
 | a part's `Color`, `Transparency` | its look's `DiffuseColor`, `TransparencyFactor` | native |
 | content (`MeshContent`, `TextureContent`, maps) | the files | see Assets and ids, In |
