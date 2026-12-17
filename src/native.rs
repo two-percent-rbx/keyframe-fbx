@@ -8,7 +8,7 @@
 
 use super::{
     cards::Card,
-    generic,
+    generic, lights,
     looks::{Form, Plan},
     math::{self, Frame, Vec3},
     mesh_file, names, scene, schema,
@@ -35,6 +35,12 @@ pub enum Kind {
     /// `SurfaceAppearance` or clothing (`looks`). Its node's parent is its
     /// instance's parent's, which its children hang from in its place.
     Material,
+    /// A `PointLight`, `SpotLight` or `SurfaceLight`: an FBX light, at the
+    /// place the instance it is in puts it, its own axes shining down -Y
+    /// (`lights`).
+    Light(lights::LightKind),
+    /// A `Camera`: an FBX camera at its `CFrame`.
+    Camera,
 }
 
 /// A node of the FBX: an instance's, at the instance's index, or a
@@ -378,7 +384,11 @@ pub fn layout(
                 (None, _) if is_bone(index) => Kind::Bone,
                 (None, Some(Form::Card(card))) => Kind::Card(*card),
                 (None, Some(Form::Material { .. })) => Kind::Material,
-                (None, None) => Kind::Null,
+                (None, None) => match lights::light_kind(database, &instance(index).class) {
+                    Some(kind) => Kind::Light(kind),
+                    None if lights::is_camera(database, &instance(index).class) => Kind::Camera,
+                    None => Kind::Null,
+                },
             },
             parent: parents[index],
             world: Frame::IDENTITY,
@@ -577,6 +587,19 @@ pub fn layout(
                     place[joint.part0].unwrap().mul(&joint.frame)
                 }
             }
+        } else if let Kind::Light(kind) = nodes[index].kind {
+            let parent = nodes[index]
+                .parent
+                .map_or(Frame::IDENTITY, |parent| world_of(&nodes, &place, parent));
+            let size = parents[index]
+                .filter(|&part| has_mesh(part))
+                .map(|part| size(database, instance(part)));
+            lights::light_frame(
+                &parent,
+                kind,
+                lights::face_of(database, instance(index)),
+                size,
+            )
         } else {
             let parent_world = |nodes: &[Node]| {
                 nodes[index]

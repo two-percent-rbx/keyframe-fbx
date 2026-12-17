@@ -62,6 +62,7 @@ mod export;
 mod fit;
 mod generic;
 mod geometry;
+mod lights;
 mod looks;
 mod math;
 mod mesh;
@@ -693,6 +694,8 @@ mod assets_tests;
 mod classes_tests;
 #[cfg(test)]
 mod encoding_tests;
+#[cfg(test)]
+mod lights_tests;
 #[cfg(test)]
 mod looks_tests;
 #[cfg(test)]

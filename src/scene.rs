@@ -679,6 +679,23 @@ pub struct Object<'a> {
     /// The materials in its slots, by index into `Objects::materials`, in
     /// the order the file connects them.
     pub materials: Vec<usize>,
+    /// The `Light` or `Camera` its `NodeAttribute` is.
+    pub attribute: Option<Attribute>,
+}
+
+/// A `NodeAttribute` of class `Light` or `Camera`: its properties that hold
+/// numbers, by name, each with its values.
+#[derive(Debug, Clone)]
+pub struct Attribute {
+    pub class: String,
+    pub numbers: BTreeMap<String, Vec<f64>>,
+}
+
+impl Attribute {
+    /// A property's first number.
+    pub fn number(&self, name: &str) -> Option<f64> {
+        self.numbers.get(name)?.first().copied()
+    }
 }
 
 /// A `Cluster` of a mesh's skin: the bone it is on, the points of the mesh
@@ -839,6 +856,28 @@ const IGNORED_TRANSFORMS: &[&str] = &[
     "GeometricRotation",
 ];
 
+/// The properties of a `Properties70` that hold numbers, by name.
+fn numbers_of(node: &Node) -> BTreeMap<String, Vec<f64>> {
+    let mut numbers = BTreeMap::new();
+    let Some(list) = node.child("Properties70") else {
+        return numbers;
+    };
+    for p in list.children_named("P") {
+        let Some(name) = p.props.first().and_then(Property::as_bytes) else {
+            continue;
+        };
+        let values: Vec<f64> = p
+            .props
+            .get(4..)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(Property::as_f64)
+            .collect();
+        numbers.insert(String::from_utf8_lossy(name).into_owned(), values);
+    }
+    numbers
+}
+
 /// A `Properties70` node's custom properties: the `P` children flagged `U`.
 fn user_properties(node: &Node) -> Vec<UserProperty<'_>> {
     let Some(list) = node.child("Properties70") else {
@@ -943,8 +982,17 @@ pub fn read_objects(nodes: &[Node]) -> anyhow::Result<Objects<'_>> {
     let mut skins = std::collections::BTreeSet::new();
     let mut cluster_nodes: BTreeMap<i64, &Node> = BTreeMap::new();
     let mut binds = BTreeMap::new();
+    let mut attributes: BTreeMap<i64, Attribute> = BTreeMap::new();
     for node in &objects.children {
         match node.name.as_str() {
+            "NodeAttribute" => {
+                let class = node.props.get(2).and_then(Property::as_bytes);
+                if let Some(class @ (b"Light" | b"Camera")) = class {
+                    let class = String::from_utf8_lossy(class).into_owned();
+                    let numbers = numbers_of(node);
+                    attributes.insert(object_id(node)?, Attribute { class, numbers });
+                }
+            }
             "Model" => {
                 let id = object_id(node)?;
                 let name = node
@@ -1049,6 +1097,7 @@ pub fn read_objects(nodes: &[Node]) -> anyhow::Result<Objects<'_>> {
     let mut cluster_bone: BTreeMap<i64, usize> = BTreeMap::new();
     let mut cluster_order: Vec<i64> = Vec::new();
     let mut model_materials = vec![Vec::new(); models.len()];
+    let mut model_attribute: Vec<Option<Attribute>> = vec![None; models.len()];
     let mut texture_video: BTreeMap<i64, i64> = BTreeMap::new();
     let mut material_textures: Vec<(usize, String, i64)> = Vec::new();
     let connections = nodes.iter().find(|node| node.name == "Connections");
@@ -1100,6 +1149,8 @@ pub fn read_objects(nodes: &[Node]) -> anyhow::Result<Objects<'_>> {
         };
         if let Some(&index) = index_of.get(&child) {
             parents[index] = Some(model);
+        } else if let Some(attribute) = attributes.get(&child) {
+            model_attribute[model].get_or_insert_with(|| attribute.clone());
         } else if let Some(geometry) = geometries.get(&child) {
             model_geometry[model].get_or_insert((child, *geometry));
         } else if let Some(colour) = materials.get(&child) {
@@ -1203,6 +1254,7 @@ pub fn read_objects(nodes: &[Node]) -> anyhow::Result<Objects<'_>> {
                     .unwrap_or_default(),
                 bind: binds.get(&object_id(node)?).copied(),
                 materials: std::mem::take(&mut model_materials[index]),
+                attribute: model_attribute[index].take(),
             })
         })
         .collect::<anyhow::Result<Vec<_>>>()?;

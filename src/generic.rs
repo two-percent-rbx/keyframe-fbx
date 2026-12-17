@@ -7,8 +7,8 @@ use super::{
     cards::{self, Card},
     encoding::{self, Custom, Raw, Type},
     export::{self, model, model_template, object_name, p, properties, vector},
-    geometry, looks,
-    math::{self, Affine, Frame, Vec3},
+    geometry, lights, looks,
+    math::{self, Affine, Frame, Mat3, Vec3},
     mesh, mesh_file, model as model_file, names, native,
     scene::{Kind, Object, Objects},
     schema::{self, Known, Schema},
@@ -123,18 +123,24 @@ fn place_property(place: Place) -> &'static str {
 }
 
 /// A frame in Roblox's world as the file's, which is Y up as Roblox's is but
-/// turned half a turn about Y, and whose objects' own axes are Blender's,
-/// a bone's its own (see `to_model`'s `frame`). A stud is a unit of the
-/// file.
-fn to_file(frame: &Frame, is_bone: bool) -> Frame {
-    let rotation = if is_bone {
-        frame.rotation
-    } else {
-        math::mul(&frame.rotation, &BLENDER_TO_ROBLOX)
-    };
+/// turned half a turn about Y, and whose objects' own axes are `axes` of
+/// the frame's: Blender's for a mesh or an empty, the frame's own for a bone
+/// or a light, a camera's own for a camera (see `to_model`'s `frame`). A
+/// stud is a unit of the file.
+fn to_file(frame: &Frame, axes: &Mat3) -> Frame {
     Frame {
-        rotation: math::mul(&HALF_TURN_Y, &rotation),
+        rotation: math::mul(&HALF_TURN_Y, &math::mul(&frame.rotation, axes)),
         position: math::mul_vec(&HALF_TURN_Y, &frame.position),
+    }
+}
+
+/// The turn from an object's frame in Roblox's world to its own axes in the
+/// file, by what it is.
+fn own_axes(kind: &native::Kind) -> Mat3 {
+    match kind {
+        native::Kind::Bone | native::Kind::Light(_) => math::IDENTITY,
+        native::Kind::Camera => lights::CAMERA_AXES,
+        _ => BLENDER_TO_ROBLOX,
     }
 }
 
@@ -719,8 +725,7 @@ pub fn nodes_with_assets(
     let file_worlds: Vec<Frame> = layout
         .nodes
         .iter()
-        .enumerate()
-        .map(|(node, layout_node)| to_file(&layout_node.world, is_bone(node)))
+        .map(|layout_node| to_file(&layout_node.world, &own_axes(&layout_node.kind)))
         .collect();
     let locals: Vec<Frame> = layout
         .nodes
@@ -1145,6 +1150,37 @@ pub fn nodes_with_assets(
                 connections.push(connection(geometry_id, model_id));
                 geometry_count += 1;
             }
+            native::Kind::Light(kind) => {
+                let attribute_id = new_id();
+                let light = lights::light(database, instance(node), kind);
+                objects.push(lights::light_attribute(attribute_id, name, &light));
+                if node < count && walked[node].parent.is_none() {
+                    root_models.push((objects.len(), walked[node].root));
+                }
+                objects.push(model(model_id, name, "Light", props));
+                connections.push(connection(model_id, parent_id));
+                connections.push(connection(attribute_id, model_id));
+                attribute_count += 1;
+            }
+            native::Kind::Camera => {
+                let attribute_id = new_id();
+                let (view, is_other_mode) = lights::camera_view(database, instance(node));
+                if is_other_mode {
+                    warn!(
+                        "{}'s FieldOfViewMode isn't Vertical, so its lens is worked out as if it \
+                         were and its FieldOfView stays as it was",
+                        instance(node).name
+                    );
+                }
+                objects.push(lights::camera_attribute(attribute_id, name, view));
+                if node < count && walked[node].parent.is_none() {
+                    root_models.push((objects.len(), walked[node].root));
+                }
+                objects.push(model(model_id, name, "Camera", props));
+                connections.push(connection(model_id, parent_id));
+                connections.push(connection(attribute_id, model_id));
+                attribute_count += 1;
+            }
             native::Kind::Null | native::Kind::Bone => {
                 let attribute_id = new_id();
                 let bone = is_bone(node);
@@ -1211,7 +1247,7 @@ pub fn nodes_with_assets(
                 };
                 clusters.push(skins::ClusterOut {
                     bone: fbx_ids[bone],
-                    link: to_file(&link, true),
+                    link: to_file(&link, &math::IDENTITY),
                     points: Vec::new(),
                 });
                 clusters.len() - 1
@@ -1235,8 +1271,8 @@ pub fn nodes_with_assets(
                     .push((i32::try_from(point)?, f64::from(weight) / 255.0));
             }
         }
-        let mesh_world = to_file(&part_world, false);
-        let armature_world = to_file(&layout.nodes[skin.armature].world, false);
+        let mesh_world = to_file(&part_world, &BLENDER_TO_ROBLOX);
+        let armature_world = to_file(&layout.nodes[skin.armature].world, &BLENDER_TO_ROBLOX);
         let mut pose = vec![
             (fbx_ids[part], mesh_world),
             (fbx_ids[skin.armature], armature_world),
@@ -2076,11 +2112,16 @@ pub fn read(
                 return mesh.frame;
             }
             let rotation = math::rotation_of(&affine.linear).unwrap_or(BLENDER_TO_ROBLOX);
+            let attribute = objects[index]
+                .attribute
+                .as_ref()
+                .map(|attribute| attribute.class.as_str());
             Frame {
-                rotation: if objects[index].kind == Kind::Bone {
-                    rotation
-                } else {
-                    math::mul(&rotation, &math::transpose(&BLENDER_TO_ROBLOX))
+                rotation: match attribute {
+                    _ if objects[index].kind == Kind::Bone => rotation,
+                    Some("Light") => rotation,
+                    Some("Camera") => math::mul(&rotation, &math::transpose(&lights::CAMERA_AXES)),
+                    _ => math::mul(&rotation, &math::transpose(&BLENDER_TO_ROBLOX)),
                 },
                 position: affine.translation,
             }
@@ -2943,6 +2984,18 @@ pub fn read(
             placeholders: &placeholders,
             ids: &ids,
             held: &held,
+        },
+        &mut dom,
+        database,
+    );
+
+    lights::read(
+        &lights::ReadLights {
+            objects,
+            classes: &classes,
+            referents: &referents,
+            worlds: &worlds,
+            parents: &parents,
         },
         &mut dom,
         database,

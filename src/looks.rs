@@ -350,7 +350,7 @@ pub fn srgb(linear: f64) -> f64 {
 }
 
 /// The default of a class's property.
-fn default_of(database: &ReflectionDatabase, class: &str, name: &str) -> Option<Variant> {
+pub fn default_of(database: &ReflectionDatabase, class: &str, name: &str) -> Option<Variant> {
     let descriptor = schema::class(database, class)?;
     database.find_default_property(descriptor, name).cloned()
 }
@@ -810,6 +810,7 @@ pub fn with_material_nodes<'a>(scene: &Objects<'a>) -> (Objects<'a>, Vec<Option<
             clusters: Vec::new(),
             bind: None,
             materials: Vec::new(),
+            attribute: None,
         });
         material_nodes.push(Some(index));
     }
