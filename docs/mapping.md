@@ -189,10 +189,20 @@ its children, children in order), from 1. Ids name instances inside the file: `r
 renaming or moving a node in Blender breaks neither.
 
 Blender copies custom properties when it duplicates an object, a linked duplicate included (run, see The Blender round
-trip), so two nodes can come back with one id. Of those, the node first by name, bytes compared, keeps it: Blender
-names the copy after the original with `.001`, which sorts after it. Each other is given an id after the highest in the
-file, in name order, and loses its `UniqueId` and `HistoryId`, as Roblox gives an instance new ones where two collide;
-Refs to the id stay with the node that kept it. A node made in Blender has no id and is given one the same way.
+trip), so two nodes can come back with one id, and nothing Blender keeps says which is the copy: a copy renamed `Alpha`
+sorts before its original `Door`. Of the nodes of one id, the id stays with, in order:
+
+1. the node whose transform still agrees with its instance's generic place (see Places and Conflicts), as a copy is
+   usually moved off it;
+2. of meshes, the one whose geometry still has the name the library gave it, `#` and the id (`#12`): Blender names a
+   copy's geometry with `.001` (run), though a linked duplicate shares its original's;
+3. the first by name, bytes compared.
+
+Each other is given an id after the highest in the file, in name order, and loses its `UniqueId` and `HistoryId`, as
+Roblox gives an instance new ones where two collide; Refs to the id stay with the node that kept it. A warning names
+every node of the id and which kept it, as the order above can pick the copy (a copy left in place, of an empty, or a
+linked one, renamed to sort first), and the user can then move the id in Blender. A node made in Blender has no id and
+is given one the same way.
 
 ### Refs
 
@@ -319,7 +329,8 @@ generic empty, with every property, and a warning says why.
 ### Parts
 
 A part is a mesh node, at its place (see Joints for a jointed part), with its geometry centred on it and filling its
-`Size`, as `to-model` reads one back.
+`Size`, as `to-model` reads one back. Its `Geometry`, Blender's mesh data, is named `#` and the instance's id (`#12`),
+which tells an original from its duplicate (see Ids); coming back, the name of a geometry means nothing else.
 
 - **`MeshPart`**: the mesh file the caller supplies for its `MeshContent` (see Assets and ids), scaled on each axis by
   `Size` over `InitialSize` and centred on its bounds. Without a file it is a placeholder: a box of its `Size`, with
@@ -722,6 +733,9 @@ and `import_fbx.py`'s `blen_read_custom_properties`) and not run.
 - Run: duplicating an object (Shift+D) gives the copy the original's custom properties (`roblox_id` included) and its
   mesh data's (`roblox_mesh_hash` included), on a copy of the data; a linked duplicate (Alt+D) copies the object's and
   shares the data. The copies are named `.001` and `.002`.
+- Run: Shift+D on a cube `Door` whose mesh data is `Door` (the duplicate operator alone, not moved) gives `Door.001` at
+  the original's place, its mesh data `Door.001`; renamed `Alpha`, the copy sorts before `Door`. Renamed back to
+  `Door`, the copy is the one Blender names `Door.001`. Duplicated and moved, the copy is off the original's place.
 
 **Custom property values**, each through an export, an import, an export and an import:
 
@@ -825,7 +839,8 @@ Each is a warning unless it says otherwise, and the converter carries on.
 - **A Ref to a node deleted in Blender, or outside the tree.** Left empty and reported.
 - **A node moved in Blender that has `roblox_parent`.** The instance stays where `roblox_parent` says; delete
   `roblox_parent` to move it.
-- **A duplicate made in Blender** loses `UniqueId` and `HistoryId` (see Ids).
+- **A duplicate made in Blender** loses `UniqueId` and `HistoryId` (see Ids). Where the order there picks the copy
+  to keep the id, the original loses them instead, and Refs go to the copy; the warning names both.
 - **An integer past 32 bits** (`Int64`, `SecurityCapabilities`) is text in Blender, not a number.
 - **A `Tags` of one empty tag** is the empty string, and comes back as no tags.
 - **Classes Blender could show that aren't native here**: lights, cameras, GUIs, layered clothing's cages. Generic
