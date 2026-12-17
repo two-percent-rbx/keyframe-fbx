@@ -7,7 +7,7 @@ use super::{
     reader::{self, Property},
     scene::{self, Kind},
     schema::{self, Known},
-    to_model,
+    takes, to_model,
 };
 use anyhow::Context;
 use rbx_dom_weak::{
@@ -191,7 +191,8 @@ pub(crate) fn read_tree(
     let nodes = reader::read(fbx).context("Failed to read the FBX")?;
     let objects = scene::read_objects(&nodes)?;
     if generic::is_tree(&objects) {
-        let read = generic::read(&objects, beside, database)?;
+        let mut read = generic::read(&objects, beside, database)?;
+        takes::read(&nodes, &objects, &mut read)?;
         return Ok(Tree {
             dom: read.dom,
             roots: read.roots,

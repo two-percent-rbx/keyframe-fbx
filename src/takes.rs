@@ -1,0 +1,1012 @@
+//! A tree's `KeyframeSequence`s as animation takes on its armatures, and
+//! back (`docs/mapping.md`, Animations; slice 5). The writer makes each
+//! sequence that an FBX can carry a take on the bones of its assembly and
+//! stores the sequence on its empty; the reader matches each take to its
+//! empty, gives back the stored sequence where the take still plays it, and
+//! fits the take again where it doesn't.
+
+use super::{
+    Sampler, clip_from_scene,
+    encoding::{Custom, Raw},
+    export::{self, Checked},
+    fit,
+    generic::{self, Read, Walked},
+    looks, math, model, names,
+    native::{self, Layout},
+    reader::{Node as ReaderNode, Property},
+    scene::{self, Kind, Objects, Scene},
+    schema,
+    sequence::{self, FRAME_RATES, Sequence},
+    write_keyframe_sequence,
+};
+use log::warn;
+use rbx_dom_weak::{
+    InstanceBuilder, WeakDom,
+    types::{Ref, Variant},
+};
+use rbx_reflection::ReflectionDatabase;
+use std::collections::{HashMap, HashSet};
+
+/// The custom property of a sequence's empty that holds the sequence, an
+/// `.rbxm` in base64.
+pub const SEQUENCE: &str = "roblox_sequence";
+pub const NLERP: &str = "roblox_nlerp";
+pub const HELD: &str = "roblox_held";
+
+/// A take's name: the sequence's with `%`, `#` and `|` escaped as a URL
+/// escapes them, so that it holds no `|` and no `#` but its id's.
+pub fn escape(name: &str) -> String {
+    name.replace('%', "%25")
+        .replace('#', "%23")
+        .replace('|', "%7C")
+}
+
+/// A name `escape` wrote, as it was.
+pub fn unescape(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut rest = name;
+    while let Some(at) = rest.find('%') {
+        out.push_str(&rest[..at]);
+        let code = rest.get(at + 1..at + 3).map(str::to_ascii_uppercase);
+        match code.as_deref() {
+            Some("25") => out.push('%'),
+            Some("23") => out.push('#'),
+            Some("7C") => out.push('|'),
+            _ => {
+                out.push('%');
+                rest = &rest[at + 1..];
+                continue;
+            }
+        }
+        rest = &rest[at + 3..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A sequence the writer makes a take, found before the walk that leaves out
+/// what is under it.
+pub struct Chosen {
+    pub referent: Ref,
+    pub sequence: Sequence,
+    pub checked: Checked,
+    /// Each pose's bone, by the part the bone carries.
+    bones: HashMap<String, Ref>,
+}
+
+/// The sequences of the walk that are takes, at the one frame rate of the
+/// file: each `KeyframeSequence` whose poses are bones of its armature, as
+/// the clip rules export them. Any other is a generic empty, with a warning.
+pub fn choose(
+    dom: &WeakDom,
+    walked: &[Walked],
+    database: &ReflectionDatabase,
+) -> (Vec<Chosen>, Option<u32>) {
+    let referents: Vec<Ref> = walked.iter().map(|walk| walk.referent).collect();
+    let parents: Vec<Option<usize>> = walked.iter().map(|walk| walk.parent).collect();
+    let instance = |index: usize| dom.get_by_ref(referents[index]).unwrap();
+    let sequences: Vec<usize> = (0..walked.len())
+        .filter(|&index| instance(index).class == "KeyframeSequence")
+        .collect();
+    if sequences.is_empty() {
+        return (Vec::new(), None);
+    }
+    let plan = looks::plan(dom, &referents, &parents, database);
+    let layout = native::layout(dom, &referents, &parents, &plan, database);
+    let armatures = Armatures::new(&layout, walked.len());
+
+    let mut chosen = Vec::new();
+    let mut rate: Option<u32> = None;
+    for index in sequences {
+        let ks = instance(index);
+        let name = &ks.name;
+        let why = |reason: &str| {
+            warn!(
+                "The KeyframeSequence {name} is a generic empty, with what is under it, as it can't be a take: {reason}"
+            );
+        };
+        let has_number_pose = ks
+            .children()
+            .iter()
+            .flat_map(|&keyframe| descendants(dom, keyframe))
+            .any(|referent| {
+                dom.get_by_ref(referent)
+                    .is_some_and(|found| found.class == "NumberPose")
+            });
+        if has_number_pose {
+            why("it holds a NumberPose, a face's value, which slice 9 carries");
+            continue;
+        }
+        let Some(armature) = armatures.of_sequence(index, &parents, &|at| {
+            schema::is_a(database, &instance(at).class, "Model")
+        }) else {
+            why("it is in no assembly with bones, and no Model above it has one");
+            continue;
+        };
+        let sequence = match sequence::from_instance(dom, ks) {
+            Ok(sequence) => sequence,
+            Err(error) => {
+                why(&format!("{error:#}"));
+                continue;
+            }
+        };
+        let bones = armatures.bones(armature, &|part| instance(part).name.clone());
+        let checked = match export::check(&sequence, &|pose: &str| {
+            let &bone = bones.get(pose)?;
+            Some(
+                layout.nodes[bone]
+                    .parent
+                    .filter(|&parent| armatures.is_bone(parent))
+                    .map(|parent| instance(armatures.part_of[&parent]).name.clone()),
+            )
+        }) {
+            Ok(checked) => checked,
+            Err(error) => {
+                why(&format!("{error:#}"));
+                continue;
+            }
+        };
+        let joined = match rate {
+            None => Some(checked.rate),
+            Some(rate) => FRAME_RATES
+                .into_iter()
+                .find(|&joined| joined % rate == 0 && joined % checked.rate == 0),
+        };
+        let Some(joined) = joined else {
+            why(&format!(
+                "its frame rate, {} a second, and the other takes' ({} a second) have no frame \
+                 rate in common, and a file has one",
+                checked.rate,
+                rate.unwrap_or_default()
+            ));
+            continue;
+        };
+        rate = Some(joined);
+        chosen.push(Chosen {
+            referent: referents[index],
+            sequence,
+            checked,
+            bones: bones
+                .into_iter()
+                .map(|(name, bone)| (name, referents[armatures.part_of[&bone]]))
+                .collect(),
+        });
+    }
+    (chosen, rate)
+}
+
+/// A sequence's take in the walk that leaves out what is under it.
+pub struct Take<'a> {
+    pub chosen: &'a Chosen,
+    /// The sequence's node.
+    pub node: usize,
+    /// Each keyed pose and the node of its bone.
+    pub keyed: Vec<(usize, usize)>,
+    pub name: String,
+}
+
+/// Each chosen sequence's take in the walk, in the walk's order, named after
+/// it: `#` and its id after the escaped name where another sequence of the
+/// tree has the same name.
+pub fn place<'a>(
+    dom: &WeakDom,
+    chosen: &'a [Chosen],
+    walked: &[Walked],
+    layout: &Layout,
+) -> Vec<Take<'a>> {
+    let index_of: HashMap<Ref, usize> = walked
+        .iter()
+        .enumerate()
+        .map(|(index, walk)| (walk.referent, index))
+        .collect();
+    let mut name_counts: HashMap<&str, usize> = HashMap::new();
+    for walk in walked {
+        let instance = dom.get_by_ref(walk.referent).unwrap();
+        if instance.class == "KeyframeSequence" {
+            *name_counts.entry(instance.name.as_str()).or_default() += 1;
+        }
+    }
+    let bone_of_part = |part: Ref| layout.nodes[index_of[&part]].parent.unwrap();
+    let mut takes: Vec<Take> = chosen
+        .iter()
+        .map(|chosen| {
+            let node = index_of[&chosen.referent];
+            let keyed = chosen
+                .checked
+                .keyed
+                .iter()
+                .map(|&pose| {
+                    let part = chosen.bones[&chosen.sequence.names[pose]];
+                    (pose, bone_of_part(part))
+                })
+                .collect();
+            let instance_name = &dom.get_by_ref(chosen.referent).unwrap().name;
+            let mut name = escape(instance_name);
+            if name_counts[instance_name.as_str()] > 1 {
+                name.push_str(&format!("#{}", node + 1));
+            }
+            Take {
+                chosen,
+                node,
+                keyed,
+                name,
+            }
+        })
+        .collect();
+    takes.sort_by_key(|take| take.node);
+    takes
+}
+
+/// The custom properties of a take's empty beside its generic ones: the
+/// sequence stored whole, and the settings that are a clip's alone.
+pub fn settings(dom: &WeakDom, take: &Take) -> anyhow::Result<Vec<(String, Custom)>> {
+    let stored = model::write_binary(dom, &[take.chosen.referent])?;
+    let held: Vec<&str> = take
+        .chosen
+        .checked
+        .held
+        .iter()
+        .map(|&pose| take.chosen.sequence.names[pose].as_str())
+        .collect();
+    let mut found = vec![
+        (SEQUENCE.to_owned(), Custom::Text(base64::encode(stored))),
+        (
+            NLERP.to_owned(),
+            Custom::Int(i32::from(take.chosen.sequence.is_nlerp)),
+        ),
+    ];
+    if !held.is_empty() {
+        found.push((HELD.to_owned(), Custom::Text(held.join(","))));
+    }
+    Ok(found)
+}
+
+fn descendants(dom: &WeakDom, referent: Ref) -> Vec<Ref> {
+    let mut found = vec![referent];
+    let mut at = 0;
+    while at < found.len() {
+        if let Some(instance) = dom.get_by_ref(found[at]) {
+            found.extend(instance.children());
+        }
+        at += 1;
+    }
+    found
+}
+
+/// The armatures of a layout: each bone's armature, and the part it carries.
+struct Armatures<'a> {
+    layout: &'a Layout,
+    count: usize,
+    /// Each bone's part: the part a joint's bone carries, or the root part
+    /// of a root bone.
+    part_of: HashMap<usize, usize>,
+    /// Each armature's root bone.
+    root_bone: HashMap<usize, usize>,
+}
+
+impl<'a> Armatures<'a> {
+    fn new(layout: &'a Layout, count: usize) -> Self {
+        let is_bone = |node: usize| matches!(layout.nodes[node].kind, native::Kind::Bone);
+        let mut part_of = HashMap::new();
+        let mut root_bone = HashMap::new();
+        for (node, layout_node) in layout.nodes.iter().enumerate() {
+            if !is_bone(node) {
+                continue;
+            }
+            let part = layout_node.carries.or_else(|| {
+                (0..count).find(|&part| {
+                    layout.nodes[part].parent == Some(node)
+                        && matches!(layout.nodes[part].kind, native::Kind::Mesh(_))
+                })
+            });
+            if let Some(part) = part {
+                part_of.insert(node, part);
+            }
+            if let Some(parent) = layout_node.parent
+                && !is_bone(parent)
+            {
+                root_bone.insert(parent, node);
+            }
+        }
+        Self {
+            layout,
+            count,
+            part_of,
+            root_bone,
+        }
+    }
+
+    fn is_bone(&self, node: usize) -> bool {
+        matches!(self.layout.nodes[node].kind, native::Kind::Bone)
+    }
+
+    /// The armature a node hangs from through bones, if any.
+    fn above(&self, node: usize) -> Option<usize> {
+        let mut at = Some(node);
+        let mut top = None;
+        while let Some(found) = at {
+            if self.is_bone(found) {
+                top = Some(found);
+            } else if top.is_some() {
+                return Some(found);
+            }
+            at = self.layout.nodes[found].parent;
+        }
+        None
+    }
+
+    /// The instance an armature stands in: itself, or the one its container
+    /// hangs under.
+    fn host(&self, armature: usize) -> Option<usize> {
+        if armature < self.count {
+            Some(armature)
+        } else {
+            self.layout.nodes[armature].parent
+        }
+    }
+
+    /// A sequence's armature: that of the assembly it is in, or of the
+    /// nearest `Model` above it that has one, its own before one below it.
+    fn of_sequence(
+        &self,
+        sequence: usize,
+        parents: &[Option<usize>],
+        is_model: &dyn Fn(usize) -> bool,
+    ) -> Option<usize> {
+        let is_under = |mut at: Option<usize>, ancestor: usize| {
+            while let Some(found) = at {
+                if found == ancestor {
+                    return true;
+                }
+                at = parents[found];
+            }
+            false
+        };
+        let mut armatures: Vec<usize> = self.root_bone.keys().copied().collect();
+        armatures.sort_unstable();
+        let mut at = parents[sequence];
+        while let Some(above) = at {
+            if let Some(armature) = self.above(above) {
+                return Some(armature);
+            }
+            if is_model(above) {
+                let inside: Vec<usize> = armatures
+                    .iter()
+                    .copied()
+                    .filter(|&armature| is_under(self.host(armature), above))
+                    .collect();
+                if let Some(&own) = inside
+                    .iter()
+                    .find(|&&armature| self.host(armature) == Some(above))
+                    .or(inside.first())
+                {
+                    return Some(own);
+                }
+            }
+            at = parents[above];
+        }
+        None
+    }
+
+    /// The bones of an armature by the name of the part each carries, that
+    /// Blender keeps as they are: one name to a bone, at most 63 bytes.
+    fn bones(&self, armature: usize, name_of: &dyn Fn(usize) -> String) -> HashMap<String, usize> {
+        let mut found: HashMap<String, Vec<usize>> = HashMap::new();
+        for (&bone, &part) in &self.part_of {
+            if self.above(bone) == Some(armature) {
+                found.entry(name_of(part)).or_default().push(bone);
+            }
+        }
+        found
+            .into_iter()
+            .filter(|(name, bones)| {
+                bones.len() == 1
+                    && name.len() <= names::IMPORT_LIMIT
+                    && names::node_name(name) == *name
+            })
+            .map(|(name, bones)| (name, bones[0]))
+            .collect()
+    }
+}
+
+/// Whether a take's name ends in the form Blender's importer cuts a name
+/// past 63 bytes to: 55 bytes or fewer, `_` and seven hex digits, from its
+/// start or after a `|`. Such a name's id may be cut.
+pub fn is_cut(name: &str) -> bool {
+    let Some(at) = name.len().checked_sub(8) else {
+        return false;
+    };
+    let tail = &name.as_bytes()[at..];
+    if tail[0] != b'_' || !tail[1..].iter().all(u8::is_ascii_hexdigit) {
+        return false;
+    }
+    let stem = &name[..at];
+    let starts = std::iter::once(0).chain(
+        name.char_indices()
+            .filter(|&(_, character)| character == '|')
+            .map(|(at, _)| at + 1),
+    );
+    starts
+        .filter(|&start| start <= stem.len())
+        .any(|start| stem.len() - start <= 55 && name.len() - start <= names::IMPORT_LIMIT)
+}
+
+/// The part of a take's name after its last `|`.
+fn own_segment(name: &str) -> &str {
+    name.rsplit('|').next().unwrap_or(name)
+}
+
+/// The id a take's name holds after its `#`, where its name isn't cut and
+/// only digits follow the `#`.
+pub fn id_of(name: &str) -> Option<i64> {
+    if is_cut(name) {
+        return None;
+    }
+    let (_, id) = own_segment(name).split_once('#')?;
+    if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    id.parse().ok()
+}
+
+/// The sequence's name a take's name holds: the part after its last `|`,
+/// up to a `#`, unescaped. A cut name is as it is.
+pub fn sequence_name(name: &str) -> String {
+    let own = own_segment(name);
+    if is_cut(name) {
+        return own.to_owned();
+    }
+    unescape(own.split_once('#').map_or(own, |(name, _)| name))
+}
+
+/// The most trips through Blender that the naming is replayed for.
+const TRIPS: usize = 64;
+
+/// Whether Blender's naming takes the take `original`, on the armature
+/// `armature`, to `name` in up to `TRIPS` trips: its importer names an
+/// action `<object>|<take>`, the take cut past 63 bytes first, and its
+/// exporter writes the take as `<object>|<action>`.
+pub fn is_named_through_blender(original: &str, armature: &str, name: &str) -> bool {
+    let mut take = original.to_owned();
+    for _ in 0..=TRIPS {
+        if take == name {
+            return true;
+        }
+        let imported = if take.len() > names::IMPORT_LIMIT {
+            names::import_cut(take.as_bytes())
+        } else {
+            take
+        };
+        take = format!("{armature}|{armature}|{imported}");
+    }
+    false
+}
+
+/// A take of the file, on one armature.
+struct TakeIn {
+    name: String,
+    /// The armature's node, by its index among the file's objects.
+    armature: usize,
+    scene: Scene,
+}
+
+/// A sequence's empty that stores its sequence.
+struct Empty {
+    referent: Ref,
+    id: Option<i64>,
+    stored: Vec<u8>,
+    sequence: Sequence,
+    is_nlerp: Option<bool>,
+    held: Vec<String>,
+}
+
+/// The takes of a tree's file, each a `KeyframeSequence` again: matched to
+/// the empty of the sequence it was (`docs/mapping.md`, Animations), which
+/// gets back the stored sequence where the take still plays it and a new fit
+/// where it doesn't; a take left over is a new sequence under its
+/// armature's instance, and an empty left over gets its stored sequence.
+pub fn read(nodes: &[ReaderNode], objects: &Objects, read: &mut Read) -> anyhow::Result<()> {
+    let takes = read_takes(nodes, objects)?;
+    let empties = read_empties(objects, read);
+    if takes.is_empty() && empties.is_empty() {
+        return Ok(());
+    }
+    let mut take_of: Vec<Option<usize>> = vec![None; empties.len()];
+    let is_taken = |take_of: &[Option<usize>], take: usize| take_of.contains(&Some(take));
+
+    // 1. By id.
+    for (at, take) in takes.iter().enumerate() {
+        if let Some(id) = id_of(&take.name)
+            && let Some(empty) = (0..empties.len())
+                .find(|&empty| take_of[empty].is_none() && empties[empty].id == Some(id))
+        {
+            take_of[empty] = Some(at);
+        }
+    }
+    // 2. Through Blender's naming.
+    for empty in 0..empties.len() {
+        if take_of[empty].is_some() {
+            continue;
+        }
+        let escaped = escape(&empties[empty].sequence.name);
+        let mut originals = vec![escaped.clone()];
+        originals.extend(empties[empty].id.map(|id| format!("{escaped}#{id}")));
+        let found = (0..takes.len()).find(|&take| {
+            !is_taken(&take_of, take)
+                && originals.iter().any(|original| {
+                    is_named_through_blender(
+                        original,
+                        &objects.objects[takes[take].armature].name,
+                        &takes[take].name,
+                    )
+                })
+        });
+        if let Some(take) = found {
+            take_of[empty] = Some(take);
+        }
+    }
+    let dom_name = |read: &Read, empty: usize| {
+        read.dom
+            .get_by_ref(empties[empty].referent)
+            .map(|instance| instance.name.clone())
+            .unwrap_or_default()
+    };
+    // 3. By play.
+    for (take, take_in) in takes.iter().enumerate() {
+        if is_taken(&take_of, take) {
+            continue;
+        }
+        let name = sequence_name(&take_in.name);
+        let playing: Vec<usize> = (0..empties.len())
+            .filter(|&empty| take_of[empty].is_none() && plays(&take_in.scene, &empties[empty]))
+            .collect();
+        let found = playing
+            .iter()
+            .copied()
+            .find(|&empty| dom_name(read, empty) == name)
+            .or(playing.first().copied());
+        if let Some(empty) = found {
+            take_of[empty] = Some(take);
+        }
+    }
+    // 4. By name.
+    for (take, take_in) in takes.iter().enumerate() {
+        if is_taken(&take_of, take) {
+            continue;
+        }
+        let name = sequence_name(&take_in.name);
+        if let Some(empty) = (0..empties.len())
+            .find(|&empty| take_of[empty].is_none() && dom_name(read, empty) == name)
+        {
+            take_of[empty] = Some(take);
+        }
+    }
+    // 5. The last one.
+    let left_takes: Vec<usize> = (0..takes.len())
+        .filter(|&take| !is_taken(&take_of, take))
+        .collect();
+    let left_empties: Vec<usize> = (0..empties.len())
+        .filter(|&empty| take_of[empty].is_none())
+        .collect();
+    if let ([take], [empty]) = (&left_takes[..], &left_empties[..]) {
+        take_of[*empty] = Some(*take);
+        if let Some(instance) = read.dom.get_by_ref_mut(empties[*empty].referent) {
+            instance.name = sequence_name(&takes[*take].name);
+        }
+    }
+
+    for (at, empty) in empties.iter().enumerate() {
+        let name = dom_name(read, at);
+        match take_of[at] {
+            Some(take) => {
+                let take = &takes[take];
+                if plays(&take.scene, empty) {
+                    restore(&mut read.dom, empty)?;
+                } else if let Err(error) = refit(&mut read.dom, take, empty) {
+                    warn!(
+                        "The take {} of {name} can't be fitted again, so {name} is the sequence \
+                         it stored: {error:#}",
+                        take.name
+                    );
+                    restore(&mut read.dom, empty)?;
+                }
+            }
+            None => {
+                warn!("{name}'s take is gone, so it is the sequence it stored");
+                restore(&mut read.dom, empty)?;
+            }
+        }
+    }
+    for (at, take) in takes.iter().enumerate() {
+        if !is_taken(&take_of, at) {
+            add_sequence(read, objects, take)?;
+        }
+    }
+    Ok(())
+}
+
+/// The takes of the file: each animation stack on the bones of one
+/// armature, in name order. A stack on no bone is left out.
+fn read_takes(nodes: &[ReaderNode], objects: &Objects) -> anyhow::Result<Vec<TakeIn>> {
+    let Some(file_objects) = nodes.iter().find(|node| node.name == "Objects") else {
+        return Ok(Vec::new());
+    };
+    let name_of = |node: &ReaderNode| {
+        let name = node
+            .props
+            .get(1)
+            .and_then(Property::as_bytes)
+            .unwrap_or_default();
+        String::from_utf8_lossy(name.split(|&byte| byte == 0).next().unwrap_or_default())
+            .into_owned()
+    };
+    let id_of = |node: &ReaderNode| node.props.first().and_then(Property::as_i64);
+    let stacks: Vec<(i64, String)> = file_objects
+        .children_named("AnimationStack")
+        .filter_map(|node| Some((id_of(node)?, name_of(node))))
+        .collect();
+    if stacks.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut layers: HashMap<i64, Vec<i64>> = HashMap::new();
+    let mut layer_nodes: HashMap<i64, Vec<i64>> = HashMap::new();
+    let mut animated: HashMap<i64, Vec<i64>> = HashMap::new();
+    let is_layer: HashSet<i64> = file_objects
+        .children_named("AnimationLayer")
+        .filter_map(id_of)
+        .collect();
+    let is_curve_node: HashSet<i64> = file_objects
+        .children_named("AnimationCurveNode")
+        .filter_map(id_of)
+        .collect();
+    let connections = nodes.iter().find(|node| node.name == "Connections");
+    for connection in connections.iter().flat_map(|node| node.children_named("C")) {
+        let kind = connection.props.first().and_then(Property::as_bytes);
+        let child = connection.props.get(1).and_then(Property::as_i64);
+        let parent = connection.props.get(2).and_then(Property::as_i64);
+        let (Some(kind), Some(child), Some(parent)) = (kind, child, parent) else {
+            continue;
+        };
+        if kind == b"OO" && is_layer.contains(&child) {
+            layers.entry(parent).or_default().push(child);
+        } else if kind == b"OO" && is_curve_node.contains(&child) && is_layer.contains(&parent) {
+            layer_nodes.entry(parent).or_default().push(child);
+        } else if kind == b"OP" && is_curve_node.contains(&child) {
+            animated.entry(child).or_default().push(parent);
+        }
+    }
+    let index_of: HashMap<i64, usize> = objects
+        .objects
+        .iter()
+        .enumerate()
+        .filter(|(_, object)| object.id != 0)
+        .map(|(index, object)| (object.id, index))
+        .collect();
+    // The armature above a bone: the node its topmost bone hangs from.
+    let armature_of = |mut index: usize| {
+        let mut depth = 0;
+        while let Some(parent) = objects.objects[index].parent
+            && depth <= objects.objects.len()
+        {
+            if objects.objects[parent].kind != Kind::Bone {
+                return Some(parent);
+            }
+            index = parent;
+            depth += 1;
+        }
+        None
+    };
+    let mut takes = Vec::new();
+    for (stack, name) in stacks {
+        let stack_layers = layers.get(&stack).cloned().unwrap_or_default();
+        let mut armatures: Vec<usize> = stack_layers
+            .iter()
+            .flat_map(|layer| layer_nodes.get(layer).into_iter().flatten())
+            .flat_map(|node| animated.get(node).into_iter().flatten())
+            .filter_map(|model| index_of.get(model).copied())
+            .filter(|&index| objects.objects[index].kind == Kind::Bone)
+            .filter_map(armature_of)
+            .collect();
+        armatures.sort_unstable();
+        armatures.dedup();
+        let Some(&armature) = armatures.first() else {
+            warn!("The take {name} moves no bone of an armature, so it's left out");
+            continue;
+        };
+        if armatures.len() > 1 {
+            warn!(
+                "The take {name} moves the bones of more than one armature; only {}'s are read",
+                objects.objects[armature].name
+            );
+        }
+        let filter = scene::Take {
+            layers: &stack_layers,
+            armature: objects.objects[armature].id,
+        };
+        match scene::read_filtered(nodes, Some(&filter)) {
+            Ok(mut scene) => {
+                // Frame 0 is the rest.
+                for bone in &mut scene.bones {
+                    bone.translation.value = bone.translation.sample(0.0);
+                    bone.rotation.value = bone.rotation.sample(0.0);
+                }
+                takes.push(TakeIn {
+                    name,
+                    armature,
+                    scene,
+                });
+            }
+            Err(error) => warn!("The take {name} can't be read, so it's left out: {error:#}"),
+        }
+    }
+    takes.sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
+    Ok(takes)
+}
+
+/// The empties that store a sequence, by id.
+fn read_empties(objects: &Objects, read: &Read) -> Vec<Empty> {
+    let mut empties = Vec::new();
+    for (index, object) in objects.objects.iter().enumerate() {
+        let setting = |name: &str| {
+            object
+                .properties
+                .iter()
+                .find(|property| property.name == name)
+                .and_then(Raw::of)
+        };
+        let Some(stored) = setting(SEQUENCE) else {
+            continue;
+        };
+        let Some(&referent) = read.instances.get(&index) else {
+            continue;
+        };
+        let is_sequence = read
+            .dom
+            .get_by_ref(referent)
+            .is_some_and(|instance| instance.class == "KeyframeSequence");
+        if !is_sequence {
+            continue;
+        }
+        let bytes = stored
+            .text()
+            .ok()
+            .and_then(|text| base64::decode(text).ok());
+        let Some((stored, sequence)) =
+            bytes.and_then(|bytes| Some((bytes.clone(), sequence::read(&bytes).ok()?)))
+        else {
+            warn!(
+                "{}'s {SEQUENCE} isn't a KeyframeSequence, so it's left out",
+                object.name
+            );
+            continue;
+        };
+        empties.push(Empty {
+            referent,
+            id: setting(generic::ID).and_then(|raw| raw.int().ok()),
+            stored,
+            sequence,
+            is_nlerp: setting(NLERP)
+                .and_then(|raw| raw.int().ok())
+                .map(|value| value != 0),
+            held: setting(HELD)
+                .and_then(|raw| raw.text().ok().map(str::to_owned))
+                .map(|text| {
+                    text.split(',')
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default(),
+        });
+    }
+    empties.sort_by_key(|empty| empty.id.unwrap_or(i64::MAX));
+    empties
+}
+
+/// Whether a take still plays an empty's stored sequence: its frames at
+/// the take's frame rate, its length, every pose at every frame within the
+/// unedited level, and its held joints the empty's.
+fn plays(scene: &Scene, empty: &Empty) -> bool {
+    let rate = scene.fps.round();
+    if (scene.fps - rate).abs() > 1e-9 || !(1.0..=1000.0).contains(&rate) {
+        return false;
+    }
+    let rate = rate as u32;
+    let Ok(sampler) = Sampler::new(scene) else {
+        return false;
+    };
+    let stored = &empty.sequence;
+    let (framed, last) = export::on_frames(stored, rate);
+    if sampler.count != last {
+        return false;
+    }
+    let mut held: Vec<&str> = stored
+        .held_joints()
+        .into_iter()
+        .map(|pose| stored.names[pose].as_str())
+        .collect();
+    let mut empty_held: Vec<&str> = empty.held.iter().map(String::as_str).collect();
+    held.sort_unstable();
+    empty_held.sort_unstable();
+    if held != empty_held {
+        return false;
+    }
+    let bone_of = |name: &str| scene.bones.iter().position(|bone| bone.name == name);
+    if (0..stored.names.len())
+        .any(|pose| stored.leaves_rest(pose) && bone_of(&stored.names[pose]).is_none())
+    {
+        return false;
+    }
+    scene.bones.iter().enumerate().all(|(bone, scene_bone)| {
+        let pose = stored
+            .names
+            .iter()
+            .position(|name| *name == scene_bone.name);
+        (0..sampler.count).all(|sample| {
+            let played = sampler.pose(bone, sample);
+            let (translation, rotation) = pose
+                .and_then(|pose| framed.sample(pose, sample as f64 / f64::from(rate)))
+                .unwrap_or(sequence::REST);
+            let distance = math::length(&math::sub(&played.translation, &translation));
+            let angle = math::angle_between(&math::quat_from_mat(&played.rotation), &rotation);
+            distance <= fit::TRANSLATION_TOLERANCE && angle <= fit::ROTATION_TOLERANCE
+        })
+    })
+}
+
+/// The stored sequence's keyframes, markers and attributes, put under its
+/// empty's `KeyframeSequence`.
+fn restore(dom: &mut WeakDom, empty: &Empty) -> anyhow::Result<()> {
+    let mut stored = model::read(&empty.stored)?;
+    let sequence = stored.root().children()[0];
+    let children = stored.get_by_ref(sequence).unwrap().children().to_vec();
+    for child in children {
+        stored.transfer(child, dom, empty.referent);
+    }
+    Ok(())
+}
+
+/// The take fitted again under its empty's `KeyframeSequence`, with the
+/// empty's clip settings, and each marker and named keyframe of the stored
+/// sequence on the keyframe at its frame.
+fn refit(dom: &mut WeakDom, take: &TakeIn, empty: &Empty) -> anyhow::Result<()> {
+    let mut scene = take.scene.clone();
+    scene.is_nlerp = empty.is_nlerp;
+    scene.held = empty
+        .held
+        .iter()
+        .filter_map(|name| scene.bones.iter().position(|bone| bone.name == *name))
+        .collect();
+    scene.held.sort_unstable();
+    let clip = clip_from_scene(&scene)?;
+    let mut fitted = model::read(&write_keyframe_sequence(&clip, "Fitted")?)?;
+    let fitted_sequence = fitted.root().children()[0];
+    let keyframes = fitted
+        .get_by_ref(fitted_sequence)
+        .unwrap()
+        .children()
+        .to_vec();
+    for keyframe in keyframes {
+        fitted.transfer(keyframe, dom, empty.referent);
+    }
+
+    let mut stored = model::read(&empty.stored)?;
+    let stored_sequence = stored.root().children()[0];
+    let has_lost = descendants(&stored, stored_sequence)
+        .into_iter()
+        .filter_map(|referent| stored.get_by_ref(referent))
+        .filter(|instance| instance.class == "Keyframe" || instance.class == "Pose")
+        .any(|instance| {
+            let has = |name: &str| match instance.properties.get(&name.into()) {
+                Some(Variant::Attributes(attributes)) => !attributes.is_empty(),
+                Some(Variant::Tags(tags)) => !tags.is_empty(),
+                _ => false,
+            };
+            has("Attributes") || has("Tags")
+        });
+    let name = &dom.get_by_ref(empty.referent).unwrap().name;
+    if has_lost {
+        warn!(
+            "{name} was edited and is fitted again, so the attributes and tags of its Keyframes \
+             and Poses are lost"
+        );
+    }
+    let fps = scene.fps;
+    let frame_of = |time: f64| (time * fps).round() as i64;
+    let stored_keyframes: Vec<Ref> = stored
+        .get_by_ref(stored_sequence)
+        .unwrap()
+        .children()
+        .to_vec();
+    for keyframe in stored_keyframes {
+        let instance = stored.get_by_ref(keyframe).unwrap();
+        if instance.class != "Keyframe" {
+            continue;
+        }
+        let markers: Vec<Ref> = instance
+            .children()
+            .iter()
+            .copied()
+            .filter(|&child| {
+                stored
+                    .get_by_ref(child)
+                    .is_some_and(|child| child.class == "KeyframeMarker")
+            })
+            .collect();
+        let is_named = instance.name != "Keyframe";
+        if !is_named && markers.is_empty() {
+            continue;
+        }
+        let frame = frame_of(f64::from(model::number(instance, "Time")? as f32));
+        let keyframe_name = instance.name.clone();
+        let target = dom
+            .get_by_ref(empty.referent)
+            .unwrap()
+            .children()
+            .iter()
+            .copied()
+            .find(|&child| {
+                dom.get_by_ref(child).is_some_and(|child| {
+                    child.class == "Keyframe"
+                        && model::number(child, "Time")
+                            .is_ok_and(|time| frame_of(f64::from(time as f32)) == frame)
+                })
+            });
+        let target = match target {
+            Some(target) => target,
+            None => dom.insert(
+                empty.referent,
+                InstanceBuilder::new("Keyframe")
+                    .with_name("Keyframe")
+                    .with_property("Time", (frame as f64 / fps) as f32),
+            ),
+        };
+        if is_named {
+            dom.get_by_ref_mut(target).unwrap().name = keyframe_name;
+        }
+        for marker in markers {
+            stored.transfer(marker, dom, target);
+        }
+    }
+    Ok(())
+}
+
+/// A take left over as a new `KeyframeSequence` under its armature's
+/// instance, named after the take, with the armature's clip settings.
+fn add_sequence(read: &mut Read, objects: &Objects, take: &TakeIn) -> anyhow::Result<()> {
+    let name = sequence_name(&take.name);
+    if is_cut(&take.name) {
+        warn!(
+            "The take {} has a name Blender cut, so its new KeyframeSequence is named {name}",
+            take.name
+        );
+    }
+    let clip = match clip_from_scene(&take.scene) {
+        Ok(clip) => clip,
+        Err(error) => {
+            warn!("The take {} is left out: {error:#}", take.name);
+            return Ok(());
+        }
+    };
+    let mut built = model::read(&write_keyframe_sequence(&clip, &name)?)?;
+    let sequence = built.root().children()[0];
+    let mut at = Some(take.armature);
+    let mut parent = None;
+    while let Some(index) = at {
+        if let Some(&referent) = read.instances.get(&index) {
+            parent = Some(referent);
+            break;
+        }
+        at = objects.objects[index].parent;
+    }
+    match parent {
+        Some(parent) => built.transfer(sequence, &mut read.dom, parent),
+        None => {
+            let root = read.dom.root_ref();
+            built.transfer(sequence, &mut read.dom, root);
+            read.roots.push(sequence);
+        }
+    }
+    Ok(())
+}

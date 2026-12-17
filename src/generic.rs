@@ -6,13 +6,13 @@
 use super::{
     cards::{self, Card},
     encoding::{self, Custom, Raw, Type},
-    export::{model, model_template, object_name, p, properties, vector},
+    export::{self, model, model_template, object_name, p, properties, vector},
     geometry, looks,
     math::{self, Affine, Frame, Vec3},
     mesh, mesh_file, model as model_file, names, native,
     scene::{Kind, Object, Objects},
     schema::{self, Known, Schema},
-    shapes,
+    shapes, takes,
     to_model::{self, BLENDER_TO_ROBLOX, CENTIMETRES_PER_STUD, HALF_TURN_Y},
     tree::{AssetKey, Assets},
     writer::{self, Node, Value},
@@ -426,6 +426,16 @@ pub fn mesh_uri(instance: &Instance) -> &str {
 /// The instances of the tree under `roots`, in the writer's walk: roots by
 /// order, each instance before its children, children in order.
 pub fn walk(dom: &WeakDom, roots: &[Ref]) -> anyhow::Result<Vec<Walked>> {
+    walk_leaving_out(dom, roots, &HashSet::new())
+}
+
+/// The walk, without what is under the instances `closed`: a take's
+/// sequence, which its empty stores whole.
+fn walk_leaving_out(
+    dom: &WeakDom,
+    roots: &[Ref],
+    closed: &HashSet<Ref>,
+) -> anyhow::Result<Vec<Walked>> {
     let mut walked: Vec<Walked> = Vec::new();
     let mut seen: HashSet<Ref> = HashSet::new();
     for (root_index, &root) in roots.iter().enumerate() {
@@ -447,6 +457,9 @@ pub fn walk(dom: &WeakDom, roots: &[Ref]) -> anyhow::Result<Vec<Walked>> {
                 order,
                 root: root_index,
             });
+            if closed.contains(&referent) {
+                continue;
+            }
             for (order, &child) in instance.children().iter().enumerate().rev() {
                 stack.push((child, Some(index), order));
             }
@@ -488,6 +501,15 @@ pub fn nodes_with_assets(
     let mut mesh_files: HashMap<String, Option<mesh_file::Mesh>> = HashMap::new();
     let mut used_assets: HashSet<&AssetKey> = HashSet::new();
     let walked = walk(dom, roots)?;
+    // A take's sequence is stored on its empty, so what is under it has no
+    // node.
+    let (chosen, take_rate) = takes::choose(dom, &walked, database);
+    let walked = if chosen.is_empty() {
+        walked
+    } else {
+        let closed: HashSet<Ref> = chosen.iter().map(|chosen| chosen.referent).collect();
+        walk_leaving_out(dom, roots, &closed)?
+    };
     let index_of: HashMap<Ref, usize> = walked
         .iter()
         .enumerate()
@@ -525,6 +547,9 @@ pub fn nodes_with_assets(
         );
     }
     let layout = native::layout(dom, &referents, &parents, &plan, database);
+    let take_list = takes::place(dom, &chosen, &walked, &layout);
+    let take_of: HashMap<usize, &takes::Take> =
+        take_list.iter().map(|take| (take.node, take)).collect();
     let all = layout.nodes.len();
     let is_bone = |node: usize| matches!(layout.nodes[node].kind, native::Kind::Bone);
     let is_material = |node: usize| matches!(layout.nodes[node].kind, native::Kind::Material);
@@ -976,6 +1001,12 @@ pub fn nodes_with_assets(
                     Custom::Text(encoding::write_items(unknown)),
                 ));
             }
+            if let Some(take) = take_of.get(&node) {
+                customs.extend(
+                    takes::settings(dom, take)
+                        .with_context(|| format!("Failed to store {path} on its empty"))?,
+                );
+            }
             // The root's settings are filled in once every instance under
             // it has its class in the schema.
             if walk.parent.is_none() {
@@ -1126,6 +1157,46 @@ pub fn nodes_with_assets(
         }
     }
 
+    // The takes, each on its armature's bones.
+    let mut take_counts = TakeCounts::default();
+    for take in &take_list {
+        let rate = take_rate.expect("a file with takes has their frame rate");
+        let stack = new_id();
+        let layer = new_id();
+        let (framed, last) = export::on_frames(&take.chosen.sequence, rate);
+        let stop = export::tick(last, rate);
+        let mut curve_nodes = Vec::new();
+        let mut curves = Vec::new();
+        for &(pose, bone) in &take.keyed {
+            let rest = &locals[bone];
+            let rest_values = [rest.position, math::euler_xyz(&rest.rotation, None)];
+            let channels = export::take_channels(&framed, pose, rest, rate, last);
+            export::write_curves(
+                &mut export::Curves {
+                    rate,
+                    layer,
+                    curve_nodes: &mut curve_nodes,
+                    curves: &mut curves,
+                    connections: &mut connections,
+                },
+                fbx_ids[bone],
+                &rest_values,
+                &channels,
+                &mut new_id,
+            );
+        }
+        export::connect(&mut connections, layer, stack, None);
+        objects.extend(export::stack_and_layer(
+            stack, layer, &take.name, &take.name, stop,
+        ));
+        take_counts.curve_nodes += curve_nodes.len();
+        take_counts.curves += curves.len();
+        objects.extend(curve_nodes);
+        objects.extend(curves);
+        take_counts.takes.push((take.name.clone(), stop));
+        take_counts.rate = rate;
+    }
+
     let mut unused: Vec<String> = assets
         .0
         .keys()
@@ -1168,6 +1239,7 @@ pub fn nodes_with_assets(
             materials: materials.len(),
             textures: texture_count,
             videos: images.len(),
+            takes: take_counts,
         },
         objects,
         connections,
@@ -1355,10 +1427,22 @@ struct Counts {
     materials: usize,
     textures: usize,
     videos: usize,
+    takes: TakeCounts,
+}
+
+/// The takes of a file: each by name and its stop, at one frame rate.
+#[derive(Default)]
+struct TakeCounts {
+    takes: Vec<(String, i64)>,
+    rate: u32,
+    curve_nodes: usize,
+    curves: usize,
 }
 
 /// The file's top-level nodes around its objects, as Blender writes them.
 fn file_nodes(counts: Counts, objects: Vec<Node>, connections: Vec<Node>) -> Vec<Node> {
+    let takes = &counts.takes;
+    let stacks = takes.takes.len();
     let int = |name: &str, value: i32| p(name, "int", "Integer", "", vec![value.into()]);
     let object_type = |name: &str, count: usize| {
         Node::new("ObjectType", vec![name.into()])
@@ -1374,7 +1458,10 @@ fn file_nodes(counts: Counts, objects: Vec<Node>, connections: Vec<Node>) -> Vec
                     + counts.geometries
                     + counts.materials
                     + counts.textures
-                    + counts.videos) as i32)
+                    + counts.videos
+                    + 2 * stacks
+                    + takes.curve_nodes
+                    + takes.curves) as i32)
                     .into(),
             ],
         ))
@@ -1388,6 +1475,21 @@ fn file_nodes(counts: Counts, objects: Vec<Node>, connections: Vec<Node>) -> Vec
         .with(object_type("Material", counts.materials))
         .with(object_type("Texture", counts.textures))
         .with(object_type("Video", counts.videos));
+    let definitions = if stacks == 0 {
+        definitions
+    } else {
+        definitions
+            .with(object_type("AnimationStack", stacks))
+            .with(object_type("AnimationLayer", stacks))
+            .with(
+                object_type("AnimationCurveNode", takes.curve_nodes).with(
+                    Node::new("PropertyTemplate", vec!["FbxAnimCurveNode".into()])
+                        .with(properties(vec![p("d", "Compound", "", "", vec![])])),
+                ),
+            )
+            .with(object_type("AnimationCurve", takes.curves))
+    };
+    let stop = takes.takes.iter().map(|&(_, stop)| stop).max();
     // No version, so that a release doesn't change the bytes of every FBX.
     let creator = "rbx-fbx";
     let studs = CENTIMETRES_PER_STUD;
@@ -1420,31 +1522,39 @@ fn file_nodes(counts: Counts, objects: Vec<Node>, connections: Vec<Node>) -> Vec
         Node::new("Creator", vec![creator.into()]),
         Node::new("GlobalSettings", vec![])
             .with(Node::new("Version", vec![1000i32.into()]))
-            .with(properties(vec![
-                int("UpAxis", 1),
-                int("UpAxisSign", 1),
-                int("FrontAxis", 2),
-                int("FrontAxisSign", 1),
-                int("CoordAxis", 0),
-                int("CoordAxisSign", 1),
-                int("OriginalUpAxis", -1),
-                int("OriginalUpAxisSign", 1),
-                // A unit of the file is a stud, as a Blender unit is.
-                p(
-                    "UnitScaleFactor",
-                    "double",
-                    "Number",
-                    "",
-                    vec![studs.into()],
-                ),
-                p(
-                    "OriginalUnitScaleFactor",
-                    "double",
-                    "Number",
-                    "",
-                    vec![studs.into()],
-                ),
-            ])),
+            .with(properties(
+                vec![
+                    int("UpAxis", 1),
+                    int("UpAxisSign", 1),
+                    int("FrontAxis", 2),
+                    int("FrontAxisSign", 1),
+                    int("CoordAxis", 0),
+                    int("CoordAxisSign", 1),
+                    int("OriginalUpAxis", -1),
+                    int("OriginalUpAxisSign", 1),
+                    // A unit of the file is a stud, as a Blender unit is.
+                    p(
+                        "UnitScaleFactor",
+                        "double",
+                        "Number",
+                        "",
+                        vec![studs.into()],
+                    ),
+                    p(
+                        "OriginalUnitScaleFactor",
+                        "double",
+                        "Number",
+                        "",
+                        vec![studs.into()],
+                    ),
+                ]
+                .into_iter()
+                .chain(
+                    stop.map(|stop| export::time_settings(takes.rate, stop))
+                        .unwrap_or_default(),
+                )
+                .collect(),
+            )),
         Node::new("Documents", vec![])
             .with(Node::new("Count", vec![1i32.into()]))
             .with(
@@ -1465,7 +1575,14 @@ fn file_nodes(counts: Counts, objects: Vec<Node>, connections: Vec<Node>) -> Vec
         definitions,
         Node::new("Objects", vec![]).with_children(objects),
         Node::new("Connections", vec![]).with_children(connections),
-        Node::new("Takes", vec![]).with(Node::new("Current", vec!["".into()])),
+        export::takes_node(
+            takes.takes.first().map_or("", |(name, _)| name.as_str()),
+            &takes
+                .takes
+                .iter()
+                .map(|(name, stop)| (name.as_str(), *stop))
+                .collect::<Vec<_>>(),
+        ),
     ]
 }
 
@@ -1482,6 +1599,9 @@ pub struct Read {
     pub unresolved: Vec<Unresolved>,
     /// The mesh files of parts whose meshes are new.
     pub files: Vec<native::MeshFile>,
+    /// The instance of each node of the file that stands for one, by its
+    /// index among the file's objects.
+    pub instances: HashMap<usize, Ref>,
 }
 
 /// Whether the file holds a node of the generic layer.
@@ -2378,6 +2498,7 @@ pub fn read(
         roots: tree_roots,
         unresolved,
         files,
+        instances: referents,
     })
 }
 

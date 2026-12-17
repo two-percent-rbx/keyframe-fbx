@@ -1,0 +1,560 @@
+//! A tree's `KeyframeSequence`s as takes (`docs/mapping.md`, Animations;
+//! slice 5): the names, the matching of takes to empties, the stored
+//! sequence against a new fit, and round trips, through Blender too.
+
+use super::{
+    Assets, compare_models, export, fbx_to_tree, generic, model, reader, scene,
+    takes::{self, escape, id_of, is_cut, is_named_through_blender, sequence_name, unescape},
+    tree_tests::{bundled, differences},
+    tree_to_fbx,
+    writer::{self, Node, Value},
+};
+use rbx_dom_weak::{
+    InstanceBuilder, WeakDom,
+    types::{Attributes, CFrame, Enum, Matrix3, Ref, Variant, Vector3},
+};
+use std::collections::BTreeMap;
+
+fn turned_x(radians: f32) -> CFrame {
+    let (sine, cosine) = radians.sin_cos();
+    CFrame::new(
+        Vector3::new(0.0, 0.0, 0.0),
+        Matrix3 {
+            x: Vector3::new(1.0, 0.0, 0.0),
+            y: Vector3::new(0.0, cosine, -sine),
+            z: Vector3::new(0.0, sine, cosine),
+        },
+    )
+}
+
+fn pose(name: &str, cframe: CFrame, weight: f32) -> InstanceBuilder {
+    InstanceBuilder::new("Pose")
+        .with_name(name)
+        .with_property("CFrame", cframe)
+        .with_property("Weight", weight)
+        .with_property("EasingStyle", Enum::from_u32(0))
+        .with_property("EasingDirection", Enum::from_u32(0))
+}
+
+/// A sequence on the R15's torso: at each time, the waist and the root
+/// turned about X by the two angles.
+fn sequence(name: &str, keys: &[(f32, f32, f32)]) -> InstanceBuilder {
+    sequence_with(name, keys, &|_, keyframe, root| keyframe.with_child(root))
+}
+
+/// The sequence, each keyframe made by `make` of its index, the keyframe and
+/// its root pose.
+fn sequence_with(
+    name: &str,
+    keys: &[(f32, f32, f32)],
+    make: &dyn Fn(usize, InstanceBuilder, InstanceBuilder) -> InstanceBuilder,
+) -> InstanceBuilder {
+    InstanceBuilder::new("KeyframeSequence")
+        .with_name(name)
+        .with_property("Loop", true)
+        .with_property("Priority", Enum::from_u32(2))
+        .with_children(
+            keys.iter()
+                .enumerate()
+                .map(|(index, &(time, root, waist))| {
+                    let keyframe = InstanceBuilder::new("Keyframe")
+                        .with_name("Keyframe")
+                        .with_property("Time", time);
+                    let root_pose = pose(
+                        "HumanoidRootPart",
+                        CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()),
+                        0.0,
+                    )
+                    .with_child(
+                        pose("LowerTorso", turned_x(root), 1.0).with_child(pose(
+                            "UpperTorso",
+                            turned_x(waist),
+                            1.0,
+                        )),
+                    );
+                    make(index, keyframe, root_pose)
+                }),
+        )
+}
+
+const WALK: [(f32, f32, f32); 3] = [(0.0, 0.0, 0.0), (0.1, 0.3, -0.2), (0.25, 0.1, 0.4)];
+const WAVE: [(f32, f32, f32); 4] = [
+    (0.0, 0.0, 0.0),
+    (0.05, 0.0, 0.5),
+    (0.2, 0.2, 0.9),
+    (0.5, 0.0, 0.1),
+];
+
+/// The R15 with the sequences under it, as a file gives it: read twice, as
+/// `rbx_binary` gives an instance with no `UniqueId` one when it writes it.
+fn rig(sequences: Vec<InstanceBuilder>) -> (WeakDom, Ref) {
+    let mut dom = model::read(include_bytes!("../rigs/R15.rbxmx")).unwrap();
+    let model = dom.root().children()[0];
+    for sequence in sequences {
+        dom.insert(model, sequence);
+    }
+    let (dom, model) = super::parts_tests::as_read(&dom, model);
+    super::parts_tests::as_read(&dom, model)
+}
+
+/// A sequence with a marker on its second keyframe, its third named, and an
+/// attribute on its first.
+fn marked(name: &str) -> InstanceBuilder {
+    sequence_with(name, &WAVE, &|index, keyframe, root| {
+        let keyframe = keyframe.with_child(root);
+        match index {
+            0 => {
+                let mut attributes = Attributes::new();
+                attributes.insert("Step".to_owned(), Variant::Float64(2.0));
+                keyframe.with_property("Attributes", attributes)
+            }
+            1 => keyframe.with_child(
+                InstanceBuilder::new("KeyframeMarker")
+                    .with_name("Hit")
+                    .with_property("Value", "left"),
+            ),
+            2 => keyframe.with_name("Swing"),
+            _ => keyframe,
+        }
+    })
+}
+
+fn sequence_named(dom: &WeakDom, root: Ref, name: &str) -> Vec<Ref> {
+    dom.get_by_ref(root)
+        .unwrap()
+        .children()
+        .iter()
+        .copied()
+        .filter(|&child| {
+            let child = dom.get_by_ref(child).unwrap();
+            child.class == "KeyframeSequence" && child.name == name
+        })
+        .collect()
+}
+
+/// The file's nodes for the tree, edited.
+fn edited(dom: &WeakDom, root: Ref, edit: impl FnOnce(&mut Vec<Node>)) -> super::Tree {
+    let mut nodes = generic::nodes(dom, &[root], bundled()).unwrap();
+    edit(&mut nodes);
+    fbx_to_tree(&writer::write(&nodes), &BTreeMap::new(), "unused").unwrap()
+}
+
+fn objects(nodes: &mut [Node]) -> &mut Node {
+    nodes
+        .iter_mut()
+        .find(|node| node.name == "Objects")
+        .unwrap()
+}
+
+fn stack_name(node: &Node) -> String {
+    match &node.props[1] {
+        Value::String(bytes) => {
+            String::from_utf8_lossy(bytes.split(|&byte| byte == 0).next().unwrap()).into_owned()
+        }
+        _ => panic!("a stack has a name"),
+    }
+}
+
+fn take_names(fbx: &[u8]) -> Vec<String> {
+    let nodes = reader::read(fbx).unwrap();
+    let objects = nodes.iter().find(|node| node.name == "Objects").unwrap();
+    let mut names: Vec<String> = objects
+        .children_named("AnimationStack")
+        .map(|node| {
+            let name = node.props[1].as_bytes().unwrap();
+            String::from_utf8_lossy(name.split(|&byte| byte == 0).next().unwrap()).into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+fn rename_take(nodes: &mut [Node], from: &str, to: &str) {
+    let stack = objects(nodes)
+        .children
+        .iter_mut()
+        .find(|node| node.name == "AnimationStack" && stack_name(node) == from)
+        .unwrap_or_else(|| panic!("no take {from}"));
+    stack.props[1] = export::object_name(to, "AnimStack");
+}
+
+/// Moves the middle key of each curve of the take by `by`.
+fn move_keys(nodes: &mut [Node], take: &str, by: f32) {
+    let id = |node: &Node| match node.props[0] {
+        Value::I64(id) => id,
+        _ => panic!("an object has an id"),
+    };
+    let stack = objects(nodes)
+        .children
+        .iter()
+        .find(|node| node.name == "AnimationStack" && stack_name(node) == take)
+        .map(id)
+        .unwrap();
+    let connections: Vec<(i64, i64)> = nodes
+        .iter()
+        .find(|node| node.name == "Connections")
+        .unwrap()
+        .children
+        .iter()
+        .map(|c| match (&c.props[1], &c.props[2]) {
+            (Value::I64(child), Value::I64(parent)) => (*child, *parent),
+            _ => panic!("a connection has ids"),
+        })
+        .collect();
+    let children_of = |parent: i64| -> Vec<i64> {
+        connections
+            .iter()
+            .filter(|(_, p)| *p == parent)
+            .map(|(c, _)| *c)
+            .collect()
+    };
+    let curves: Vec<i64> = children_of(stack)
+        .into_iter()
+        .flat_map(children_of)
+        .flat_map(children_of)
+        .collect();
+    assert!(!curves.is_empty());
+    for node in &mut objects(nodes).children {
+        if node.name == "AnimationCurve" && curves.contains(&id(node)) {
+            let values = node
+                .children
+                .iter_mut()
+                .find(|child| child.name == "KeyValueFloat")
+                .unwrap();
+            if let Value::F32Array(values) = &mut values.props[0] {
+                let middle = values.len() / 2;
+                values[middle] += by;
+            }
+        }
+    }
+}
+
+fn assert_same(expected: &WeakDom, root: Ref, tree: &super::Tree) {
+    let found = differences(expected, root, tree.dom(), tree.roots()[0]);
+    assert!(found.is_empty(), "{}", found.join("\n"));
+    let compared = compare_models(expected, root, tree.dom(), tree.roots()[0]);
+    assert!(compared.is_match(), "{:?}", compared.differences);
+}
+
+#[test]
+fn a_take_name_escapes_and_reads_back() {
+    assert_eq!(escape("Combo#7"), "Combo%237");
+    assert_eq!(escape("100%|done"), "100%25%7Cdone");
+    assert_eq!(unescape("100%25%7Cdone"), "100%|done");
+    assert_eq!(unescape(&escape("a%23b#c|d%")), "a%23b#c|d%");
+    assert_eq!(sequence_name("Rig|Rig|Combo%237#12"), "Combo#7");
+    assert_eq!(id_of("Rig|Rig|Combo%237#12"), Some(12));
+    // A sequence named `Combo#7` is no id.
+    assert_eq!(id_of("Combo%237"), None);
+    // Only digits follow the `#`.
+    assert_eq!(id_of("Rig|Run#12a"), None);
+    assert_eq!(id_of("Rig|Run#"), None);
+}
+
+#[test]
+fn a_cut_name_is_read_for_no_id() {
+    let whole = "Hero_Character_Rig|Hero_Character_Rig|Hero_Character_Rig|Run#12";
+    let cut = super::names::import_cut(whole.as_bytes());
+    assert!(is_cut(&cut));
+    let exported = format!("Hero_Character_Rig|Hero_Character_Rig|{cut}");
+    assert!(is_cut(&exported));
+    // A cut can fall in the id, `#1` of `#12`, which isn't read as 1.
+    assert!(is_cut("Rig|Rig|Run#1_a1b2c3d"));
+    assert_eq!(id_of("Rig|Rig|Run#1_a1b2c3d"), None);
+    assert!(!is_cut("Rig|Run#12"));
+    assert!(!is_cut("Rig|Run_a1b2c3d#12"));
+    // Past 55 bytes before the hash, it isn't Blender's cut.
+    assert!(!is_cut(&format!("{}_a1b2c3d", "x".repeat(56))));
+}
+
+#[test]
+fn the_replay_of_blender_s_naming_gives_the_names_blender_gave() {
+    // Run in Blender 5.3 (docs/mapping.md, The Blender round trip): `Run#12`
+    // on `Hero_Character_Rig` comes back whole from two trips, 82 bytes, and
+    // is cut on the third import.
+    let armature = "Hero_Character_Rig";
+    let two = format!("{armature}|{armature}|{armature}|{armature}|Run#12");
+    assert_eq!(two.len(), 82);
+    assert!(is_named_through_blender("Run#12", armature, &two));
+    let cut = super::names::import_cut(two.as_bytes());
+    let three = format!("{armature}|{armature}|{cut}");
+    assert!(is_named_through_blender("Run#12", armature, &three));
+    assert!(is_named_through_blender("Run#12", armature, "Run#12"));
+    assert!(!is_named_through_blender("Run#12", "Other", &two));
+    assert!(!is_named_through_blender("Run#13", armature, &two));
+}
+
+#[test]
+fn several_sequences_come_back_whole() {
+    let (dom, model) = rig(vec![
+        sequence("Walk", &WALK),
+        marked("Wave"),
+        sequence("Combo", &WALK),
+        sequence("Combo", &WAVE),
+    ]);
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    let names = take_names(&fbx);
+    assert_eq!(names.len(), 4);
+    assert!(names.contains(&"Walk".to_owned()) && names.contains(&"Wave".to_owned()));
+    assert_eq!(
+        names
+            .iter()
+            .filter(|name| name.starts_with("Combo#"))
+            .count(),
+        2
+    );
+    let tree = fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap();
+    assert_same(&dom, model, &tree);
+    // The bytes again.
+    assert_eq!(fbx, tree_to_fbx(&dom, &[model], &Assets::new()).unwrap());
+}
+
+#[test]
+fn a_take_plays_its_sequence_as_the_clip_rules_read_it() {
+    let (dom, model) = rig(vec![sequence("Walk", &WALK)]);
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    let nodes = reader::read(&fbx).unwrap();
+    let objects = scene::read_objects(&nodes).unwrap();
+    let file_objects = nodes.iter().find(|node| node.name == "Objects").unwrap();
+    let layer = file_objects
+        .children_named("AnimationLayer")
+        .next()
+        .unwrap()
+        .props[0]
+        .as_i64()
+        .unwrap();
+    let armature = objects
+        .objects
+        .iter()
+        .find(|object| object.name == "R15")
+        .unwrap()
+        .id;
+    let scene = scene::read_filtered(
+        &nodes,
+        Some(&scene::Take {
+            layers: &[layer],
+            armature,
+        }),
+    )
+    .unwrap();
+    assert_eq!(scene.fps, 60.0);
+    let animated: Vec<&str> = scene
+        .bones
+        .iter()
+        .filter(|bone| bone.is_animated())
+        .map(|bone| bone.name.as_str())
+        .collect();
+    assert_eq!(animated, ["LowerTorso", "UpperTorso"]);
+}
+
+#[test]
+fn a_sequence_that_can_t_be_a_take_is_generic() {
+    let odd = sequence_with("Odd", &WALK, &|index, keyframe, root| {
+        let root = if index == 1 {
+            root.with_child(
+                InstanceBuilder::new("NumberPose")
+                    .with_name("JawDrop")
+                    .with_property("Value", 0.5f32),
+            )
+        } else {
+            root
+        };
+        keyframe.with_child(root)
+    });
+    let stray = sequence_with("Stray", &WALK, &|index, keyframe, root| {
+        let root = if index == 1 {
+            root.with_child(pose("Tail", turned_x(0.2), 1.0))
+        } else {
+            root
+        };
+        keyframe.with_child(root)
+    });
+    let (dom, model) = rig(vec![odd, stray, sequence("Walk", &WALK)]);
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    assert_eq!(take_names(&fbx), ["Walk"]);
+    assert_same(
+        &dom,
+        model,
+        &fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap(),
+    );
+}
+
+#[test]
+fn a_take_is_matched_by_its_id() {
+    // Two sequences of one name that play the same, so that only the id says
+    // which is which.
+    let (dom, model) = rig(vec![sequence("Combo", &WAVE), marked("Combo")]);
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    let names = take_names(&fbx);
+    assert_eq!(names.len(), 2);
+    // Renamed so that the higher id's take comes first, and the first
+    // sequence's edited.
+    let tree = edited(&dom, model, |nodes| {
+        rename_take(nodes, &names[0], &format!("Z|{}", names[0]));
+        move_keys(nodes, &format!("Z|{}", names[0]), 0.5);
+        rename_take(nodes, &names[1], &format!("A|{}", names[1]));
+    });
+    let root = tree.roots()[0];
+    let back = sequence_named(tree.dom(), root, "Combo");
+    let expected = sequence_named(&dom, model, "Combo");
+    // The second, unedited, is its stored sequence; the first is fitted
+    // again.
+    assert!(differences(&dom, expected[1], tree.dom(), back[1]).is_empty());
+    assert!(!differences(&dom, expected[0], tree.dom(), back[0]).is_empty());
+}
+
+#[test]
+fn a_take_is_matched_through_blender_s_naming() {
+    // Names that Blender cuts on the second trip, edited, so that neither
+    // the name nor the play says which empty is whose.
+    let walk = format!("Walk{}", "w".repeat(56));
+    let wave = format!("Wave{}", "w".repeat(56));
+    let (dom, model) = rig(vec![sequence(&walk, &WALK), marked(&wave)]);
+    let tripped = |name: &str| {
+        let action = format!("R15|{name}");
+        let take = format!("R15|{action}");
+        let cut = super::names::import_cut(take.as_bytes());
+        format!("R15|R15|{cut}")
+    };
+    let tree = edited(&dom, model, |nodes| {
+        rename_take(nodes, &walk, &tripped(&walk));
+        move_keys(nodes, &tripped(&walk), 0.5);
+        rename_take(nodes, &wave, &tripped(&wave));
+        move_keys(nodes, &tripped(&wave), 0.5);
+    });
+    let root = tree.roots()[0];
+    assert_eq!(sequence_named(tree.dom(), root, &walk).len(), 1);
+    let wave_back = sequence_named(tree.dom(), root, &wave);
+    assert_eq!(wave_back.len(), 1);
+    // Wave's markers came back with it, fitted again.
+    let found = tree.dom();
+    let has_marker = found
+        .get_by_ref(wave_back[0])
+        .unwrap()
+        .children()
+        .iter()
+        .flat_map(|&keyframe| found.get_by_ref(keyframe).unwrap().children())
+        .any(|&child| found.get_by_ref(child).unwrap().class == "KeyframeMarker");
+    assert!(has_marker);
+    assert_eq!(
+        tree.dom().get_by_ref(root).unwrap().children().len(),
+        dom.get_by_ref(model).unwrap().children().len()
+    );
+}
+
+#[test]
+fn a_renamed_take_that_still_plays_its_sequence_is_matched_by_play() {
+    let (dom, model) = rig(vec![sequence("Walk", &WALK), marked("Wave")]);
+    let tree = edited(&dom, model, |nodes| {
+        rename_take(nodes, "Walk", "Strut");
+        rename_take(nodes, "Wave", "Greeting");
+    });
+    assert_same(&dom, model, &tree);
+}
+
+#[test]
+fn an_edited_take_of_another_armature_s_name_is_matched_by_name() {
+    let (dom, model) = rig(vec![sequence("Walk", &WALK), sequence("Wave", &WAVE)]);
+    let tree = edited(&dom, model, |nodes| {
+        rename_take(nodes, "Walk", "Other|Walk");
+        move_keys(nodes, "Other|Walk", 0.5);
+        rename_take(nodes, "Wave", "Other|Wave");
+        move_keys(nodes, "Other|Wave", 0.5);
+    });
+    let root = tree.roots()[0];
+    assert_eq!(sequence_named(tree.dom(), root, "Walk").len(), 1);
+    assert_eq!(sequence_named(tree.dom(), root, "Wave").len(), 1);
+}
+
+#[test]
+fn a_renamed_and_edited_take_is_the_last_one_left() {
+    let (dom, model) = rig(vec![sequence("Walk", &WALK), sequence("Wave", &WAVE)]);
+    let tree = edited(&dom, model, |nodes| {
+        rename_take(nodes, "Walk", "Strut");
+        move_keys(nodes, "Strut", 0.5);
+    });
+    let root = tree.roots()[0];
+    assert_eq!(sequence_named(tree.dom(), root, "Walk").len(), 0);
+    assert_eq!(sequence_named(tree.dom(), root, "Strut").len(), 1);
+    assert_eq!(sequence_named(tree.dom(), root, "Wave").len(), 1);
+}
+
+#[test]
+fn a_take_left_over_is_a_new_sequence_and_an_empty_left_over_keeps_its_own() {
+    let (dom, model) = rig(vec![sequence("Walk", &WALK), sequence("Wave", &WAVE)]);
+    let tree = edited(&dom, model, |nodes| {
+        rename_take(nodes, "Walk", "Strut");
+        move_keys(nodes, "Strut", 0.5);
+        rename_take(nodes, "Wave", "Greeting");
+        move_keys(nodes, "Greeting", 0.5);
+    });
+    let root = tree.roots()[0];
+    // Two of each left: neither take is the last one.
+    for name in ["Walk", "Wave", "Strut", "Greeting"] {
+        assert_eq!(sequence_named(tree.dom(), root, name).len(), 1, "{name}");
+    }
+    let walk = sequence_named(tree.dom(), root, "Walk")[0];
+    let (expected_walk,) = (sequence_named(&dom, model, "Walk")[0],);
+    let found = differences(&dom, expected_walk, tree.dom(), walk);
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+#[test]
+fn an_edited_take_is_fitted_again_with_its_markers_and_named_keyframes() {
+    let (dom, model) = rig(vec![marked("Wave")]);
+    let tree = edited(&dom, model, |nodes| move_keys(nodes, "Wave", 0.5));
+    let root = tree.roots()[0];
+    let wave = sequence_named(tree.dom(), root, "Wave")[0];
+    let found_dom = tree.dom();
+    let keyframes: Vec<&rbx_dom_weak::Instance> = found_dom
+        .get_by_ref(wave)
+        .unwrap()
+        .children()
+        .iter()
+        .map(|&child| found_dom.get_by_ref(child).unwrap())
+        .collect();
+    let at = |time: f32| {
+        keyframes
+            .iter()
+            .find(|keyframe| {
+                matches!(keyframe.properties.get(&"Time".into()), Some(Variant::Float32(t)) if (t - time).abs() < 0.001)
+            })
+            .unwrap_or_else(|| panic!("no keyframe at {time}"))
+    };
+    let marker = at(0.05);
+    let markers: Vec<String> = marker
+        .children()
+        .iter()
+        .map(|&child| found_dom.get_by_ref(child).unwrap())
+        .filter(|child| child.class == "KeyframeMarker")
+        .map(|child| child.name.clone())
+        .collect();
+    assert_eq!(markers, ["Hit"]);
+    assert_eq!(at(0.2).name, "Swing");
+    // The first keyframe's attribute is lost to the fit.
+    let first = at(0.0);
+    assert!(!matches!(
+        first.properties.get(&"Attributes".into()),
+        Some(Variant::Attributes(attributes)) if !attributes.is_empty()
+    ));
+    // And its settings are the empty's.
+    let instance = found_dom.get_by_ref(wave).unwrap();
+    assert_eq!(
+        instance.properties.get(&"Loop".into()),
+        Some(&Variant::Bool(true))
+    );
+}
+
+#[test]
+fn an_unedited_take_gives_back_the_stored_sequence_byte_for_byte() {
+    let (dom, model) = rig(vec![marked("Wave")]);
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    let tree = fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap();
+    let wave = sequence_named(tree.dom(), tree.roots()[0], "Wave")[0];
+    let expected = sequence_named(&dom, model, "Wave")[0];
+    assert_eq!(
+        model::write_binary(&dom, &[expected]).unwrap(),
+        model::write_binary(tree.dom(), &[wave]).unwrap()
+    );
+    let _ = takes::SEQUENCE;
+}
