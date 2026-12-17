@@ -3,7 +3,7 @@
 //! parts as meshes and its joints as bones and welded meshes.
 
 use super::{
-    Error, fbx_to_keyframe_sequence, generic, mesh_file, model,
+    Error, cards, fbx_to_keyframe_sequence, generic, looks, mesh_file, model,
     reader::{self, Property},
     scene::{self, Kind},
     schema::{self, Known},
@@ -41,34 +41,46 @@ pub struct AssetRequest {
 }
 
 /// The assets the native forms of the tree under `roots` need, in the order
-/// the tree first uses each: the mesh file of each `MeshPart`'s
-/// `MeshContent` (`docs/mapping.md`, Assets of every class). Images come
-/// with the materials, in a later slice.
+/// the tree first uses each: the mesh file of each `MeshPart`'s and file
+/// mesh's `MeshContent`, and the images of the materials (`docs/mapping.md`,
+/// Assets of every class). A `Content` paired with an older id asks for the
+/// older id's URI where it holds none of its own.
 pub fn assets_needed(dom: &WeakDom, roots: &[Ref]) -> Vec<AssetRequest> {
     let database = rbx_reflection_database::get_bundled();
+    let Ok(walked) = generic::walk(dom, roots) else {
+        return Vec::new();
+    };
+    let referents: Vec<Ref> = walked.iter().map(|walk| walk.referent).collect();
+    let parents: Vec<Option<usize>> = walked.iter().map(|walk| walk.parent).collect();
+    let plan = looks::plan(dom, &referents, &parents, database);
     let mut requests: Vec<AssetRequest> = Vec::new();
-    let mut stack: Vec<Ref> = roots.iter().rev().copied().collect();
-    while let Some(referent) = stack.pop() {
-        let Some(instance) = dom.get_by_ref(referent) else {
-            continue;
-        };
-        stack.extend(instance.children().iter().rev());
-        if !schema::is_a(database, &instance.class, "MeshPart") {
-            continue;
-        }
-        let uri = generic::mesh_uri(instance);
-        if uri.is_empty() {
-            continue;
-        }
+    let mut ask = |uri: &str, kind: AssetKind, user: (Ref, String)| {
         let key = AssetKey::Uri(uri.to_owned());
-        let user = (referent, "MeshContent".to_owned());
         match requests.iter_mut().find(|request| request.key == key) {
             Some(request) => request.users.push(user),
             None => requests.push(AssetRequest {
                 key,
-                kind: AssetKind::Mesh,
+                kind,
                 users: vec![user],
             }),
+        }
+    };
+    for (index, &referent) in referents.iter().enumerate() {
+        let instance = dom.get_by_ref(referent).unwrap();
+        let is_file_mesh = matches!(
+            plan.forms[index],
+            Some(looks::Form::Card(cards::Card::FileMesh))
+        );
+        if is_file_mesh || schema::is_a(database, &instance.class, "MeshPart") {
+            let uri = generic::mesh_uri(instance);
+            if !uri.is_empty() {
+                ask(uri, AssetKind::Mesh, (referent, "MeshContent".to_owned()));
+            }
+        }
+        for &(property, _) in plan.images(database, index, instance) {
+            if let Some(uri) = looks::uri(database, instance, property) {
+                ask(&uri, AssetKind::Image, (referent, property.to_owned()));
+            }
         }
     }
     requests
@@ -85,6 +97,13 @@ pub fn read_model_file(data: &[u8]) -> Result<WeakDom, Error> {
 /// faces of its first level of detail. The error says why not.
 pub fn check_mesh(bytes: &[u8]) -> Result<(), Error> {
     mesh_file::read(bytes).map(|_| ()).map_err(Error)
+}
+
+/// The extension of an image rbx-fbx embeds, `png`, `jpg`, `tga` or `bmp`,
+/// by its header; an error for anything else.
+pub fn check_image(bytes: &[u8]) -> Result<&'static str, Error> {
+    looks::image_extension(bytes)
+        .ok_or_else(|| Error(anyhow::anyhow!("It is no PNG, JPEG, TGA or BMP image")))
 }
 
 /// The bytes the caller has of each asset, by key. A `HashMap`, as a Ref has
@@ -113,29 +132,31 @@ pub fn fbx_files_needed(fbx: &[u8]) -> Result<Vec<String>, Error> {
     let nodes = reader::read(fbx)
         .context("Failed to read the FBX")
         .map_err(Error)?;
-    let mut files = Vec::new();
-    for video in nodes
+    let videos: Vec<(String, bool)> = nodes
         .iter()
         .filter(|node| node.name == "Objects")
         .flat_map(|objects| objects.children_named("Video"))
-    {
-        let has_content = video
-            .child("Content")
-            .and_then(|content| content.props.first())
-            .and_then(Property::as_bytes)
-            .is_some_and(|bytes| !bytes.is_empty());
-        if has_content {
-            continue;
-        }
-        if let Some(name) = video
-            .child("RelativeFilename")
-            .and_then(|name| name.props.first())
-            .and_then(Property::as_bytes)
-        {
-            let name = String::from_utf8_lossy(name).into_owned();
-            if !files.contains(&name) {
-                files.push(name);
-            }
+        .filter_map(|video| {
+            let has_content = video
+                .child("Content")
+                .and_then(|content| content.props.first())
+                .and_then(Property::as_bytes)
+                .is_some_and(|bytes| !bytes.is_empty());
+            let name = video
+                .child("RelativeFilename")
+                .and_then(|name| name.props.first())
+                .and_then(Property::as_bytes)?;
+            Some((String::from_utf8_lossy(name).into_owned(), has_content))
+        })
+        .collect();
+    // Blender embeds an image once, however many Videos name it.
+    let mut files = Vec::new();
+    for (name, has_content) in &videos {
+        let is_embedded = videos
+            .iter()
+            .any(|(other, has_content)| other == name && *has_content);
+        if !has_content && !is_embedded && !name.is_empty() && !files.contains(name) {
+            files.push(name.clone());
         }
     }
     Ok(files)
@@ -162,11 +183,10 @@ pub(crate) fn read_tree(
     name: &str,
     database: &ReflectionDatabase,
 ) -> anyhow::Result<Tree> {
-    let _ = beside;
     let nodes = reader::read(fbx).context("Failed to read the FBX")?;
     let objects = scene::read_objects(&nodes)?;
     if generic::is_tree(&objects) {
-        let read = generic::read(&objects, database)?;
+        let read = generic::read(&objects, beside, database)?;
         return Ok(Tree {
             dom: read.dom,
             roots: read.roots,
@@ -177,7 +197,7 @@ pub(crate) fn read_tree(
                     name: file.name,
                     bytes: file.bytes,
                     instance: file.instance,
-                    property: "MeshContent".to_owned(),
+                    property: file.property,
                     previous: file.previous,
                     is_unchanged: file.is_unchanged,
                 })
@@ -276,15 +296,6 @@ pub struct UnresolvedRef {
     pub reference: String,
 }
 
-/// Each `Content` serialised beside an older id of the same image, by class,
-/// as the bundled database has them (`docs/mapping.md`, Paired ids).
-const PAIRS: [(&str, &str, &str); 4] = [
-    ("Shirt", "ShirtTemplateContent", "ShirtTemplate"),
-    ("Pants", "PantsTemplateContent", "PantsTemplate"),
-    ("ShirtGraphic", "TextureContent", "Graphic"),
-    ("CharacterMesh", "OverlayTextureContent", "OverlayTextureId"),
-];
-
 impl Tree {
     pub fn dom(&self) -> &WeakDom {
         &self.dom
@@ -332,14 +343,9 @@ impl Tree {
         instance
             .properties
             .insert(property.into(), Variant::Content(Content::from_uri(uri)));
-        for (class, content, older) in PAIRS {
-            if content != property || !schema::is_a(database, &instance.class, class) {
-                continue;
-            }
-            let Known::Serialised { ty, .. } = schema::lookup(database, &instance.class, older)
-            else {
-                continue;
-            };
+        if let Some(older) = looks::paired(database, &instance.class, property)
+            && let Known::Serialised { ty, .. } = schema::lookup(database, &instance.class, older)
+        {
             let value = if ty.name() == "Int64" {
                 Variant::Int64(
                     uri.strip_prefix("rbxassetid://")

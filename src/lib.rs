@@ -55,12 +55,14 @@ use rbx_dom_weak::{
 };
 use std::fmt;
 
+mod cards;
 mod compare;
 mod encoding;
 mod export;
 mod fit;
 mod generic;
 mod geometry;
+mod looks;
 mod math;
 mod mesh;
 mod mesh_file;
@@ -87,7 +89,7 @@ use scene::{Interpolation, Scene, TICKS_PER_SECOND};
 use std::collections::{BTreeMap, BTreeSet};
 pub use tree::{
     AssetKey, AssetKind, AssetRequest, Assets, Tree, TreeFile, UnresolvedRef, assets_needed,
-    check_mesh, fbx_files_needed, fbx_to_tree, read_model_file, tree_to_fbx,
+    check_image, check_mesh, fbx_files_needed, fbx_to_tree, read_model_file, tree_to_fbx,
 };
 
 /// The longest clip converted, an hour.
@@ -689,6 +691,8 @@ mod assets_tests;
 mod classes_tests;
 #[cfg(test)]
 mod encoding_tests;
+#[cfg(test)]
+mod looks_tests;
 #[cfg(test)]
 mod mesh_file_tests;
 #[cfg(test)]

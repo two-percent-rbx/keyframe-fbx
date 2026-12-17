@@ -7,7 +7,9 @@
 //! of its parent, as the generic layer has it.
 
 use super::{
+    cards::Card,
     generic,
+    looks::{Form, Plan},
     math::{self, Frame, Vec3},
     mesh_file, names, scene, schema,
     shapes::{self, Made},
@@ -27,6 +29,12 @@ pub enum Kind {
     /// A part's mesh, made for its shape.
     Mesh(Made),
     Bone,
+    /// A card's mesh (`cards`), at its parent's place.
+    Card(Card),
+    /// An FBX material in the slots of parts' meshes, no `Model`: a
+    /// `SurfaceAppearance` or clothing (`looks`). Its node's parent is its
+    /// instance's parent's, which its children hang from in its place.
+    Material,
 }
 
 /// A node of the FBX: an instance's, at the instance's index, or a
@@ -133,11 +141,12 @@ fn referent(instance: &Instance, name: &str) -> Option<Ref> {
 }
 
 /// The nodes of the instances `referents`, each under `parents`' instance,
-/// with the reflection database `database`.
+/// with the reflection database `database`, the forms of `plan` among them.
 pub fn layout(
     dom: &WeakDom,
     referents: &[Ref],
     parents: &[Option<usize>],
+    plan: &Plan,
     database: &ReflectionDatabase,
 ) -> Layout {
     let count = referents.len();
@@ -323,10 +332,12 @@ pub fn layout(
 
     let mut nodes: Vec<Node> = (0..count)
         .map(|index| Node {
-            kind: match made[index] {
-                Some(made) => Kind::Mesh(made),
-                None if is_bone(index) => Kind::Bone,
-                None => Kind::Null,
+            kind: match (made[index], &plan.forms[index]) {
+                (Some(made), _) => Kind::Mesh(made),
+                (None, _) if is_bone(index) => Kind::Bone,
+                (None, Some(Form::Card(card))) => Kind::Card(*card),
+                (None, Some(Form::Material { .. })) => Kind::Material,
+                (None, None) => Kind::Null,
             },
             parent: parents[index],
             world: Frame::IDENTITY,
@@ -461,6 +472,20 @@ pub fn layout(
         }
     }
 
+    // What is under a material hangs from its parent's node.
+    for index in 0..count {
+        let mut parent = nodes[index].parent;
+        while let Some(above) = parent
+            && above < count
+            && matches!(nodes[above].kind, Kind::Material)
+        {
+            parent = nodes[above].parent;
+        }
+        if !matches!(nodes[index].kind, Kind::Material) {
+            nodes[index].parent = parent;
+        }
+    }
+
     // Places, parents before children; a container's is filled in above.
     for index in 0..count {
         let world = if let Some(place) = place[index] {
@@ -548,6 +573,22 @@ pub fn size(database: &ReflectionDatabase, instance: &Instance) -> [f32; 3] {
 /// The hash of a mesh node's geometry, as the reader takes it of the FBX's.
 pub fn hash(mesh: &shapes::Mesh) -> String {
     shapes::hash(&mesh.triangles_with_uvs())
+}
+
+/// The extent of a mesh file's first level, the vertices its faces use.
+pub fn file_extent(file: &mesh_file::Mesh) -> Vec3 {
+    let mut low = [f64::INFINITY; 3];
+    let mut high = [f64::NEG_INFINITY; 3];
+    for &vertex in file.faces.iter().flatten() {
+        let Some(position) = file.positions.get(vertex as usize) else {
+            continue;
+        };
+        for axis in 0..3 {
+            low[axis] = low[axis].min(f64::from(position[axis]));
+            high[axis] = high[axis].max(f64::from(position[axis]));
+        }
+    }
+    [0, 1, 2].map(|axis| (high[axis] - low[axis]).max(0.0))
 }
 
 /// A `MeshPart`'s FBX geometry from its mesh file, in its node's space as
@@ -773,6 +814,7 @@ pub struct MeshFile {
     pub name: String,
     pub bytes: Vec<u8>,
     pub instance: Ref,
+    pub property: String,
     pub previous: Option<String>,
     /// Whether the mesh is the one the FBX was written with, by its hash.
     pub is_unchanged: bool,
@@ -794,7 +836,7 @@ const PHYSICS: [&str; 8] = [
 /// Whether two numbers are one within float32 noise: four float32 steps of
 /// the larger, and at least `generic::NOISE_FLOOR` (`docs/mapping.md`,
 /// Conflicts).
-fn agree_number(a: f64, b: f64) -> bool {
+pub fn agree_number(a: f64, b: f64) -> bool {
     let larger = a.abs().max(b.abs()) as f32;
     (a - b).abs() <= (4.0 * f64::from(larger.next_up() - larger)).max(generic::NOISE_FLOOR)
 }
@@ -1095,6 +1137,7 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
                 name: format!("{id}.MeshContent.mesh"),
                 bytes: mesh.mesh.clone(),
                 instance: referent,
+                property: "MeshContent".to_owned(),
                 previous,
                 is_unchanged: true,
             });
@@ -1133,6 +1176,7 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
             name: format!("{id}.MeshContent.mesh"),
             bytes: mesh.mesh.clone(),
             instance: referent,
+            property: "MeshContent".to_owned(),
             previous,
             is_unchanged: false,
         });
