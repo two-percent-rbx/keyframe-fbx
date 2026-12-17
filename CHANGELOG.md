@@ -141,7 +141,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   bake leaves out of a curve are no edit. An animated rig's joints and parts
   are placed at its takes' rest, frame 0, so a rig exported from Blender with
   the timeline on another frame no longer has that frame's pose baked into
-  its `C0`s and parts; a rest edited in edit mode still comes back.
+  its `C0`s and parts; a rest edited in edit mode still comes back. A pose
+  on a bone no take keys is still read into its joint's `C0` as an edit.
 
 ### Fixed
 

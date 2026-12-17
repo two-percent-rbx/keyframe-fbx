@@ -617,8 +617,8 @@ pub fn matched(nodes: &[ReaderNode], objects: &Objects) -> anyhow::Result<Matche
 /// frame 0, in place of its static `Lcl` values, which Blender writes at the
 /// scene's current frame: of the takes that key the bone, the first matched
 /// to an empty, else the first, with a warning where another puts it
-/// elsewhere. A bone no take keys keeps its static values, and its pose, if
-/// it is one, is read as the slice 2 rule reads it.
+/// elsewhere. A bone no take keys keeps its static values, and a pose on it
+/// is read into its joint as slice 2 reads one, as an edit.
 pub fn put_at_rest(objects: &mut Objects, matched: &Matched) {
     let studs = objects.unit_scale / CENTIMETRES_PER_STUD;
     let mut order: Vec<usize> = (0..matched.takes.len()).collect();
@@ -729,6 +729,13 @@ pub fn read(matched: &Matched, objects: &Objects, read: &mut Read) -> anyhow::Re
 
     for (at, empty) in empties.iter().enumerate() {
         let Some(&referent) = read.instances.get(&empty.node) else {
+            let take = take_of[at].map_or_else(String::new, |take| {
+                format!(", and its take {} with it", takes[take].name)
+            });
+            warn!(
+                "{} stores a sequence but stands for no instance, so the sequence is left out{take}",
+                objects.objects[empty.node].name
+            );
             continue;
         };
         let name = read
