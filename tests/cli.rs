@@ -17,6 +17,10 @@ fn fixture(name: &str) -> &'static Path {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/rigged_watch.fbx"
         )),
+        "rigged_watch_posed" => Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/rigged_watch_posed.fbx"
+        )),
         _ => panic!("No fixture named {name}"),
     }
 }
@@ -416,4 +420,105 @@ fn to_model_writes_only_an_rbxm() {
         .arg(dir.path())
         .assert()
         .failure();
+}
+
+fn build_model(fixture_name: &str, to: &Path) {
+    let dir = to.parent().unwrap();
+    rbx_fbx()
+        .arg("to-model")
+        .arg(fixture(fixture_name))
+        .arg("-o")
+        .arg(to)
+        .arg("--meshes")
+        .arg(dir.join("meshes"))
+        .assert()
+        .success();
+}
+
+#[test]
+fn compare_passes_the_same_model_and_leaves_out_what_an_upload_makes() {
+    let dir = TempDir::new().unwrap();
+    let expected = dir.path().join("expected.rbxm");
+    let built = dir.path().join("built.rbxm");
+    build_model("rigged_watch", &expected);
+    rbx_fbx()
+        .arg("to-model")
+        .arg(fixture("rigged_watch"))
+        .arg("-o")
+        .arg(&built)
+        .arg("--meshes")
+        .arg(dir.path().join("meshes"))
+        .arg("--mesh-prefix")
+        .arg("rbxasset://models/watch")
+        .assert()
+        .success();
+
+    let output = rbx_fbx()
+        .arg("compare")
+        .arg(&expected)
+        .arg(&built)
+        .assert()
+        .success();
+    let stdout = String::from_utf8(output.get_output().stdout.clone()).unwrap();
+    assert!(stdout.contains("compared 26 instances"), "{stdout}");
+    assert!(
+        stdout.contains("MeshId (rbx-fbx writes no mesh id"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("no differences past the tolerances"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn compare_names_each_difference_and_exits_with_1() {
+    let dir = TempDir::new().unwrap();
+    let expected = dir.path().join("rest.rbxm");
+    let built = dir.path().join("posed.rbxm");
+    build_model("rigged_watch", &expected);
+    build_model("rigged_watch_posed", &built);
+
+    let output = rbx_fbx()
+        .arg("compare")
+        .arg(&expected)
+        .arg(&built)
+        .assert()
+        .code(1);
+    let stdout = String::from_utf8(output.get_output().stdout.clone()).unwrap();
+    assert!(stdout.contains("5 differences:"), "{stdout}");
+    assert!(
+        stdout.contains("  WristDialRing.WristDialRing: C0 is CFrame at"),
+        "{stdout}"
+    );
+    // Each model is named after its file.
+    assert!(
+        stdout.contains(r#"  model: Name is "rigged_watch_posed", not "rigged_watch""#),
+        "{stdout}"
+    );
+    let stderr = String::from_utf8(output.get_output().stderr.clone()).unwrap();
+    assert!(
+        stderr.contains("error: 5 differences past the tolerances"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn compare_rejects_a_missing_file_and_a_file_that_is_no_model() {
+    let dir = TempDir::new().unwrap();
+    let model = dir.path().join("watch.rbxm");
+    build_model("rigged_watch", &model);
+    let compare = |built: &Path| {
+        let assert = rbx_fbx()
+            .arg("compare")
+            .arg(&model)
+            .arg(built)
+            .assert()
+            .code(1);
+        String::from_utf8(assert.get_output().stderr.clone()).unwrap()
+    };
+    assert!(compare(&dir.path().join("nothing.rbxm")).contains("Failed to read"));
+    let text = dir.path().join("text.rbxm");
+    fs::write(&text, "not a model").unwrap();
+    assert!(compare(&text).contains("Failed to compare"));
 }

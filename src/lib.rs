@@ -55,6 +55,7 @@ use rbx_dom_weak::{
 };
 use std::fmt;
 
+mod compare;
 mod export;
 mod fit;
 mod geometry;
@@ -68,6 +69,10 @@ mod sequence;
 mod to_model;
 mod writer;
 
+pub use compare::{
+    ANGLE_TOLERANCE, Comparison, Difference, Furthest, POSITION_TOLERANCE, SKIPPED,
+    SKIPPED_PREFIXES, VALUE_TOLERANCE, compare_model_files, compare_models,
+};
 use fit::{Blend, Easing, Easings, Samples};
 use math::{Mat3, Vec3};
 use scene::{Interpolation, Scene, TICKS_PER_SECOND};

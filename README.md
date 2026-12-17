@@ -27,6 +27,8 @@ Roblox `.mesh` file.
   imports and the converter turns back into the same keys. The rig is one or more Roblox models, joined as a game joins
   them; an R15 rig comes with the tool.
 - Converts a file or a whole folder, mirroring paths.
+- Compares two Roblox models, instance by instance and property by property, within 0.001 studs, 0.1 degrees and
+  0.000001 for any other number, to prove that a model built here is the one it replaces.
 - Builds a Roblox model from an FBX of meshes, an armature and empties: a MeshPart for each mesh, at its place and sized
   to its bounds, a Motor6D for each bone that carries one, a Weld for each mesh hanging from another, an Attachment for
   each empty, and custom properties as attributes. Each mesh is written as a version 2.00 `.mesh` file, and the caller
@@ -101,6 +103,17 @@ Without `--mesh-prefix` the parts' MeshIds are left empty. With it, each part's 
 file's name, such as `rbxasset://models/watch/WristDial.mesh`, which Studio reads from the `models/watch` folder of its
 `content` folder. The model is named after the file. See Models below.
 
+Compare a built model with the one it replaces. It prints each instance and property that differs, with both values, and
+exits with 1 if any does:
+
+```sh
+rbx-fbx compare expected.rbxm built.rbxm
+```
+
+Both are `.rbxm` or `.rbxmx` files of one model. The properties of a mesh's upload (`MeshId`, `InitialSize` and the
+physics data Roblox makes from it) aren't compared, and the command lists them. See Comparing models in
+[`docs/conversion.md`](docs/conversion.md).
+
 ## Rigs
 
 `--rig` is a rigged Roblox model, `.rbxm` or `.rbxmx`, and is given once for each rig the clip's poses drive. Its joints
@@ -155,6 +168,19 @@ each a `MeshPart` with its name, its referent in the tree, its `.mesh` file and 
 a part its MeshId, an `rbxasset://` path to its file or an uploaded mesh's `rbxassetid://`. `set_initial_size(index,
 size)` sets its `InitialSize` where that mesh's bounds aren't the part's, as the meshes of Roblox's own import of the
 FBX are in the file's units. `dom_mut()` hands over the tree for anything else, and `to_rbxm()` writes the model.
+
+```rust
+let comparison = rbx_fbx::compare_model_files(&std::fs::read("expected.rbxm")?, &model.to_rbxm()?)?;
+for difference in &comparison.differences {
+    println!("{difference}");
+}
+```
+
+`compare_model_files(expected, built)` returns a `Comparison`: its `differences` (each with the instance's `path`, the
+`property` and both values), the count of instances and values compared, and the `furthest` a matching value was off.
+`compare_models(expected, expected_root, built, built_root)` compares two trees, such as a `Model`'s `dom()` and
+`root()`. The tolerances are the constants `POSITION_TOLERANCE`, `ANGLE_TOLERANCE` and `VALUE_TOLERANCE`, and the
+properties left out are `SKIPPED` and `SKIPPED_PREFIXES`.
 
 `keyframe_sequence_to_fbx(data, skeleton)` returns the bytes of a binary FBX of the KeyframeSequence in an `.rbxm` or
 `.rbxmx`, and `Skeleton::add_rig(model, mount)` joins a rig as `--rig` does. Each returns `rbx_fbx::Error`, which

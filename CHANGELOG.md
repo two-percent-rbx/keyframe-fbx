@@ -30,3 +30,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   attachment, as a game joins them.
 - `rigs/R15.rbxmx`, an R15 rig to export onto, and the `make_r15_rig` example
   that writes it.
+- Comparing models: the `rbx-fbx compare` command, and `compare_model_files`
+  and `compare_models` in the library, which list every instance, property,
+  attribute and tag of a built model that isn't the expected model's, within
+  0.001 studs, 0.1 degrees and 0.000001 for any other number. `MeshId`,
+  `InitialSize` and the physics data of a mesh's upload are left out, and
+  `WorldPivotData` is compared.

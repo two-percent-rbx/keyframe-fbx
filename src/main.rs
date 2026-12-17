@@ -92,6 +92,20 @@ enum Command {
         #[arg(long, value_name = "PREFIX")]
         mesh_prefix: Option<String>,
     },
+    /// Compare a built model with the one it replaces
+    ///
+    /// Both are .rbxm or .rbxmx files holding one model. Prints each
+    /// instance, property, attribute or tag of the built model that isn't the
+    /// expected model's, within 0.001 studs, 0.1 degrees and 0.000001 for any
+    /// other number, and exits with 1 if there is any. The meshes' shapes
+    /// aren't compared, and neither are the properties of a mesh's upload.
+    Compare {
+        /// The model that is right
+        expected: PathBuf,
+
+        /// The model to check, such as one `to-model` wrote
+        built: PathBuf,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -147,6 +161,7 @@ fn main() -> ExitCode {
             meshes,
             mesh_prefix,
         } => to_model(&input, output.as_deref(), &meshes, mesh_prefix.as_deref()),
+        Command::Compare { expected, built } => compare(&expected, &built),
     };
 
     match result {
@@ -399,4 +414,56 @@ fn to_model(
         meshes.display()
     );
     Ok(())
+}
+
+fn compare(expected: &Path, built: &Path) -> anyhow::Result<()> {
+    let read =
+        |path: &Path| fs::read(path).with_context(|| format!("Failed to read {}", path.display()));
+    let comparison =
+        rbx_fbx::compare_model_files(&read(expected)?, &read(built)?).with_context(|| {
+            format!(
+                "Failed to compare {} with {}",
+                expected.display(),
+                built.display()
+            )
+        })?;
+
+    println!(
+        "compared {} instances of {} with {}: {} properties, attributes and tags",
+        comparison.instances,
+        expected.display(),
+        built.display(),
+        comparison.values
+    );
+    println!("not compared: the meshes' shapes, and the properties");
+    let mut skipped: Vec<String> = rbx_fbx::SKIPPED
+        .iter()
+        .map(|(name, reason)| format!("{name} ({reason})"))
+        .chain(
+            rbx_fbx::SKIPPED_PREFIXES
+                .iter()
+                .map(|(prefix, reason)| format!("{prefix}* ({reason})")),
+        )
+        .collect();
+    skipped.sort();
+    for line in skipped {
+        println!("  {line}");
+    }
+    let furthest = comparison.furthest;
+    println!(
+        "furthest off: {:.6} studs, {:.4} degrees, {:.7} in a number or colour",
+        furthest.position, furthest.angle, furthest.value
+    );
+    if comparison.is_match() {
+        println!("no differences past the tolerances");
+        return Ok(());
+    }
+    println!("{} differences:", comparison.differences.len());
+    for difference in &comparison.differences {
+        println!("  {difference}");
+    }
+    bail!(
+        "{} differences past the tolerances",
+        comparison.differences.len()
+    )
 }

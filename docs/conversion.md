@@ -756,6 +756,53 @@ and 5 meshes) convert with every part's centre and size within 0.00001 studs of 
 the game's `watch.fbx`, its meshes without the armature, gives the twelve parts of `watch.rbxm` at their sizes and
 places, to the 0.0001 studs that file is rounded to.
 
+### Comparing models
+
+`rbx-fbx compare <expected> <built>`, and `compare_model_files` and `compare_models` in the library, say whether a model
+rbx-fbx built is the one it replaces: Roblox's own import of the same FBX, or a model made by hand. The two are `.rbxm`
+or `.rbxmx` files of one model each, or trees `compare_models` is given the root of. The command prints what differs,
+the instance and the property with both values, and exits with 1 if anything does; the library returns the list, with
+how many instances and values it compared and the furthest any matched value was off.
+
+**Pairing.** An instance is its names from the model down, `WristDevice.WristDial` (the model itself is `model`), and
+two models hold the same instances where their paths are the same. Of instances that share a path, the first is that
+path and the next are `path#2`, `path#3`, in the order they are children. An instance in one model only is reported as
+missing or extra, and one of another class as a difference of its class, and its properties aren't compared.
+
+**What is compared.** For each pair, every property its class serializes in `rbx_reflection`'s database (the value in
+the file, or else the class's default, so a file that leaves out a default equals one that writes it), the instance's
+attributes one by one as `Attributes.<name>`, and its tags as a set. A `Ref` is the path of the instance it points at, so
+`PrimaryPart`, `Part0` and `Part1` match when they join the same parts. `WorldPivotData` is compared: rbx-fbx writes the
+model's pivot at its origin, as Roblox's import does. A model's `Name` is a property too, and rbx-fbx names
+a model after its file, so a built model is named as the one it replaces.
+
+**Tolerances.** A position or a vector (a `CFrame`'s position, a `Size`) is the same within `POSITION_TOLERANCE`, 0.001
+studs apart. An orientation is the same within `ANGLE_TOLERANCE`, 0.1 degrees of turn between the two, measured by the
+turn's sine and its cosine both, as a stored rotation is a little off square, and its cosine alone, near 1 for a small
+turn, reads that as a turn of its own. Any other float, and each channel of a colour from 0 to 1 (a `Color3uint8` is
+its byte over 255, so one compares with a `Color3`), is the same within `VALUE_TOLERANCE`, 0.000001. Everything else is
+exact.
+
+**Left out.** `SKIPPED` and `SKIPPED_PREFIXES` list each with why; the command prints them. The meshes' shapes aren't
+compared either, only the properties above.
+
+| Property | Why it is left out |
+|---|---|
+| `MeshId`, `MeshContent` | rbx-fbx writes no mesh id, and the caller gives each part its own (see MeshIds) |
+| `InitialSize` | the size of the mesh `MeshId` names, which Roblox's upload set; the caller sets it from that model (`set_initial_size`) |
+| `PhysicalConfigData`, `PhysicsData`, `InertiaMigrated`, `Unscaled*` | physics data and its migration flag, which Roblox makes from the mesh it uploads |
+| `UniqueId`, `HistoryId` | each instance's own id, never the same in two files |
+
+`WorldPivotData` was on this list while rbx-fbx wrote no pivot; it is compared now. Roblox's import writes the other
+properties of a mesh upload, such as `AeroMeshData`, `VertexCount` and `SlimHash`, at their class's default (checked on
+the game's badge model), so they compare equal and need no entry. A property rbx-fbx will one day write from its own
+data moves off this list the way the pivot did.
+
+The tests use it where a model should match: the model written and read back in each format, with and without the
+mesh ids and initial sizes a caller sets, and the posed watch against the watch at rest, which differs at the one
+joint and the three parts it moves. `RBX_FBX_REPLACED` set to an FBX makes an ignored test compare its model with the
+`.rbxm` beside it.
+
 ## Parity
 
 A KeyframeSequence turned into an FBX and back by the converter plays the same as the original, and so does an FBX
