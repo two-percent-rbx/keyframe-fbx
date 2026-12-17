@@ -1086,3 +1086,140 @@ fn a_skinned_mesh_with_facs_data_is_marked_and_kept_while_unchanged() {
     assert!(!file.is_unchanged);
     assert!(!mesh_file::read(&file.bytes).unwrap().has_facs);
 }
+
+/// The turn from `was` to `now`, in `was`'s own space: its offset and its
+/// angle in radians.
+fn turn_between(was: &CFrame, now: &CFrame) -> ([f64; 3], f64) {
+    let turn = super::model::frame_of(was)
+        .inverse()
+        .mul(&super::model::frame_of(now));
+    let rotation = &turn.rotation;
+    let trace = rotation[0][0] + rotation[1][1] + rotation[2][2];
+    (turn.position, ((trace - 1.0) / 2.0).clamp(-1.0, 1.0).acos())
+}
+
+fn cframe_named(dom: &WeakDom, root: Ref, path: &[&str], name: &str) -> CFrame {
+    let instance = super::tree_tests::child(dom, root, path);
+    match dom
+        .get_by_ref(instance)
+        .unwrap()
+        .properties
+        .get(&name.into())
+    {
+        Some(Variant::CFrame(cframe)) => *cframe,
+        other => panic!("{path:?}.{name} is {other:?}"),
+    }
+}
+
+/// That the skinned body, exported with its waist's bone and its tail's
+/// turned half a radian and no take, comes back as the posed export rule
+/// says: the waist's pose its C0's rest, the tail `Bone` at its pose, and
+/// both skins as they were, as their binds are.
+fn assert_posed(dom: &WeakDom, model: Ref, tree: Tree) {
+    let root = tree.roots()[0];
+    let waist = ["UpperTorso", "Waist"];
+    let (offset, angle) = turn_between(
+        &cframe_named(dom, model, &waist, "C0"),
+        &cframe_named(tree.dom(), root, &waist, "C0"),
+    );
+    assert!(offset.iter().all(|value| value.abs() < 1e-5), "{offset:?}");
+    assert!((angle - 0.5).abs() < 1e-4, "{angle}");
+    assert!(super::parts_tests::near(
+        &cframe_named(tree.dom(), root, &waist, "C1"),
+        &cframe_named(dom, model, &waist, "C1")
+    ));
+    let cframe_of = super::parts_tests::cframe_of;
+    for path in [&["UpperTorso"][..], &["Badge"]] {
+        assert!(
+            !super::parts_tests::near(
+                &cframe_of(tree.dom(), root, path),
+                &cframe_of(dom, model, path)
+            ),
+            "{path:?}"
+        );
+    }
+    for path in [
+        &["LowerTorso"][..],
+        &["HumanoidRootPart"],
+        &["LowerTorso", "Tail", "TailTip"],
+    ] {
+        assert!(
+            super::parts_tests::near(
+                &cframe_of(tree.dom(), root, path),
+                &cframe_of(dom, model, path)
+            ),
+            "{path:?}"
+        );
+    }
+    let held = super::model::frame_of(&cframe_of(tree.dom(), root, &["LowerTorso"]))
+        .mul(&super::model::frame_of(&cframe_named(
+            tree.dom(),
+            root,
+            &waist,
+            "C0",
+        )))
+        .mul(&super::model::frame_of(&cframe_named(tree.dom(), root, &waist, "C1")).inverse());
+    assert!(super::parts_tests::near(
+        &super::to_model::cframe(&held),
+        &cframe_of(tree.dom(), root, &["UpperTorso"])
+    ));
+    let tail = ["LowerTorso", "Tail"];
+    let (offset, angle) = turn_between(
+        &cframe_of(dom, model, &tail),
+        &cframe_of(tree.dom(), root, &tail),
+    );
+    assert!(offset.iter().all(|value| value.abs() < 1e-5), "{offset:?}");
+    assert!((angle - 0.5).abs() < 1e-4, "{angle}");
+    assert_skins(
+        dom,
+        model,
+        &assets_of_body(),
+        tree,
+        &[],
+        &["UpperTorso", "Badge", "LowerTorso"],
+    );
+}
+
+fn assets_of_body() -> Assets {
+    skinned_body().2
+}
+
+#[test]
+fn a_skinned_body_exported_posed_comes_back_as_posed_exports_do() {
+    let (dom, model, assets) = skinned_body();
+    let tree = edited(&dom, model, &assets, |nodes| {
+        for name in ["UpperTorso", "Tail"] {
+            let id = model_id(nodes, name, "LimbNode");
+            let bone = section(nodes, "Objects")
+                .iter_mut()
+                .find(|node| node.name == "Model" && id_of(node) == id)
+                .unwrap();
+            let rotation = super::tree_tests::property(bone, "Lcl Rotation");
+            let Value::F64(x) = &mut rotation.props[4] else {
+                panic!("a rotation is doubles")
+            };
+            *x += 0.5f64.to_degrees();
+        }
+    });
+    assert_posed(&dom, model, tree);
+}
+
+/// Poses the waist's bone and the tail's, half a radian each, for the
+/// export, which has no take.
+const POSED: &str = r#"
+body = bpy.data.objects["Body"]
+for name in ["UpperTorso", "Tail"]:
+    body.pose.bones[name].rotation_mode = "XYZ"
+    body.pose.bones[name].rotation_euler = (0.5, 0.0, 0.0)
+bpy.context.view_layer.update()
+"#;
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn a_skinned_body_exported_posed_from_blender_comes_back_as_posed_exports_do() {
+    let (dom, model, assets) = skinned_body();
+    let fbx = tree_to_fbx(&dom, &[model], &assets).unwrap();
+    let again = super::parts_tests::through_blender_with(&fbx, POSED);
+    let tree = fbx_to_tree(&again, &BTreeMap::new(), "unused").unwrap();
+    assert_posed(&dom, model, tree);
+}

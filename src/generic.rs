@@ -2057,7 +2057,7 @@ pub fn read(
 
     // Places, in Roblox's world: a bone's axes its own, any other node's
     // Blender's, and a part's mesh's its frame centred on its bounds.
-    let worlds: Vec<Frame> = affines
+    let mut worlds: Vec<Frame> = affines
         .iter()
         .enumerate()
         .map(|(index, affine)| {
@@ -2162,6 +2162,23 @@ pub fn read(
             })
             .collect(),
     };
+    // A skinned part rides its joint's bone, as its skin does: where the
+    // bone is off its bind, as an export made posed has it, the part and
+    // what hangs from its mesh move with the bone.
+    for (&part, &bone) in &hierarchy.skin_bone {
+        let Some(bind) = binds.get(&bone) else {
+            continue;
+        };
+        if agree_at(bind, &worlds[bone], above[bone]) {
+            continue;
+        }
+        let carry = worlds[bone].mul(&bind.inverse());
+        let mut stack = vec![part];
+        while let Some(node) = stack.pop() {
+            worlds[node] = carry.mul(&worlds[node]);
+            stack.extend(hierarchy.children[node].iter().copied());
+        }
+    }
     let value_of = |index: usize, name: &str| {
         infos[index]
             .values

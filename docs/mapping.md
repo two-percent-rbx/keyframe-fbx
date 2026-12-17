@@ -597,6 +597,10 @@ rules above, or other than them:
 - **A skinned part's joint** is found coming back by its `Part1`, the generic one: a `Motor6D`'s or a `Motor`'s whose
   bone carries no mesh. An `AnimationConstraint` that moves a skinned part, which names it only through its
   `Attachment1`, isn't found, so its frames stay generic.
+- **A skinned part rides its joint's bone.** Its mesh doesn't hang from the bone, so where the bone is off its bind, as
+  an export made posed leaves it, the part and what hangs from its mesh (a welded badge) are moved with the bone, as the
+  skin moves its vertices. The posed export rule then holds as for any joint: the pose is baked into `C0` and the parts
+  move. The skin's file is read from the mesh at its bind, so it comes back unchanged.
 - **FACS data.** A skinned mesh whose file has FACS data (a 5.00 file's FACS section or a `FACS` chunk, found by its
   header, not read) has `roblox_facs` 1 on its node. Unchanged, its file comes back with the data. Coming back as a new
   file, its geometry, weights or a bind edited, it has none, as 4.00 can't hold it, and a warning says the face's
