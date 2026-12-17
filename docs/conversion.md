@@ -561,9 +561,9 @@ same bytes), the creator `rbx-fbx` with no version (so that a release changes no
   armature object at its default axes and unit scale, which its importer undoes. It carries the clip's settings as
   custom properties (see Clip settings): `roblox_looped`, `roblox_priority`, `roblox_nlerp`, and `roblox_held` when a
   joint is held.
-- **The bones** are a `LimbNode` model each, its static `Lcl` values its rest: a root's is its joint's frame turned a
-  quarter turn about X, Roblox's Y up to Blender's Z up, and any other's is its parent's joint frame inverted times its
-  own. Every bone of each rig a pose with weight drives is in the FBX, and every bone of the rigs that rig joins on:
+- **The bones** are a `LimbNode` model each, its static `Lcl` values its rest: a root's is its joint's frame turned
+  into Blender's space, half a turn about Y and a quarter turn about X, so that Blender's `(x, y, z)` is Roblox's
+  `(-x, z, y)` as under Units and axes, and any other's is its parent's joint frame inverted times its own. Every bone of each rig a pose with weight drives is in the FBX, and every bone of the rigs that rig joins on:
   Blender's importer connects a bone to its parent where it is the parent's only child and lies along it, and a
   connected bone loses its moves. With only the driven bones and those above them, as the script exported, an
   upper-body clip has `UpperTorso` as `LowerTorso`'s only child, and Blender's round trip of five of the watch clips
@@ -596,7 +596,12 @@ Arrays over 128 bytes are zlib-compressed, as Blender's are.
 - **Against the script's FBX files**, made by Blender: all 52 have the same frame rate, last frame, custom properties
   and animated bones, and every bone's local transform and pose at every frame within 0.00007 degrees and 0.0000014
   studs. Rests differ by up to 0.00051 studs, the R15's rests above. The Rust FBX files also hold the unkeyed bones of
-  the whole rig, 0 to 15 a clip.
+  the whole rig, 0 to 15 a clip. This was measured before `to-fbx` turned its rigs half a turn (see Units and axes):
+  the root bone's rest, `HumanoidRootPart`'s, is in the file's world and now differs from the script's by that turn,
+  and no other bone's rest or curve, nor any pose, changed. That was checked on the game's 53 clips `to-fbx` takes
+  (the four `speed` clips pose bones no rig here has), by comparing the files the two versions write node by node:
+  only `HumanoidRootPart`'s `Lcl Rotation` differs, in each (no clip keys the root), and the 53 files each version
+  writes convert back to byte-identical sequences.
 - **Round trips**: all 52 clips pass both ways, and so does the fixture, at the limits above. The worst is 0.00012
   degrees and 0.0000013 studs (`dash/air`); on the way back the two sequences' poses are within 0.00003 degrees and
   the two FBX files within 0.00012 degrees and 0.0000002 studs.
@@ -653,8 +658,9 @@ The file's world is Y up already: Blender's exporter turns its objects -90 degre
 the file, whose unit is a centimetre times `UnitScaleFactor`. A stud is a Blender unit, a metre, so the file's world in
 studs is its world times `UnitScaleFactor / 100`. Roblox's world is that turned half a turn about Y, so that what faces
 Blender's front view (Blender's -Y, the file's +Z) faces Roblox's front (-Z): Blender's `(x, y, z)` is Roblox's
-`(-x, z, y)`. That is how Roblox's own FBX import places the game's watch and its forms; `to-fbx` leaves out the half
-turn (see Open questions). The skeleton is the same either way, as a pose is a bone's motion against its own rest.
+`(-x, z, y)`. That is how Roblox's own FBX import places the game's watch and its forms, and `to-fbx` turns its rigs
+the same way, so a clip's rig and a model face the same way in Blender. Only a root bone's rest and curves change with
+the turn, as they are in the file's world; a pose is a bone's motion against its own rest, so the clip is the same.
 
 Each object's frame in Roblox's world leaves its scale out: its rotation is its world matrix with its columns made unit
 and square, by Gram-Schmidt. A bone's axes are its own, as Pose has them, so a joint's frame is its bone's rest frame
@@ -1166,11 +1172,6 @@ Both clips have `Loop` false and `Priority` `Action3`.
 - **PreRotation, PostRotation, pivots, offsets, scale, cubic curves, rotation orders other than XYZ.** Written from the
   FBX documentation and Blender's importer, but nothing in the fixture uses them: Blender's exporter writes none. Test
   them on an FBX from Maya or MotionBuilder before trusting them.
-- **The half turn between `to-fbx` and `to-model`.** `to-model` turns the file's world half a turn about Y into
-  Roblox's, as Roblox's import places the game's watch and forms, and `to-fbx` writes Roblox's world as the file's
-  without it. A rig exported by `to-fbx` and built again by `to-model` comes back turned half a turn, with its joints'
-  `C0` and `C1` turned with it; its animations are the same. Whether `to-fbx` should turn its rigs to match isn't
-  decided.
 - **A model's meshes uploaded by Roblox.** `to-model`'s parts are turned as their Blender objects are, with each mesh
   in its part's axes. Whether a mesh Roblox makes from an upload of a turned object is in the object's axes or the
   world's isn't measured: the game's watch and forms turn none of theirs. Where it is in the world's, an uploaded mesh

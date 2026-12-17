@@ -1550,12 +1550,12 @@ Each applies to an FBX with a node that has `roblox_class`; an FBX with none con
   in the file's world, turn half a turn about the file's Y; a bone under another is in its parent's frame, and its rest
   and curves don't change (read, `export.rs`). A pose is a bone's motion against its own rest, so the clip a file plays
   doesn't change: `fbx_to_keyframe_sequence` gives the same sequence from a file `to-fbx` writes now and one it wrote
-  before, and the game's clips, baked by Blender and not by `to-fbx`, convert as they did (inferred, from the clip
-  rules; to check when built). A rig exported by `to-fbx` and built again by `to-model` no longer comes back turned
-  half a turn. The tests that compare poses (`to_fbx_tests.rs`, the round trips) are unchanged; the comparison of
-  `to-fbx`'s files with the script's in [`conversion.md`](conversion.md) (`to-fbx` measured) compares rests in the
-  world, and is turned with them or measured against the turned script files (inferred). `conversion.md`'s Units and
-  axes and its open question on the half turn are rewritten when this is built, in slice 5.
+  before, and the game's clips, baked by Blender and not by `to-fbx`, convert as they did (checked when built, in
+  slice 5: on the game's clips the two versions' files differ only in the root bone's `Lcl Rotation`, and convert
+  back to byte-identical sequences; the clips themselves convert byte for byte as before). A rig exported by `to-fbx`
+  and built again by `to-model` no longer comes back turned half a turn. The tests that compare poses
+  (`to_fbx_tests.rs`, the round trips) are unchanged; [`conversion.md`](conversion.md)'s `to-fbx` measured says
+  which of its numbers were measured before the turn, and its Units and axes and open questions are rewritten.
 
 ## Slices
 

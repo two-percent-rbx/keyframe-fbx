@@ -18,11 +18,13 @@ use anyhow::{Context, bail};
 use rbx_dom_weak::{Instance, WeakDom, types::Ref};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// The turn from Roblox's space, Y up, to Blender's, Z up: a quarter turn
-/// about X. A bone's rest in the armature is its joint's frame turned by it,
-/// as Blender's armature has the R15's bones, so that the FBX imports into
-/// Blender with its armature upright.
-pub const QUARTER_TURN: Mat3 = [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]];
+/// The turn from Roblox's space, Y up, to Blender's, Z up: half a turn about
+/// Y and then a quarter turn about X, so that Blender's `(x, y, z)` is
+/// Roblox's `(-x, z, y)`, as `to-model` and the tree's export have it. A root
+/// bone's rest in the armature is its joint's frame turned by it, so that the
+/// FBX imports into Blender with its armature upright and facing Blender's
+/// front, as a model does (`docs/mapping.md`, Changes to the rules today).
+pub const ROBLOX_TO_BLENDER: Mat3 = [[-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]];
 
 /// `child` hangs from `parent`, by a joint or held to it by a weld.
 #[derive(Clone, Copy)]
@@ -423,13 +425,13 @@ impl Skeleton {
     }
 
     /// A bone's rest against its parent bone, or for a root against the
-    /// armature: its joint's frame turned a quarter about X.
+    /// armature: its joint's frame turned into Blender's space.
     pub fn rest(&self, bone: usize) -> Frame {
         let frame = &self.bones[bone].frame;
         match self.bones[bone].parent {
             Some(parent) => self.bones[parent].frame.inverse().mul(frame),
             None => Frame {
-                rotation: QUARTER_TURN,
+                rotation: ROBLOX_TO_BLENDER,
                 position: [0.0; 3],
             }
             .mul(frame),
