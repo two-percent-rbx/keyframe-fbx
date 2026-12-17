@@ -1,0 +1,572 @@
+# Roblox and FBX: the mapping
+
+What rbx-fbx is for: a Roblox instance tree in, an FBX scene out, and back, with nothing a Roblox instance carries left
+behind. This is a design. Apart from the rows marked as built today, none of it is code yet.
+
+The rules in [`conversion.md`](conversion.md) are the parts of this that exist: KeyframeSequence to FBX and back (the
+clip rules) and FBX to model (Models). This document builds on them. Where it changes one of their rules it says so,
+under Changes to the rules today.
+
+Words used here:
+
+- **Tree**: the instances converted, one root or several, with everything under them.
+- **Node**: an FBX object that stands for one instance: a `Model` node (`Null`, `Mesh` or `LimbNode`), or a `Material`.
+- **Custom property**: a `Properties70` entry whose flags hold `U`, as Blender writes one with `use_custom_props`.
+- **Generic layer**: every instance as a node with all its properties as custom properties.
+- **Native layer**: the FBX form Blender can show and edit (a mesh, a bone, a material, an animation take), for the
+  classes that have one.
+
+## Summary
+
+| Roblox | FBX | Back in Roblox | Today |
+|---|---|---|---|
+| any instance | a node; an empty (`Null`) when its class has no native form; `roblox_class`, `roblox_name` and every property as custom properties | the same instance | no |
+| `Model`, `Folder` | an empty; a `Model` at its pivot | the same | `to-model` makes the `Model` |
+| `MeshPart` | a mesh, from the mesh file the caller supplies for its `MeshContent` | `MeshPart`, a new `.mesh` file, no `MeshId` | `to-model` |
+| `Part` (`Block`, `Ball`, `Cylinder`, `Wedge`, `CornerWedge`), `WedgePart`, `CornerWedgePart`, `TrussPart` | a generated mesh, `roblox_class` and `Shape` | the class, sized from the mesh's bounds, its geometry ignored; a `MeshPart` once `roblox_class` is deleted | no |
+| `UnionOperation`, `NegateOperation` | a mesh, from the mesh file the caller supplies | a `MeshPart`, with a warning: Roblox can't rebuild a union | no |
+| `Motor6D`, `AnimationConstraint` | a bone, its part's mesh parented to it | the joint, `C0` and `C1` from the bone's rest | `to-model` (Motor6D), `to-fbx` |
+| `Weld`, `WeldConstraint` | the welded part's mesh parented to the other's, and an empty for the weld | the joint | `to-model` (Weld) |
+| `Attachment` | an empty under its part's mesh | `Attachment` | `to-model` |
+| `Bone` | a bone | `Bone` | no |
+| skinned `MeshPart` | refused | | refused |
+| `KeyframeSequence` | an animation take on the bones, named after it, and an empty for its settings | `KeyframeSequence` | `to-fbx`, `to-keyframes` |
+| `SurfaceAppearance` | the part's FBX material: an image for each of `ColorMap`, `NormalMap`, `RoughnessMap`, `MetalnessMap`; alpha by `AlphaMode` | `SurfaceAppearance`, image files, no ids | no |
+| part `Color`, `Transparency`, `TextureContent` | the part's material: its colour, alpha and base colour image | the same | `to-model` (`Color`) |
+| `Material`, `MaterialVariant` | custom properties (a name) | the same | `to-model` (`Material`) |
+| `Decal`, `Texture` | an empty with custom properties | the same | no |
+| `Humanoid`, scripts, values, lights, sounds, and every other class | an empty with custom properties | the same | no |
+| attributes | a custom property each | attributes | `to-model` |
+| tags | `roblox_tags` | tags | no |
+
+## The generic layer
+
+Every instance of the tree becomes a node. An instance whose class has a native form becomes that form (see The native
+layer); any other is an empty. Each node carries:
+
+| Custom property | Holds | Written |
+|---|---|---|
+| `roblox_class` | the `ClassName` | always |
+| `roblox_name` | the instance's `Name` | when Blender would change the node's name (see Names) |
+| `roblox_parent` | the path of the instance's parent (see Refs) | when the parent isn't the instance of the node's FBX parent |
+| `roblox_order` | the instance's place among its siblings, from 0 | when siblings sorted by name bytes would be in another order |
+| `roblox_tags` | the instance's tags (see Tags) | when it has any |
+| `roblox_types` | the types of the custom properties whose type the rules below can't tell (see Types) | when one needs it |
+| `roblox_attributes` | the attributes that can't be custom properties of their own (see Attributes) | when one can't |
+| one per property | a property's value, named after the property | for each property whose value isn't its class's default |
+| one per attribute | an attribute's value, named after the attribute | for each attribute |
+
+So nothing is dropped: an instance with no native form is still a node, and whatever a native form can't hold is still a
+custom property on the node.
+
+A property is every property the instance holds in the `WeakDom` that `rbx_binary` or `rbx_xml` read, under its
+canonical name (`Color`, not `Color3uint8`; `Size`, not `size`). That is every serialised property in the file,
+including those scripts can't read, such as `MeshPart.PhysicsData`, and properties the reflection database doesn't
+know, which a file from a newer Roblox can hold. `Script.Source` is a property like any other, a `String`.
+
+A property whose value is its class's default in the reflection database (`default_properties`) isn't written. Decision:
+a `MeshPart` holds about 70 properties, and writing only the changed ones keeps Blender's custom property panel to what
+the instance sets; a property left out comes back as the default, which is what Roblox loads for one missing from a
+file. A property the database has no default for is always written.
+
+Custom properties are written sorted by name, bytes compared, so the same tree gives the same bytes (see
+[`conversion.md`](conversion.md), The same bytes every time).
+
+### Coverage
+
+`rbx_types` 3.1.0, which `rbx_dom_weak` 4.2.0 uses (the versions in `Cargo.lock`), has 41 variants in `Variant`:
+Axes, BinaryString, Bool, BrickColor, CFrame, Color3, Color3uint8, ColorSequence, ContentId, Enum, Faces, Float32,
+Float64, Int32, Int64, NumberRange, NumberSequence, PhysicalProperties, Ray, Rect, Ref, Region3, Region3int16,
+SharedString, String, UDim, UDim2, Vector2, Vector2int16, Vector3, Vector3int16, OptionalCFrame, Tags, Attributes,
+Font, UniqueId, MaterialColors, SecurityCapabilities, EnumItem, Content and NetAssetRef. The table under Encodings has a
+row for each of the 41.
+
+The reflection database in `Cargo.lock`, `rbx_reflection_database` 3.0.0 (Roblox version 728), counted with a program
+that reads `get_bundled()` and isn't in the repository:
+
+- 892 classes: 322 services, 536 not creatable, 348 creatable and no service. 394 classes declare a serialised
+  property of their own.
+- 2,593 serialised properties: canonical properties whose serialisation is `Serializes` (2,567) or `SerializesAs`
+  (26). The rest are 1,236 that don't serialise, 65 that migrate to another and 42 aliases, none of which is in a file
+  as itself.
+- The 2,593 have 36 types: 35 of the variants and `Enum`. By type: Bool 617, Float32 565, Enum 365 (of 250 of the 596
+  enums), String 168, Ref 128, Vector3 121, Int32 103, Color3 82, Int64 81, CFrame 66, Content 66, BinaryString 46,
+  Vector2 32, Float64 29, NumberRange 22, UDim2 18, ContentId 14, SharedString 13, UDim 12, BrickColor 8, Font 8,
+  NumberSequence 7, ColorSequence 4, Attributes 2, PhysicalProperties 2, Rect 2, UniqueId 2, Vector3int16 2, and one
+  each of Axes, Faces, MaterialColors, NetAssetRef, OptionalCFrame, Ray, SecurityCapabilities and Tags.
+- Five variants are the type of no declared property: Color3uint8, EnumItem, Region3, Region3int16 and Vector2int16.
+  They are covered still: `rbx_binary` stores `BasePart.Color` as a `Color3uint8` (it is serialised as one), EnumItem is
+  an attribute's type, and a property the database doesn't know can be any type.
+- The longest serialised property name is 54 bytes (`AreConstraintTorquesShownForSelectedOrHoveredInstances`, of
+  `PhysicsSettings`), under Blender's 63 (see The Blender round trip), so every property can be a custom property of
+  its own name.
+
+`Variant` is `non_exhaustive`. A variant added after 3.1.0 is an error that names its type, never a property left out.
+
+### Custom property types
+
+Blender keeps four custom property types through an import and an export (see The Blender round trip): `KString`,
+`int` (32 bits), `double` and `Vector` (three doubles). It writes a bool as an `int`, a colour as a `Vector`, an array
+of any other length as a `KString` of Python's text of it (`"[1.0, 2.0]"`), an array of three integers not at all (its
+exporter stops), and a group as a `KString` of no use. So the generic layer writes those four types only. Decision:
+whatever is written survives Blender as written; a value in another type would come back as Python text or not at all.
+
+A property's type isn't written beside it: it is the reflection database's type for the class and the name, and the
+reader turns the custom property back into that type. Only a value whose type that can't give is listed in
+`roblox_types` (see Types).
+
+### Encodings
+
+Numbers in a `KString` are written as the shortest decimal that reads back to the same float (`f32` for a 32-bit value,
+`f64` for a 64-bit one), with `inf`, `-inf` and `nan` spelled so, separated by one space. A list in a `KString` is
+items split by `,`, an item's fields split by `;`, and `\`, `,` and `;` in a field written `\\`, `\,` and `\;`.
+Base64 is the standard alphabet, padded. Vectors and CFrames are in Roblox's own axes, as stored: the generic layer
+holds values, not places in the scene, so nothing is turned (see Changes to the rules today).
+
+| Variant | FBX type | Written | Read back |
+|---|---|---|---|
+| Axes | `KString` | the list of `X`, `Y`, `Z` it holds (`"X,Z"`), empty for none | the same |
+| BinaryString | `KString` | base64 | base64; Blender reads a `KString` as UTF-8 and replaces what isn't, so bytes are never written as they are |
+| Bool | `int` | 0 or 1 | 0 or 1, or `"false"` or `"true"`, as today |
+| BrickColor | `int` | its number (`194`) | a number, or a name such as `"Medium stone grey"` |
+| CFrame | `KString` | 12 numbers, `x y z r00 r01 r02 r10 r11 r12 r20 r21 r22` | the same; an error if the matrix isn't a rotation within float32 noise |
+| Color3 | `ColorRGB` | the three numbers, as stored (not taken from linear) | `ColorRGB` or `Vector` (Blender writes a colour back as one) |
+| Color3uint8 | `ColorRGB` | each channel over 255 | each times 255, rounded; an error past 0 to 255 |
+| ColorSequence | `KString` | `time r g b 0` for each keypoint, as `rbx_xml` writes it | the same |
+| Content | `KString` | empty for none, the URI for a URI, `ref:` and a path for an object (see Refs) | the same |
+| ContentId | `KString` | the URI | the same |
+| Enum | `KString` | the item's name (`"Neon"`), or its value where the database has no name for it | a name, or a whole number as the value, as today |
+| EnumItem | `KString` | `Type.Item` (`"Material.Neon"`), or `Type.value` | the same |
+| Faces | `KString` | the list of `Right`, `Top`, `Back`, `Left`, `Bottom`, `Front` it holds | the same |
+| Float32 | `double` | the value, widened | the nearest float32, which is the value |
+| Float64 | `double` | the value | the value |
+| Int32 | `int` | the value | the value |
+| Int64 | `KString` | the decimal | a decimal, or an `int`; Blender can't hold an integer past 32 bits |
+| NumberRange | `KString` | `min max` | the same |
+| NumberSequence | `KString` | `time value envelope` for each keypoint | the same |
+| PhysicalProperties | `KString` | `Default`, or `density friction elasticity frictionWeight elasticityWeight acousticAbsorption` | the same; five numbers are an older file's, with `acousticAbsorption` its default |
+| Ray | `KString` | `ox oy oz dx dy dz` | the same |
+| Rect | `KString` | `minX minY maxX maxY` | the same |
+| Ref | `KString` | a path (see Refs), empty for none | the instance at the path |
+| Region3 | `KString` | `minX minY minZ maxX maxY maxZ` | the same |
+| Region3int16 | `KString` | the same, whole numbers | the same; an error past 16 bits |
+| SharedString | `KString` | base64 | base64 |
+| String | `KString` | the string, as UTF-8; NUL, tabs and newlines kept | the same |
+| UDim | `KString` | `scale offset` | the same |
+| UDim2 | `KString` | `xScale xOffset yScale yOffset` | the same |
+| Vector2 | `KString` | `x y` | the same; Blender writes an array of two back as text, so it isn't one |
+| Vector2int16 | `KString` | `x y`, whole numbers | the same |
+| Vector3 | `Vector` | `x y z` | the same |
+| Vector3int16 | `Vector` | `x y z`, whole numbers | the same; an error if not whole or past 16 bits |
+| OptionalCFrame | `KString` | empty for none, or as CFrame | the same |
+| Tags | `roblox_tags` | see Tags | |
+| Attributes | a custom property each | see Attributes | |
+| Font | `KString` | one item of fields `family;weight;style`, and `;cachedFaceId` where it has one; the weight and style by name (`Bold`, `Italic`) | the same |
+| UniqueId | `KString` | 32 hex digits, as `rbx_types` writes it | the same |
+| MaterialColors | `KString` | base64 of the 69 bytes `MaterialColors::encode` writes | the same. Decision: one property, `Terrain.MaterialColors`, and never edited in Blender |
+| SecurityCapabilities | `KString` | the decimal of its 64 bits | the same |
+| NetAssetRef | `KString` | base64 of its bytes | the same |
+
+A `KString` has no length limit that matters: Blender kept one of 5,400,000 bytes (see The Blender round trip). A
+union's `MeshData2`, a large `SharedString`, makes the FBX that much bigger.
+
+### Types
+
+`roblox_types` is today's `name: Type` list, split by commas (see [`conversion.md`](conversion.md), Properties and
+attributes). It names the type of each custom property whose type its FBX type, its name and the database don't give:
+
+- an attribute of any type but the one the rules today read it as;
+- a property the database doesn't know for the class, such as one from a newer Roblox;
+- every property of a class the database doesn't know.
+
+The types are the `Variant` names (`Int64`, `CFrame`, `UDim2`), with today's `bool`, `number`, `string`, `Vector3` and
+`Color3` kept: `bool` is `Bool`, `number` is `Float64` and `string` is `String`. A name in the list that is no custom
+property is an error, as today.
+
+### Names
+
+A node is named after its instance. An FBX name can't hold the bytes `\x00\x01`, which part a node's name from its
+class, so a NUL in a Roblox name is written as `_` in the node's name. Blender changes names on import (see The Blender
+round trip): it adds `.001` to a name an object, material or bone of the same armature already has, cuts a bone's at 63
+bytes, and its FBX importer cuts any name past 63 bytes to 55 bytes, `_` and seven hex digits of its SHA-1. So
+`roblox_name` holds the true name where Blender would change it: where another node of its kind in the file has the same
+name, where it is longer than 63 bytes, where it ends in `.` and three digits, or where it holds a NUL.
+
+Coming back, a node's name is its instance's, unless it has `roblox_name` and its name is one Blender made of that:
+`roblox_name` itself, it with `.` and three or more digits, its first 255 bytes, or its first 63 bytes, or the 55-byte
+form above. Then the instance is named `roblox_name`. Any other name is a rename in Blender, and wins. Decision: a
+rename made in Blender takes effect, and a name Blender made doesn't.
+
+### Refs
+
+A Ref is a path. It starts from the parent of the tree's roots, so its first segment is a root's name, and its
+segments are names split by `/`. In a segment, `\`, `/` and `#` are written `\\`, `\/` and `\#`. Where more than one
+sibling has the name, the segment is the name, `#` and the instance's place among the siblings of that name, from 1, in
+child order: `Body/Handle#2`. An empty string is no Ref.
+
+A Ref to an instance outside the tree, which a caller converting part of a place can have, is the path from the
+`DataModel`, starting with `/` (`/Workspace/Map/Door`), and is named in a warning. Coming back, the library resolves
+paths within the tree it builds. A path it can't resolve, an outside one included, leaves the property empty, and the
+library reports each such property with its instance and path to the caller, which can resolve it in the place it
+writes the tree into.
+
+The tree is built first and the Refs resolved after it, against the names and the places as they come back. So a Ref
+to an instance renamed or moved in Blender doesn't resolve (see What can't round-trip).
+
+`Content` that holds an object, an `EditableImage` or `EditableMesh`, is `ref:` and its path.
+
+### Tags
+
+`roblox_tags` is the instance's tags as a list (see Encodings): `"Enemy,Fire\, Ice,Boss Room"` is the three tags
+`Enemy`, `Fire, Ice` and `Boss Room`. Spaces are kept as they are. Roblox doesn't stop a tag holding a comma, so the
+list escapes one, and a tag can't hold a NUL, which `rbx_types` stores them split by.
+
+### Attributes
+
+Each attribute is a custom property named after it, as today, and `roblox_types` names the type of any the rules today
+would read as another. An attribute's string is a `BinaryString` in `rbx_types`, as the file stores it: it is written as
+its text where that is UTF-8, as a game sets it, and as base64 with the type `BinaryString` otherwise.
+
+An attribute that can't be a custom property of its own name goes into `roblox_attributes`, a list of items
+`name;Type;value`, the value encoded as its type's row of Encodings says: one named after a property of its class, one
+whose name starts with `roblox_`, and one past 63 bytes, which Blender can't name a custom property (Roblox allows 100).
+
+### Parents and order
+
+A node's FBX parent is the node of its instance's parent, except where the native layer puts it elsewhere: a part's
+mesh hangs from the bone or the part it is jointed to (see Joints). Where the FBX parent isn't the instance's parent,
+`roblox_parent` is the parent's path. Coming back, an instance's parent is `roblox_parent` where the node has it and it
+resolves, and otherwise the instance of the nearest FBX ancestor that is one, as today. A node of no instance, which
+has `roblox_class` set to the empty string, is a container only: an armature above bones that no instance stands for.
+
+Siblings come back sorted by `roblox_order`, then by name bytes, as the converter sorts everything today.
+
+## The native layer
+
+A class with a native form is written as that form, and the generic layer carries the rest of the instance on the same
+node. Coming back, each property the native form holds is read from it, and checked against the generic value (see
+Conflicts). Where a native form can't be built, as for a `Motor6D` whose `Part1` is outside the tree, the instance is a
+generic empty, with every property, and a warning says why.
+
+Axes and units are those of Models in [`conversion.md`](conversion.md) (Units and axes): a stud is a Blender unit, and
+Blender's `(x, y, z)` is Roblox's `(-x, z, y)`. A node's transform is its instance's place where the instance has one,
+and its FBX parent's (an identity local transform) where it has none.
+
+### Parts
+
+A part is a mesh node, at its `CFrame`, with its geometry centred on it and filling its `Size`, as `to-model` reads one
+back.
+
+- **`MeshPart`**: the mesh file the caller supplies for its `MeshContent` (see Assets and ids), scaled on each axis by
+  `Size` over `InitialSize` and centred on its bounds. Without a file it is a box of its `Size`, and a warning says
+  which id was missing.
+- **`Part`, `WedgePart`, `CornerWedgePart`, `TrussPart`**: a mesh the library generates for the shape, filling `Size`:
+  `Block` a box; `Ball` a sphere of 32 segments and 16 rings; `Cylinder` a 32-sided cylinder along X; `Wedge` and
+  `WedgePart` a box whose top face is cut from the top back edge to the bottom front edge, as Roblox draws one;
+  `CornerWedge` and `CornerWedgePart` the corner wedge Roblox draws; `TrussPart` a box. The node carries
+  `roblox_class` and, for a `Part`, `Shape`. Decision: a shape that doesn't fill its `Size` (a cylinder with Y and Z
+  apart, a ball not round) is stretched to fill it, so the bounds give the `Size` back; Blender then shows it a little
+  unlike Roblox.
+
+  Coming back, a mesh with `roblox_class` set to one of these is that class, its `CFrame` and `Size` from the mesh's
+  frame and bounds, and its geometry ignored, with a warning if it changed (see Assets and ids, Mesh hashes). Delete
+  `roblox_class` in Blender to make it a `MeshPart` of that geometry.
+- **`UnionOperation`, `NegateOperation`**: the mesh file the caller supplies for the union, keyed by the instance's path
+  (a union made in the place has no id; one published has `AssetId`). Coming back it is a `MeshPart` of the geometry,
+  with a warning: Roblox can't rebuild a union from a mesh. The union's own properties a `MeshPart` doesn't have
+  (`ChildData2`, `MeshData2`, `AssetId`, `SolidMeshHolder` and the rest) are named in the warning and left out.
+- **Skinned meshes** (`MeshPart.HasSkinnedMesh`) are refused, as today. Full support would need: reading a skinned
+  `.mesh` (version 4.00 and up: its bone list, its subsets of up to 26 bones, four weights a vertex) on the way out and
+  writing one on the way in; an FBX `Skin` deformer with a `Cluster` per bone, its `Transform` and `TransformLink`, and
+  the `BindPose`; `Bone` instances under the root part from the `LimbNode`s instead of `Motor6D`s; and `HasSkinnedMesh`
+  and `JointOffset` from them. `to-model`'s rest rule (see [`conversion.md`](conversion.md), Rest) already reads a
+  `BindPose`.
+
+A part's look is its FBX material (see Materials).
+
+A mesh hangs from another mesh only where a weld joins them, as today, so a part whose parent is a part it isn't
+welded to is under the node of its nearest ancestor that is no part, with `roblox_parent`.
+
+### Joints
+
+The FBX hierarchy of parts is their joints', as `to-model` reads it: a part's mesh hangs from what it is jointed to, so
+moving a part in Blender moves what is jointed to it, as in Roblox. The parts of an assembly are walked from its root,
+the `Model`'s `PrimaryPart` where it is in the assembly and otherwise the first part by path, and each joint that
+reaches a part not yet reached is its native form; any other joint, as a second weld on a part, is a generic empty.
+
+- **`Motor6D`, `AnimationConstraint`**: a bone (`LimbNode`) named after the part it moves, under the bone of the part
+  it hangs from, at the joint's frame, its rest; the moved part's mesh is parented to it. That is the convention of
+  [`conversion.md`](conversion.md) (The convention the FBX follows, and Rigs under KeyframeSequence to FBX): a pose's
+  name is its bone's, so animations play. The bone's custom properties are the joint's: `roblox_class`, its own name
+  in `roblox_name` (the bone has its part's, `RightUpperArm` for `RightShoulder`), and its other properties. An
+  assembly's bones are under an armature, a `Null`: the node of the `Model` the assembly is in, or a container with
+  `roblox_class` empty where that `Model` has more than one assembly.
+- **`Weld`, `WeldConstraint`**: the moved part's mesh parented to the other's, holding it where it is, and an empty
+  for the weld under the moved part's mesh, with its class and properties, so its name, attributes and the like come
+  back. Coming back, a mesh under a mesh is a `Weld` as today, and the weld empty under it, where there is one, gives
+  it its class and properties.
+
+Coming back, `C0` and `C1`, `Part0` and `Part1` are read from the native form (see Conflicts). A joint's empty whose
+parts are no longer parented so in Blender is the joint its generic properties say, with a warning: Roblox will pull the
+parts back together.
+
+### Attachments and bones
+
+- **`Attachment`**: an empty under its part's mesh at its `CFrame`, as today.
+- **`Bone`**: a bone under its parent's bone, or under an armature at its part, at its `CFrame`, with `roblox_class`
+  `Bone`. Coming back, a bone with `roblox_class` `Bone` is a `Bone`, and a bone that carries a mesh and no class is a
+  `Motor6D`, as today.
+
+### Models and folders
+
+A `Model` is an empty at its `WorldPivotData`, or at the origin where it has none, so moving it in Blender moves what
+is under it. A `Folder` and every other class with no place is an empty at its FBX parent's place.
+
+### Animations
+
+A `KeyframeSequence` is an animation take (an `AnimationStack`) named after it, on the bones of the assembly it is in
+or, for one under no assembly, as Studio's `AnimSaves` keeps them under a rig's `Model`, of the nearest `Model` above
+it that has one. Its keys follow the clip rules of [`conversion.md`](conversion.md) (KeyframeSequence to FBX, and back
+under the rest of that document): frame 0 rest, the frame rate, the fit. A model may hold several, and each is a take.
+
+Its `Keyframe` and `Pose` children are the take, not nodes. The `KeyframeSequence` is also an empty, under the node of
+its parent, carrying its properties (`Loop`, `Priority`, `AuthoredHipHeight` and the rest) and the settings of
+[`conversion.md`](conversion.md) (Clip settings) that are a clip's alone: `roblox_nlerp` and `roblox_held`. What the
+take can't hold goes on it too:
+
+| Custom property | Holds |
+|---|---|
+| `roblox_markers` | each `KeyframeMarker`: `time;name;value` items (see Encodings) |
+| `roblox_keyframe_names` | each `Keyframe` not named `Keyframe`: `time;name` items |
+
+Coming back, a take is the `KeyframeSequence` whose empty has its name: Blender's importer names an action
+`<object>|<take>` and its exporter writes the take as `<object>|<action>`, so the name grows a prefix each trip (see The
+Blender round trip), and the name used is the take's after its last `|`, matched against the last `|`-segment of each
+`KeyframeSequence` empty's true name. A take with no empty is a `KeyframeSequence` under the tree's root, with the clip
+settings of the armature as today. An FBX of one take and no instances is a clip file, and converts as today.
+
+Where a `KeyframeSequence` can't be a take, as when its poses name no bone of the tree or one has a weight other than
+0 and 1, it and its `Keyframe`s, `Pose`s and markers are generic empties, every one, with a warning. A
+`NumberPose` (a face's FACS value) has no bone, so a sequence with one is generic too.
+
+### Materials
+
+An FBX `Material` is either an instance's node or a part's look.
+
+- **`SurfaceAppearance`**: the `Material` on its part's mesh, named after it, carrying its `roblox_class` and generic
+  properties. Its maps are images (see Assets and ids), on the connections Blender's exporter and importer use for a
+  Principled BSDF:
+
+  | `SurfaceAppearance` | FBX `Material` property | Blender |
+  |---|---|---|
+  | `ColorMapContent` | `DiffuseColor` | Base Color |
+  | `ColorMapContent`'s alpha, where `AlphaMode` is `Transparency` | `TransparencyFactor` | Alpha |
+  | `NormalMapContent` | `NormalMap` | a Normal Map node into Normal |
+  | `RoughnessMapContent` | `ShininessExponent` | Roughness, as it is |
+  | `MetalnessMapContent` | `ReflectionFactor` | Metallic, as it is |
+  | `EmissiveMaskContent`, `EmissiveStrength`, `EmissiveTint` | `EmissiveFactor`, `EmissiveColor` | Emission Strength and Color |
+
+  `DiffuseColor`'s value is the part's `Color`, shown where the image is removed. `AlphaMode` `Overlay` and `TintMask`,
+  `Color` (the tint) and `ResampleMode` have no form in Blender and stay generic. Coming back, the part's `Color` is
+  never read from a `SurfaceAppearance`'s material.
+- **A part's look**: a `Material` with no `roblox_class`, holding the part's `Color` as `DiffuseColor` (linear, as
+  today), its `Transparency` as `TransparencyFactor`, and its `TextureContent` image, for a `MeshPart` with no
+  `SurfaceAppearance`, on `DiffuseColor`. Parts with the same `Color`, `Transparency`, `Material`, `MaterialVariant`
+  and image share one, named after the material and the colour (`Plastic #A3A2A5`). Decision: one look is one
+  material in Blender, so recolouring it recolours every part that has it, as a creator expects of a palette.
+
+A `MeshPart` with a `SurfaceAppearance` has it as its material and no look: Roblox draws the `SurfaceAppearance` over
+`TextureContent`, which stays generic.
+
+`Material` (the enum) and `MaterialVariant` (a name; the variant itself lives in `MaterialService`) are generic
+properties. A `MaterialVariant` instance in the tree is a generic empty: its maps tile by `StudsPerTile` over the part,
+not by its UVs, which an FBX material can't say.
+
+`Decal` and `Texture` have no FBX form: an image on a face, not a material on UVs. Each is a generic empty under its
+part, and its images stay ids, with no file asked for.
+
+## Assets and ids
+
+The library never uploads and never downloads.
+
+**Out.** The library lists the assets the tree's native forms need: each `MeshContent` of a `MeshPart` (a mesh), each
+union (a mesh, by its path), each `TextureContent` of a `MeshPart` with no `SurfaceAppearance` and each map of a
+`SurfaceAppearance` (an image). Each entry names the URI or path and the instances and properties that use it. The
+caller (asphalt, a Studio plugin) fetches what it can and hands the library the bytes for each. A mesh is a Roblox
+`.mesh` file; an image is a PNG, JPEG, TGA or BMP, embedded as it is given. An asset the caller doesn't give is left out
+of the native form with a warning, and its URI stays in the generic layer, so nothing is lost.
+
+Images are embedded in the FBX, in the `Video` node's `Content`. Decision: the FBX moves and imports as one file;
+Blender imports an embedded image packed and exports it embedded again with `embed_textures`, byte for byte, and a file
+beside the FBX would carry a path, which Blender writes absolute (`FileName`, the user's folder in it) as well as
+relative. The library writes no `FileName`, only a `RelativeFilename` of the image's name. Coming back, it reads an
+image from `Content`, or else from `RelativeFilename` beside the FBX (Blender's export without `embed_textures` puts
+them in `<file>.fbm/`), which the library lists for the caller to read. Two `Video`s of one file, which Blender writes
+when one image is on two channels, share the bytes of whichever has them.
+
+**In.** The library writes the instances with no id where the FBX holds the asset, and the files beside them: a `.mesh`
+for each `MeshPart`, and each part that comes back as one (version 2.00, as today), and each image as its bytes, named
+after the instance's path, the property and the format (`Body/Handle.mesh`,
+`Body/Handle/SurfaceAppearance.ColorMap.png`). For each file it reports the instance, the property and the id the
+generic layer carried, if any, so the caller can keep that id for a file it already has, as asphalt keys its uploads by
+what a file holds, and fills every id, as `set_mesh_id` does today. A content property whose asset isn't in the FBX
+keeps the generic URI. Decision: a missing image is more often one the caller didn't supply than one removed in Blender;
+to remove one, delete the property too.
+
+**Mesh hashes.** A mesh made from the caller's file isn't the `.mesh` the library writes back, so the caller can't
+tell by its bytes that it is the same. The library writes, on each mesh node, `roblox_mesh_hash`: the SHA-256 of the
+`.mesh` it would build from that node's geometry. Coming back, a part whose geometry gives the same hash is reported
+unchanged, with the id it had, and its `InitialSize` kept. In the probes below, Blender exported the geometry it had
+imported with every array the same, so an unedited mesh keeps its hash; that wasn't tried on an FBX the library wrote.
+
+## The Blender round trip
+
+Blender 5.3.1, run headless (`--background --factory-startup --disable-autoexec --python-exit-code 1`) on scratch
+files, importing and exporting with `use_custom_props` on. **Run** marks what was run and checked; **read** what was
+read in the importer and exporter's code (`io_scene_fbx`, `export_fbx_bin.py`'s `fbx_data_element_custom_properties`
+and `import_fbx.py`'s `blen_read_custom_properties`) and not run.
+
+**Names.**
+
+- Run: two FBX objects of one name import as `AAAA` and `AAAA.001`; two bones of one name in an armature are `Handle`
+  and `Handle.001`.
+- Run: an object's name holds up to 255 bytes in Blender (a 300-byte name was cut to 255), but the FBX importer cuts a
+  name past 63 bytes to 55 bytes, `_` and seven hex digits of its SHA-1: a 70-byte name came back as 63 bytes, and 40
+  `é`s (80 bytes) as 27 of them and `_bf062a6`. The exporter writes the whole name.
+- Run: a bone's name is cut to 63 bytes in Blender itself.
+- Run: a custom property's name is at most 63 bytes; a longer one can't be set.
+
+**Custom property values**, each through an export, an import, an export and an import:
+
+- Run: a `KString` of 200,000 bytes came back the same twice, and one of 5,400,000 bytes (a script of 600,000 lines)
+  once. NUL, tab, newline and UTF-8 came back. Read: the importer decodes a `KString` as UTF-8 with replacement.
+- Run: an `int` of 2,147,483,647 came back; an integer past 32 bits can't be set. A `double` of 0.12345678901234566
+  came back to the last digit.
+- Run: a bool is written as an `int`, 0 or 1, and comes back as an integer.
+- Run: an array of three floats is a `Vector`, and so is one with the Color subtype. An array of two, four or twelve is
+  written as a `KString` of Python's text of it (`"[1.0, 2.0]"`). An array of three integers stops the exporter
+  (`AssertionError`). A group is written as the text of a Python object, and bytes as Python's `b'...'`.
+- Read: the importer reads `Vector2D`, `Vector4`, `ColorRGBA`, `Float`, `Bool` and `Enum` too, but the exporter writes
+  them back as the text of an array, a `double`, an `int` and an `int` or string. So no type but the four of Custom
+  property types survives.
+- Run: custom properties on an object, a pose bone, a bone (its edit-bone properties), a mesh's data and a material
+  come back.
+
+**Materials and images**, a Principled BSDF with an image on Base Color (and its alpha on Alpha), Roughness, Metallic
+and, through a Normal Map node, Normal:
+
+- Run: exported with `embed_textures` and without (`path_mode` `COPY`), each channel's image is on the same input after
+  the import, and after another export and import: Roughness on `ShininessExponent` and Metallic on `ReflectionFactor`,
+  with no inversion between, Base Color on `DiffuseColor`, the alpha on `TransparencyFactor`, the normal map on
+  `NormalMap`. The roughness, metallic and normal images come in as Non-Color.
+- Run: embedded, each image is packed on import and its bytes are the same after an export with `embed_textures`.
+  Without it, Blender copies the images to `<file>.fbm/` and writes their absolute `FileName` and a `RelativeFilename`.
+- Run: the alpha comes back as a second image node of the same file, which the next export writes as a second `Video`
+  with no `Content` of its own.
+- Not run: the emission channels, and whether Roblox's normal maps are in Blender's tangent convention (both are taken
+  to be OpenGL's, +Y).
+
+**Geometry and animation.**
+
+- Run: a plane and a cube exported, imported and exported again have the same `Vertices`, `PolygonVertexIndex`,
+  normals and UVs, every array.
+- Run: two actions on an armature, exported with `bake_anim_use_all_actions`, are two takes, `Rig|run` and `Rig|walk`,
+  which import as actions `Rig|Rig|run` and `Rig|Rig|walk` and export again as `Rig|Rig|Rig|run`: the name grows by the
+  object's name each trip.
+- Run: with `add_leaf_bones` on (the default), each export adds a leaf bone to each bone without children (`Child_end`,
+  then `Child_end_end`). A leaf bone carries no mesh and is ignored, as today.
+- Not run: how far Blender moves a transform through a trip (it keeps object transforms in float32), and whether an
+  FBX the library writes, rather than Blender, comes back with its geometry arrays the same.
+
+**What survives, by layer.**
+
+| | Survives | Doesn't |
+|---|---|---|
+| Generic | every value, as the four types; names through `roblox_name` | a property's or an attribute's name past 63 bytes (hence `roblox_attributes`); Blender's own types for a value (a colour picker on a `ColorRGB` shows it, but it comes back a `Vector`, which the reader accepts) |
+| Native | geometry, transforms, bone rests, the five image channels, takes | take names (prefixed each trip, hence the last segment), leaf bones (added, ignored) |
+
+## Conflicts
+
+After an edit in Blender the native form and the generic value of a property can disagree. Two values agree when
+they are within float32 noise: a place within 0.000002 studs, a turn within 0.000005 radians (the exact level of
+[`conversion.md`](conversion.md), Thinning keys), and any other number within four float32 steps of the other. Where
+they agree the generic value is written, so a tree that only passed through Blender comes back with the values it had,
+not Blender's float noise. Where they don't, the rule for the property decides:
+
+| Property | Native form | Wins |
+|---|---|---|
+| `Name` | the node's name | the node's, unless it is one Blender made of `roblox_name` (see Names) |
+| `ClassName` | the node's kind | `roblox_class`; a class whose native form isn't the node's kind (`Attachment` on a mesh, `MeshPart` on an empty) is an error |
+| `Parent` | the FBX parent | `roblox_parent` where it resolves |
+| a part's `CFrame`, an `Attachment`'s and `Bone`'s `CFrame`, a `Model`'s `WorldPivotData` | the node's transform | native |
+| a part's `Size` | the mesh's bounds | native |
+| `MeshPart.InitialSize` | the mesh's bounds | generic while `roblox_mesh_hash` matches, native (the new mesh's bounds) otherwise |
+| `Motor6D` and `AnimationConstraint` `C0`, `C1`, `Part0`, `Part1` | the bone's rest and parents | native |
+| `Weld` `C0`, `C1`, `Part0`, `Part1` | the mesh's parent | native where the meshes are parented so, generic otherwise (see Joints) |
+| a part's `Color` | its look's `DiffuseColor` | native |
+| a part's `Transparency` | its look's `TransparencyFactor` | native |
+| content (`MeshContent`, `TextureContent`, maps) | the files | the files, filled by the caller; the generic URI where there is no file |
+| `SurfaceAppearance.AlphaMode` | the alpha connection | generic: only `Transparency` has a form |
+| `Part.Shape` | the geometry | generic; the geometry is ignored |
+| a `KeyframeSequence`'s keys | the take | native |
+| `Loop`, `Priority` of a `KeyframeSequence` | `roblox_looped`, `roblox_priority` on the armature | the `KeyframeSequence` empty's |
+| everything else | none | generic |
+
+## What can't round-trip
+
+Each is a warning unless it says otherwise, and the converter carries on.
+
+- **A union.** It comes back a `MeshPart`; its union data is named and left out.
+- **A part's shape edited in Blender.** The geometry of a `Part`, `WedgePart`, `CornerWedgePart` or `TrussPart` is
+  ignored; its changed hash is warned of.
+- **A skinned mesh.** Refused, an error, as today.
+- **A `KeyframeSequence` that can't be a take** (a weight other than 0 and 1, `Elastic` or `Bounce` easing, a
+  `NumberPose`, no bone): generic empties, which Blender can't play.
+- **A Ref whose target was renamed or moved in Blender, or is outside the tree.** Left empty and reported.
+- **A node moved in Blender that has `roblox_parent`.** The instance stays where `roblox_parent` says; delete it to
+  move the instance.
+- **A duplicate made in Blender** copies `UniqueId` and `HistoryId`. The first node in the file keeps them and the
+  others lose them, as Roblox gives an instance a new one where two collide.
+- **An integer past 32 bits** (`Int64`, `SecurityCapabilities`) is text in Blender, not a number.
+- **A `Tags` of one empty tag** is the empty string, and comes back as no tags.
+- **A default that changes.** A property at its class's default isn't written, so a later database with another
+  default brings it back as that.
+- **A class Blender can show that isn't native here**: lights, cameras, `SpecialMesh`, `Decal` and `Texture` images,
+  `MaterialVariant` maps. Generic empties.
+- **A string edited in Blender**: Blender's custom property panel edits a string on one line, so a script's `Source` is
+  carried but not edited there (not tried).
+- **A `Variant` after `rbx_types` 3.1.0.** An error that names the type.
+
+## Changes to the rules today
+
+- **A property the conversion sets.** `to-model` refuses a custom property named after a property it sets itself
+  (`CFrame`, `Size`, `Part0` and the like), one scripts can't write, and a deprecated one. The generic layer writes all
+  of them, so the reader accepts every serialised property, and one the native form also holds is checked against it
+  (see Conflicts). Only a property that isn't serialised is still an error.
+- **A `Vector3` property.** `to-model` turns one into Roblox's axes, as a direction. The generic layer writes values in
+  Roblox's own axes and the reader takes them so: a `Size`-like vector turned would come back with `x` negated. No
+  `Vector3` property of the classes `to-model` makes could be set before, so no file changes.
+- **Clip settings.** A `KeyframeSequence` empty's `Loop`, `Priority`, `roblox_nlerp` and `roblox_held` are its take's;
+  `roblox_looped` and `roblox_priority` on the armature stay the settings of a take with no empty.
+
+## Open questions
+
+- **Mesh versions.** Which `.mesh` versions the caller may give. 1.00 to 5.00 are plain; 6.00 and 7.00 are chunked, and
+  their core mesh can be Draco-compressed, which needs a decoder. Whether a caller may give an OBJ or FBX instead.
+- **A union's mesh.** How a caller gets one: Roblox serves a published union's `AssetId` as a CSG asset, not a `.mesh`.
+  And whether an unedited union, its generic data whole and its mesh hash the same, should come back as the union.
+- **The corner wedge.** Which corner the `CornerWedge` Roblox draws rises to, for the generated mesh. Not checked in
+  Studio.
+- **Emission.** Whether Blender's exporter writes Emission Strength on `EmissiveFactor` and its importer reads it back,
+  and how `EmissiveMask` and `EmissiveStrength` map to it.
+- **Normal maps.** Whether Roblox's tangent space is OpenGL's, as Blender's is.
+- **Transforms through Blender.** How far a part's place moves through an import and an export, against the float32
+  noise Conflicts allows.
+- **The half turn.** `to-model` turns the file half a turn about Y into Roblox's world and `to-fbx` doesn't (see
+  [`conversion.md`](conversion.md), Open questions). The tree export follows `to-model`, so that Roblox to FBX to
+  Roblox comes back in place; whether `to-fbx` should turn too isn't decided.
+- **The API.** The functions' names and shapes: listing the assets, handing them in, reading the files and previous ids
+  back, and resolving outside Refs.
+- **Shared looks.** Whether one material for every part of a look is what creators want in Blender, or one a part.
+- **`SpecialMesh`.** A `Part` with a `SpecialMesh` of a file draws that mesh; it could be the part's native mesh, scaled
+  by the `SpecialMesh`'s `Scale`.
