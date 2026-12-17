@@ -564,6 +564,14 @@ rules above, or other than them:
   say, but it comes back as it was, not as the joint's frame: the record is in `roblox_skin`, so an unchanged skin is
   exact. A record of a `Bone` or of a bone of the skin's own comes back from its cluster's `TransformLink` where that
   moved, and as stored where it didn't.
+- **A record keeps its place against its joint.** Where a cluster that binds at a joint's bone (or the root's) binds
+  elsewhere in the part's space than it was written, as a joint's bone moved in edit mode does, the bone's record moves
+  with it: the record times the move, so a record at its joint is at the joint's new frame, as the rules have it, and
+  one off it stays as far off, and the file is a new one. The rules are silent on a joint edited in Blender. Decision: a
+  record left behind would sit off the joint the part's `C1` now holds, which the next export warns of, and wherever
+  Roblox bends a skinned mesh by a part-named bone's record against its joint (see Open questions, Skinned bones), the
+  mesh would stand off by the edit; the cost is a new file where only the pivot moved, Roblox's own meshes, their
+  records off their joints already, included.
 - **`Transform`** is the `TransformLink` inverted times the mesh's world, as Blender writes it (the FBX SDK's own
   convention is the mesh's world alone); Blender's importer reads the mesh's bind from the two together. Each cluster
   has `TransformAssociateModel`, the armature's world, as Blender writes. One `BindPose` a skinned mesh holds the mesh,
@@ -571,16 +579,18 @@ rules above, or other than them:
   for every bone of the armature as Blender writes; coming back a cluster that moves nothing and that `roblox_skin`
   doesn't name is no bone of the skin.
 - **What keeps a skin unchanged.** The mesh's node has `roblox_skin`, each of the file's bones an item of its name, its
-  parent's name, its cull distance, whether its cluster binds at its record, and its record's twelve components in the
-  part's space at its `Size` (the rotation as the file has it, the position put there as the vertices are), and
-  `roblox_skin_hash`, the SHA-256 of each point's bones by name and weights out of 255. Coming back the mesh file is
-  the one it was written with where its geometry's hash, its weights' hash and every stored bone are as written: a
-  bone still with a cluster, and a record that binds at its cluster still there within float32 noise. Otherwise it is
-  a new 4.00 file of the clusters, its vertices in the part's space at its `Size` and its bones the stored ones that
-  still have a cluster, then each other bone whose cluster moves a point, each record as above, a new bone's cull
-  distance 0. A weight is written out of 255, the four largest scaled to add to 255 and the remainder going to the
-  largest remainders; a point no cluster moves goes wholly to the part's own bone (the one named after it, else the
-  first) with a warning. A new skinned file sets `HasSkinnedMesh`, and any other new file clears it.
+  parent's name, its cull distance, whether its cluster binds at its record, its record's twelve components in the
+  part's space at its `Size` (the rotation as the file has it, the position put there as the vertices are) and, for a
+  bone whose cluster binds elsewhere (a joint's or the root's bone), that bind's twelve in the same space, and
+  `roblox_skin_hash`, the SHA-256 of each point's bones by name and weights out of 255. Coming back the mesh file is the
+  one it was written with where its geometry's hash, its weights' hash and every stored bone are as written: a bone
+  still with a cluster, a record that binds at its cluster still there within float32 noise, and a cluster that binds
+  elsewhere still at its stored bind. Otherwise it is a new 4.00 file of the clusters, its vertices in the part's space
+  at its `Size` and its bones the stored ones that still have a cluster, then each other bone whose cluster moves a
+  point, each record as above, a new bone's cull distance 0. A weight is written out of 255, the four largest scaled to
+  add to 255 and the remainder going to the largest remainders; a point no cluster moves goes wholly to the part's own
+  bone (the one named after it, else the first) with a warning. A new skinned file sets `HasSkinnedMesh`, and any other
+  new file clears it.
 - **A subset holds 26 bones**: 4.00 lays a subset out as 26 slots, and of Roblox's 882 skinned files in Studio's cache
   (4.01, 5.00 and 7.00) none uses more. The writer puts the faces in order into subsets, a new one where a face's bones
   don't fit, each with the vertices its faces use, a vertex two subsets use written in each. A 7.00 file's `SKINNING`
@@ -597,10 +607,19 @@ rules above, or other than them:
 - **A skinned part's joint** is found coming back by its `Part1`, the generic one: a `Motor6D`'s or a `Motor`'s whose
   bone carries no mesh. An `AnimationConstraint` that moves a skinned part, which names it only through its
   `Attachment1`, isn't found, so its frames stay generic.
+- **A skinned part's joint's bone moved in edit mode** moves its pivot and leaves both parts where they were, as the
+  mesh doesn't hang from the bone: Blender keeps the vertices where they are and rests the bone at its new place. So
+  the joint keeps its generic `C0` and `C1` only where its parts are as they put them on each other and its bone is
+  where `C1` puts it on `Part1`; otherwise `C0` and `C1` are both the bone's rest on their parts, each by the rule of
+  Conflicts, and the parts stay (run: the body's `UpperTorso` bone 0.3 studs up in edit mode came back with the waist's
+  `C0` and `C1` 0.3 studs up, every part and `Bone` where it was, and with its takes, exported on frame 10, the same and
+  the take whole). The skins' records of the bone move with it (see above).
 - **A skinned part rides its joint's bone.** Its mesh doesn't hang from the bone, so where the bone is off its bind, as
   an export made posed leaves it, the part and what hangs from its mesh (a welded badge) are moved with the bone, as the
   skin moves its vertices. The posed export rule then holds as for any joint: the pose is baked into `C0` and the parts
-  move. The skin's file is read from the mesh at its bind, so it comes back unchanged.
+  move. The skin's file is read from the mesh at its bind, so it comes back unchanged. Blender itself shows a part
+  welded to a posed skinned part (the badge) staying put, as its mesh hangs from the skinned part's mesh object, which
+  the pose doesn't move, though it comes back moved with the part.
 - **FACS data.** A skinned mesh whose file has FACS data (a 5.00 file's FACS section or a `FACS` chunk, found by its
   header, not read) has `roblox_facs` 1 on its node. Unchanged, its file comes back with the data. Coming back as a new
   file, its geometry, weights or a bind edited, it has none, as 4.00 can't hold it, and a warning says the face's
@@ -1622,7 +1641,7 @@ and 1.
 | a `Bone`'s `CFrame` | the bone's `Lcl` values | native, except where they are its bind, the bind is still the record stored, and the generic value isn't, as an export with the armature at rest writes: then generic |
 | a part's `Size` | the mesh's bounds | native |
 | `MeshPart.InitialSize` and the physics data | the mesh | generic while `roblox_mesh_hash` matches; otherwise the new mesh's bounds and no physics data |
-| a joint's `Part0`, `Part1`, `C0`, `C1` (`Motor6D` and the welds) | the bone or the mesh's parent, and the place it gives | generic where the native form joins the same two parts, either way round, a welded group counting as one part (as `rig.rs` moves one, so a `Motor6D` whose `Part0` is welded to the part whose bone its bone hangs from still joins the same two), and `C0` times `C1` inverted agrees; the `Part1` of a skinned part's joint, whose bone carries no mesh, is generic; native otherwise |
+| a joint's `Part0`, `Part1`, `C0`, `C1` (`Motor6D` and the welds) | the bone or the mesh's parent, and the place it gives | generic where the native form joins the same two parts, either way round, a welded group counting as one part (as `rig.rs` moves one, so a `Motor6D` whose `Part0` is welded to the part whose bone its bone hangs from still joins the same two), and `C0` times `C1` inverted agrees, and for a skinned part's joint, whose bone carries no mesh, the bone is where `C1` puts it on `Part1` too; the `Part1` of a skinned part's joint is generic; native otherwise |
 | an `AnimationConstraint`'s attachments | their empties | the attachments; the bone is checked against them |
 | a part's `Color`, `Transparency` | its look's `DiffuseColor`, `TransparencyFactor` | native |
 | content (`MeshContent`, `TextureContent`, maps) | the files | see Assets and ids, In |
@@ -1783,16 +1802,17 @@ The design is built in slices, each one useful alone and tested before the next.
 6. **Skins.** Built (`src/skins.rs`, the skin both ways; `src/native.rs`, `Bone`s and skinned parts on the armature;
    `src/mesh_file.rs`, a file's skin, 4.00 to 7.00; `src/mesh.rs`, a skinned 4.00 file), as Skinned meshes says, with
    what it says under As built. Tested (`src/skins_tests.rs`, `src/mesh_file_tests.rs`) on a body of a root part, two
-   skinned `MeshPart`s on `Motor6D`s, a tail of two `Bone`s posed off their records, a bone of the skin's own and a
-   part welded to a skinned one: tree to FBX to tree exactly, each skin's weights as given; weights edited and a bone
-   moved by hand; a take on its `Bone`s and waist; a skinned 4.00 file, a 7.00 `SKINNING` chunk and a strip of 30
-   faces on 60 bones read back as written; and through headless Blender 5.3 (ignored), the body twice through, with
-   its take at the default export and the Fixture's, on frame 0 and on frame 10 and with the armature at rest, a bone
-   moved in edit mode and three vertices repainted, and with `RBX_FBX_MESHES` Roblox's skinned 4.00, 4.01, 5.00 and
-   7.00 files, each on a part of its own, unchanged. Imported into Blender, a vertex on joints' bones only is where it
-   was within 0.000001 studs. Not tested on an R15 body Roblox made (none in the cache was a whole one) or in Studio.
-   omni-forge's 57 clips convert to byte-identical `KeyframeSequence`s and its `watch.fbx` gives a byte-identical
-   `.rbxm` and `.mesh` files, `to-model` and `import`.
+   skinned `MeshPart`s on `Motor6D`s, a tail of two `Bone`s posed off their records, a bone of the skin's own and a part
+   welded to a skinned one: tree to FBX to tree exactly, each skin's weights as given; weights edited and a bone moved
+   by hand, and the waist's bone, so its `C0` and `C1` move and its records with it; a take on its `Bone`s and waist; a
+   skinned 4.00 file, a 7.00 `SKINNING` chunk and a strip of 30 faces on 60 bones read back as written; and through
+   headless Blender 5.3 (ignored), the body twice through, with its take at the default export and the Fixture's, on
+   frame 0 and on frame 10 and with the armature at rest, a bone moved in edit mode, the waist's bone moved in edit
+   mode, with and without its take, on frame 10, and three vertices repainted, and with `RBX_FBX_MESHES` Roblox's
+   skinned 4.00, 4.01, 5.00 and 7.00 files, each on a part of its own, unchanged. Imported into Blender, a vertex on
+   joints' bones only is where it was within 0.000001 studs. Not tested on an R15 body Roblox made (none in the cache
+   was a whole one) or in Studio. omni-forge's 57 clips convert to byte-identical `KeyframeSequence`s and its
+   `watch.fbx` gives a byte-identical `.rbxm` and `.mesh` files, `to-model` and `import`.
 7. **Lights, the camera, the mesh classes, ribbons and `CharacterMesh`.** Planned (see Planned forms), in the order of
    value to someone editing models in Blender, needing no assets beyond the meshes of slice 3: `PointLight`, `SpotLight`
    and `SurfaceLight` (a spot at its face's centre, as Blender imports an area light as a point; `Range` and `Enabled`

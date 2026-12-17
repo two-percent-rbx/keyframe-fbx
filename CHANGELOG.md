@@ -158,7 +158,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   version 4.00 file of the clusters' weights and binds, with
   `HasSkinnedMesh` set; a `Bone`'s `CFrame` is its bone's pose. A take can
   key `Bone`s. Mesh files' skins are read, 4.00 to 5.00 and 7.00's
-  `SKINNING` chunk.
+  `SKINNING` chunk. A skinned part's joint's bone moved in edit mode comes
+  back as the joint's `C0` and `C1`, its parts where they were, and each
+  skin's record of that bone moves with it, in a new file; `roblox_skin`
+  holds the bind of each bone whose cluster binds off its record.
 
 ### Fixed
 
