@@ -32,7 +32,7 @@ fn mixed() -> (WeakDom, Ref) {
     (dom, model)
 }
 
-fn child(dom: &WeakDom, parent: Ref, path: &[&str]) -> Ref {
+pub(super) fn child(dom: &WeakDom, parent: Ref, path: &[&str]) -> Ref {
     path.iter().fold(parent, |at, name| {
         dom.get_by_ref(at)
             .unwrap()
@@ -44,11 +44,11 @@ fn child(dom: &WeakDom, parent: Ref, path: &[&str]) -> Ref {
     })
 }
 
-fn instance_named<'a>(dom: &'a WeakDom, root: Ref, name: &str) -> &'a Instance {
+pub(super) fn instance_named<'a>(dom: &'a WeakDom, root: Ref, name: &str) -> &'a Instance {
     dom.get_by_ref(child(dom, root, &[name])).unwrap()
 }
 
-fn names_under(dom: &WeakDom, parent: Ref) -> Vec<String> {
+pub(super) fn names_under(dom: &WeakDom, parent: Ref) -> Vec<String> {
     dom.get_by_ref(parent)
         .unwrap()
         .children()
@@ -57,11 +57,11 @@ fn names_under(dom: &WeakDom, parent: Ref) -> Vec<String> {
         .collect()
 }
 
-fn bundled() -> &'static ReflectionDatabase<'static> {
+pub(super) fn bundled() -> &'static ReflectionDatabase<'static> {
     rbx_reflection_database::get_bundled()
 }
 
-fn fixture(name: &str) -> PathBuf {
+pub(super) fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
         .join(name)
@@ -84,7 +84,7 @@ fn database_741() -> &'static ReflectionDatabase<'static> {
 /// Every difference between two trees: the same instances in the same order,
 /// with the same classes, names and values, exactly, NaN the same as NaN.
 /// Empty attributes and tags are the same as none.
-fn differences(expected: &WeakDom, a: Ref, built: &WeakDom, b: Ref) -> Vec<String> {
+pub(super) fn differences(expected: &WeakDom, a: Ref, built: &WeakDom, b: Ref) -> Vec<String> {
     fn values(dom: &WeakDom, instance: &Instance) -> BTreeMap<String, String> {
         instance
             .properties
@@ -153,7 +153,7 @@ fn differences(expected: &WeakDom, a: Ref, built: &WeakDom, b: Ref) -> Vec<Strin
 /// property the database serialises that the file lacks at its default, and
 /// a property the database doesn't know, removed since, left out. `Name`,
 /// `Tags` and `Attributes` are kept, as the reader sets them itself.
-fn as_the_reader_fills(dom: &mut WeakDom, root: Ref, database: &ReflectionDatabase) {
+pub(super) fn as_the_reader_fills(dom: &mut WeakDom, root: Ref, database: &ReflectionDatabase) {
     let mut stack = vec![root];
     while let Some(referent) = stack.pop() {
         let instance = dom.get_by_ref_mut(referent).unwrap();
@@ -228,13 +228,13 @@ fn the_same_tree_gives_the_same_bytes() {
 }
 
 /// The Blender at `BLENDER`, or else on the PATH.
-fn blender() -> String {
+pub(super) fn blender() -> String {
     std::env::var("BLENDER").unwrap_or_else(|_| "blender".to_owned())
 }
 
 /// Imports the FBX into an empty scene, or one holding an empty of each name
 /// after the paths, and exports what it imported.
-const ROUND_TRIP: &str = r#"
+pub(super) const ROUND_TRIP: &str = r#"
 import bpy, sys
 source, destination, *names = sys.argv[sys.argv.index("--") + 1:]
 bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -247,7 +247,7 @@ bpy.ops.export_scene.fbx(filepath=destination, use_custom_props=True, use_select
 
 /// The FBX after Blender imports it and exports it again, as a user who
 /// opens it and exports it with custom properties does.
-fn through_blender(fbx: &[u8]) -> Vec<u8> {
+pub(super) fn through_blender(fbx: &[u8]) -> Vec<u8> {
     through_blender_beside(fbx, &[])
 }
 
@@ -529,7 +529,11 @@ fn a_file_of_today_converts_as_today() {
 }
 
 /// The tree of an FBX of `dom` edited as Blender can edit it.
-fn edited(dom: &WeakDom, roots: &[Ref], edit: impl FnOnce(&mut Vec<Node>)) -> super::Tree {
+pub(super) fn edited(
+    dom: &WeakDom,
+    roots: &[Ref],
+    edit: impl FnOnce(&mut Vec<Node>),
+) -> super::Tree {
     let mut nodes = generic::nodes(dom, roots, bundled()).unwrap();
     edit(&mut nodes);
     read_tree(
@@ -541,7 +545,7 @@ fn edited(dom: &WeakDom, roots: &[Ref], edit: impl FnOnce(&mut Vec<Node>)) -> su
     .unwrap()
 }
 
-fn section<'a>(nodes: &'a mut [Node], name: &str) -> &'a mut Vec<Node> {
+pub(super) fn section<'a>(nodes: &'a mut [Node], name: &str) -> &'a mut Vec<Node> {
     &mut nodes
         .iter_mut()
         .find(|node| node.name == name)
@@ -549,7 +553,7 @@ fn section<'a>(nodes: &'a mut [Node], name: &str) -> &'a mut Vec<Node> {
         .children
 }
 
-fn name_of(node: &Node) -> String {
+pub(super) fn name_of(node: &Node) -> String {
     let Value::String(bytes) = &node.props[1] else {
         panic!("a node's name is a string")
     };
@@ -563,14 +567,14 @@ fn id_of(node: &Node) -> i64 {
     id
 }
 
-fn model_named<'a>(nodes: &'a mut [Node], name: &str) -> &'a mut Node {
+pub(super) fn model_named<'a>(nodes: &'a mut [Node], name: &str) -> &'a mut Node {
     section(nodes, "Objects")
         .iter_mut()
         .find(|node| node.name == "Model" && name_of(node) == name)
         .unwrap()
 }
 
-fn properties_of(node: &mut Node) -> &mut Vec<Node> {
+pub(super) fn properties_of(node: &mut Node) -> &mut Vec<Node> {
     &mut node
         .children
         .iter_mut()
@@ -579,14 +583,14 @@ fn properties_of(node: &mut Node) -> &mut Vec<Node> {
         .children
 }
 
-fn property<'a>(node: &'a mut Node, name: &str) -> &'a mut Node {
+pub(super) fn property<'a>(node: &'a mut Node, name: &str) -> &'a mut Node {
     properties_of(node)
         .iter_mut()
         .find(|p| matches!(&p.props[0], Value::String(bytes) if bytes == name.as_bytes()))
         .unwrap()
 }
 
-fn set_name(node: &mut Node, name: &str) {
+pub(super) fn set_name(node: &mut Node, name: &str) {
     let mut bytes = name.as_bytes().to_vec();
     bytes.extend_from_slice(b"\x00\x01Model");
     node.props[1] = Value::String(bytes);

@@ -1,8 +1,9 @@
 # Roblox and FBX: the mapping
 
 What rbx-fbx is for: a Roblox instance tree in, an FBX scene out, and back, with nothing a Roblox instance carries left
-behind. This is a design, built in the slices Slices lists: slice 1, the generic layer, is built (`src/generic.rs`,
-`src/tree.rs`), and of the rest only the rows marked as built today are code.
+behind. This is a design, built in the slices Slices lists: slice 1, the generic layer, and slice 2, parts and joints,
+are built (`src/generic.rs`, `src/tree.rs`, `src/native.rs`, `src/shapes.rs`), and of the rest only the rows marked as
+built today are code.
 
 The rules in [`conversion.md`](conversion.md) are the parts of this that exist: KeyframeSequence to FBX and back (the
 clip rules) and FBX to model (Models). This document builds on them. Where it changes one of their rules it says so, and
@@ -23,14 +24,14 @@ Words used here:
 
 | Roblox | FBX | Back in Roblox | Today |
 |---|---|---|---|
-| any instance | a node; an empty (`Null`) when its class has no native form; `roblox_class`, `roblox_id`, its name and every property as custom properties | the same instance | `tree_to_fbx`, `fbx_to_tree`: every instance an empty (slice 1) |
+| any instance | a node; an empty (`Null`) when its class has no native form; `roblox_class`, `roblox_id`, its name and every property as custom properties | the same instance | `tree_to_fbx`, `fbx_to_tree`: every instance an empty (slice 1), but parts and joints (slice 2) |
 | `Model`, `Folder`, `Tool`, `Accessory` | an empty; a `Model` at its `WorldPivotData` | the same | `to-model` makes the `Model` |
-| `MeshPart` | a mesh, from the mesh file the caller supplies for its `MeshContent` | `MeshPart`, a new `.mesh` file where the mesh changed | `to-model` |
-| `Part` (`Block`, `Ball`, `Cylinder`, `Wedge`, `CornerWedge`), `WedgePart`, `CornerWedgePart`, `TrussPart` | a generated mesh, `roblox_class` and `Shape` | the class, sized from the mesh's bounds, its geometry ignored; a `MeshPart` once `roblox_class` is deleted | no |
+| `MeshPart` | a mesh, from the mesh file the caller supplies for its `MeshContent` | `MeshPart`, a new `.mesh` file where the mesh changed | `to-model`; in the tree a placeholder box (slice 2) |
+| `Part` (`Block`, `Ball`, `Cylinder`, `Wedge`, `CornerWedge`), `WedgePart`, `CornerWedgePart`, `TrussPart` | a generated mesh, `roblox_class` and `Shape` | the class, sized from the mesh's bounds, its geometry ignored; a `MeshPart` once `roblox_class` is deleted | `tree_to_fbx`, `fbx_to_tree` (slice 2) |
 | `UnionOperation`, `IntersectOperation`, `NegateOperation` | a mesh of its solved shape, its operands as hidden meshes under it | the union: as it was where nothing was edited, with new operands and flagged for re-solving where they were | no |
-| `Motor6D` | a bone, its part's mesh parented to it unless the part is skinned | `Motor6D` | `to-model`, `to-fbx` |
-| `AnimationConstraint` | a bone between its two attachments | `AnimationConstraint` | `to-fbx` |
-| `Weld`, `ManualWeld`, `Snap`, `WeldConstraint`, `RigidConstraint` | the welded part's mesh parented to the other's, and an empty for the weld | the joint | `to-model` (`Weld`) |
+| `Motor6D` | a bone, its part's mesh parented to it unless the part is skinned | `Motor6D` | `to-model`, `to-fbx`, `tree_to_fbx`, `fbx_to_tree` |
+| `AnimationConstraint` | a bone between its two attachments | `AnimationConstraint` | `to-fbx`, `tree_to_fbx`, `fbx_to_tree` |
+| `Weld`, `ManualWeld`, `Snap`, `WeldConstraint`, `RigidConstraint` | the welded part's mesh parented to the other's, and an empty for the weld | the joint | `to-model` (`Weld`), `tree_to_fbx`, `fbx_to_tree` |
 | `Attachment` | an empty under its part's mesh | `Attachment` | `to-model` |
 | `Bone` | a bone | `Bone` | no |
 | skinned `MeshPart` | a mesh with an FBX skin on its `Bone`s, hung from its armature | skinned `MeshPart` and `Bone`s | refused |
@@ -383,7 +384,10 @@ which tells an original from its duplicate (see Ids); coming back, the name of a
 - **`Part`, `WedgePart`, `CornerWedgePart`, `TrussPart`**: a mesh the library generates for the shape, filling `Size`:
   `Block` a box; `Ball` a sphere of 32 segments and 16 rings; `Cylinder` a 32-sided cylinder along X; `Wedge` and
   `WedgePart` a box whose top face is cut from the top back edge to the bottom front edge, as Roblox draws one;
-  `CornerWedge` and `CornerWedgePart` the corner wedge Roblox draws; `TrussPart` a box. The node carries
+  `CornerWedge` and `CornerWedgePart` the corner wedge Roblox draws, taken to be a pyramid on the bottom face whose
+  peak is over the corner at +X, +Y and -Z, its right front top (not yet checked in Studio, see Open questions);
+  `TrussPart` a box. Flat faces have flat normals, a ball's are smooth, and a cylinder's side is smooth with flat
+  caps. The node carries
   `roblox_class` and, for a `Part`, `Shape`. Decision: a shape that doesn't fill its `Size` (a cylinder with Y and Z
   apart, a ball not round) is stretched to fill it, so the bounds give the `Size` back; Blender then shows it a little
   unlike Roblox.
@@ -538,8 +542,10 @@ were.
 Conflicts).
 
 **Armatures.** An assembly with a bone has an armature, a `Null` above its bones: the node of the nearest instance
-above all the assembly's parts that isn't a part (its `Model`, or a `Tool` or `Accessory`), or a container where that
-instance already has the armature of another assembly. The assembly's root has a bone too, a container, named after the
+above all the assembly's parts that isn't a part (its `Model`, or a `Tool` or `Accessory`), or a container named
+`Armature` under it where that instance has the armature of another assembly too, or holds another's below it: Blender's
+importer makes an empty between an armature and another armature's bones a bone of the outer one (run: a `Tool` in a
+`Model` that has an armature came back a bone), so no armature's empty is above another's. The assembly's root has a bone too, a container, named after the
 root part: `HumanoidRootPart` has no joint, but an animation can pose it (see [`conversion.md`](conversion.md), Pose).
 
 - **`Motor6D`**: a bone (`LimbNode`) named after the part it moves, under the bone of the part it hangs from, at the
@@ -819,17 +825,22 @@ part, and dropping it, warned of or not, would lose work; the caller, told the o
 tell by its bytes that it is the same. The library writes, on each mesh node, `roblox_mesh_hash`: the SHA-256 of the
 `.mesh` it would build from the node's geometry, its positions scaled on each axis to fit a box of 1 stud centred on
 the origin, an axis with no extent (a card, a flat plane) left at 0, so that resizing a part in Blender isn't a new
-mesh. Coming back, a mesh whose hash is the same is reported unchanged, and keeps its `InitialSize` and physics data.
-The library writes every vertex as a double that is exactly a float32, which Blender keeps (its meshes are float32): in
-the probes below, Blender exported the geometry it had imported with every array the same. That wasn't tried on an FBX
-the library wrote.
+mesh. The `.mesh` hashed has each face's own normal, not the node's normals: Blender may write normals back other than
+it read them, and an edit that only changes normals is no new shape. Decision, from building slice 2: the hash is of the
+shape, and a hash that changed through a round trip would report an untouched mesh as edited. Coming back, a mesh
+whose hash is the same is reported unchanged, and keeps its `InitialSize` and physics data. The library writes every
+vertex as a double that is exactly a float32, which Blender keeps (its meshes are float32): in the probes below,
+Blender exported the geometry it had imported with every array the same, and in slice 2 every generated mesh of the R15
+and the parts model came back through Blender with its hash.
 
 ## API
 
 The library's functions for the tree, beside today's (`fbx_to_keyframe_sequence`, `keyframe_sequence_to_fbx`,
 `fbx_to_model`). Built in slice 1 as below, in `src/tree.rs`. Until slice 3, `assets_needed` returns nothing,
-`tree_to_fbx` warns of any assets it is handed and leaves them unused, `fbx_files_needed` lists the files and
-`fbx_to_tree` reads none of them for a file of the tree, and the command line has no `export` or `import` yet.
+`tree_to_fbx` warns of any assets it is handed and leaves them unused (a `MeshPart` is a placeholder box),
+`fbx_files_needed` lists the files and `fbx_to_tree` reads none of them for a file of the tree, and the command line
+has no `export` or `import` yet. From slice 2, `Tree::files` holds a `MeshContent` `.mesh` for each part that comes back
+a `MeshPart` of a new mesh: one whose `roblox_class` was deleted in Blender, and a placeholder modelled over.
 `Assets` is a public tuple struct with `new`. `set_content` knows the pairs of 728's database: `Shirt.ShirtTemplate`,
 `Pants.PantsTemplate`, `ShirtGraphic.Graphic` and `CharacterMesh.OverlayTextureId`.
 
@@ -1033,7 +1044,10 @@ and, through a Normal Map node, Normal:
 
 After an edit in Blender the native form and the generic value of a property can disagree. Two values agree when they
 are within float32 noise: a place when each coordinate is within four float32 steps at the size of the largest
-coordinate of the two places, a turn within 0.000005 radians (the exact level of [`conversion.md`](conversion.md),
+coordinate of the two places and of the places of the FBX ancestors it was worked out through (a place under one far
+from the origin is as noisy as that one, even where it is near the origin itself), or sixteen steps where a bone is
+among those ancestors (Blender rebuilds a bone from its head, tail and roll in float32: a jointed part 6.6 studs out
+came back 2.5e-6 studs off its joint, about five steps, run in slice 2), a turn within 0.000005 radians (the exact level of [`conversion.md`](conversion.md),
 Thinning keys), and any other number within four float32 steps of the larger of the two. Where they agree the generic
 value is written, so a tree that only passed through Blender comes back with the values it had, not Blender's float
 noise. Where they don't, the rule for the property decides:
@@ -1043,7 +1057,8 @@ noise. Where they don't, the rule for the property decides:
 | `Name` | the node's name | the node's, unless it is one Blender made of `roblox_name`; a joint's is always `roblox_name` (see Names) |
 | `ClassName` | the node's kind | `roblox_class`; a class whose native form isn't the node's kind (`Attachment` on a mesh, `MeshPart` on an empty) is an error |
 | `Parent` | the FBX parent | `roblox_parent` where it resolves and makes no circle |
-| a part's `CFrame`, an `Attachment`'s `CFrame`, a `Model`'s `WorldPivotData` | the node's transform | native |
+| a part's `CFrame`, an `Attachment`'s `CFrame`, a `Model`'s `WorldPivotData` | the node's transform (a part's mesh's, centred on its bounds) | native; but a jointed part whose mesh is still where its generic joint puts it on the part it hangs from is placed by that part: generic where that part's is, else that part's `CFrame` times the generic offset between them, so a part moved in Blender moves what is jointed to it without float noise in their offsets |
+| a joint's `C0`, `C1` where native wins | the bone's rest, or the meshes' places | a `Motor6D`: `Part0` the part the bone hangs from, `Part1` the one it carries, `C0` and `C1` the bone's rest on each; a weld: its `C1` kept and `C0` worked out from the meshes; a mesh under a mesh with no weld empty for them: a new `Weld` under the moved part, `C1` the identity |
 | a `Bone`'s `CFrame` | the bone's `Lcl` values | native, except where they are its bind and the generic value isn't, as an export with the armature at rest writes: then generic |
 | a part's `Size` | the mesh's bounds | native |
 | `MeshPart.InitialSize` and the physics data | the mesh | generic while `roblox_mesh_hash` matches; otherwise the new mesh's bounds and no physics data |
@@ -1141,9 +1156,19 @@ The design is built in slices, each one useful alone and tested before the next.
    same instance for instance and property for property. The fixture is `tests/fixtures/mixed.rbxm`, from
    `examples/make_mixed_tree.rs`; the Blender test is ignored by default and needs Blender at `BLENDER` or on the
    `PATH`. A mesh's geometry name, the second way Ids keeps an id, has no mesh to apply to until slice 2.
-2. **Parts and joints without assets.** Generated meshes for the shape classes, the welds, `Motor6D` bones and
-   armatures, `MeshPart`s as placeholders. Tested on `rigs/R15.rbxmx` and the welded model of
-   `tests/fixtures/rigged_watch.fbx`, through Blender, and against `to-model` for the joints.
+2. **Parts and joints without assets.** Built (`src/native.rs`, the walk and the joints both ways; `src/shapes.rs`,
+   the generated meshes; `src/digest.rs`, SHA-256 for the mesh hash). Generated meshes for the shape classes, the welds,
+   `Motor6D` and `AnimationConstraint` bones and armatures, `MeshPart`s as placeholders, mesh hashes, the geometry's
+   name in Ids, and a mesh made a `MeshPart` in Blender coming back with its `.mesh` file. Tested
+   (`src/parts_tests.rs`) on each shape's mesh (bounds, closed and facing out, normals), the walk (an R15 without a
+   `PrimaryPart` roots at `HumanoidRootPart`; a reversed joint, a second one and a circle stay generic; a weld either
+   way), and tree to FBX to tree on `rigs/R15.rbxmx`, on a model of every shape and every weld class with a `Motor6D`
+   from a welded part, a `Weld` with a `C1`, an `AnimationConstraint`, a `MeshPart` and a `Tool`, and on the model
+   `to-model` builds from `tests/fixtures/rigged_watch.fbx`; that FBX read as a tree gives the `Motor6D`s `to-model`
+   does. Through headless Blender 5.3 (ignored tests): the R15 and the model twice through, a waist bone posed (the
+   parts above the waist move and the rest don't), a part moved, a bone renamed, `roblox_class` deleted on a `Part`,
+   and a copy left in place giving up the id by its geometry's name. A file without `roblox_class` (`to-model`'s, a
+   clip) converts as before: omni-forge's `watch.fbx` gives a byte-identical `.rbxm` and `.mesh` files.
 3. **Assets.** `assets_needed`, `MeshPart` meshes from `.mesh` files, mesh hashes, `roblox_ids`, the files coming back,
    and the command line.
 4. **Materials and images.** Looks, one per part, `SurfaceAppearance`s, clothing on the body parts it covers, and
@@ -1174,11 +1199,13 @@ To check when built:
 - **Skinned bones.** How Roblox finds the bone a skinned mesh's bone name means (a `Bone`, or a part, as an R15 body's
   are taken to be), which frame it bends a part's vertices by, and how a mesh's bone records sit against its part's
   `Size` over `InitialSize` (Studio checks, before slice 6).
-- **The corner wedge.** Which corner the `CornerWedge` Roblox draws rises to (a Studio check).
+- **The corner wedge.** Which corner the `CornerWedge` Roblox draws rises to (a Studio check); slice 2 takes +X, +Y,
+  -Z (see Parts).
 - **Emission and normal maps.** Whether Blender's exporter writes Emission Strength on `EmissiveFactor` and reads it
   back, and whether Roblox's normal maps are OpenGL's, as Blender's are.
 - **Transforms through Blender.** How far a part's place moves through an import and an export, against the float32
-  noise Conflicts allows.
+  noise Conflicts allows. Measured in slice 2 on the R15 and the parts model only: up to about five float32 steps for a
+  part under bones, within the sixteen Conflicts allows there.
 - **Layered clothing.** Whether a `WrapLayer`'s and `WrapTarget`'s cages should be meshes in Blender, to edit there.
 - **Re-solving a written union.** Whether Studio's Separate and then Union of a union whose `ChildData2` rbx-fbx wrote
   puts its operands where they were moved and solves them right (a Studio check, which the owner may run by hand).

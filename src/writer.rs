@@ -30,8 +30,6 @@ pub enum Value {
     I32Array(Vec<i32>),
     I64Array(Vec<i64>),
     F32Array(Vec<f32>),
-    /// Only the tests write one, a BindPose's matrix.
-    #[cfg_attr(not(test), allow(dead_code))]
     F64Array(Vec<f64>),
 }
 

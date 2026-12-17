@@ -6,10 +6,12 @@
 use super::{
     encoding::{self, Custom, Raw, Type},
     export::{model, model_template, object_name, p, properties, vector},
-    math::{self, Frame},
-    model as model_file, names,
-    scene::{Kind, Objects},
+    geometry,
+    math::{self, Affine, Frame, Vec3},
+    mesh, model as model_file, names, native,
+    scene::{Kind, Object, Objects},
     schema::{self, Known, Schema},
+    shapes,
     to_model::{self, BLENDER_TO_ROBLOX, CENTIMETRES_PER_STUD, HALF_TURN_Y},
     writer::{self, Node, Value},
 };
@@ -20,7 +22,7 @@ use rbx_dom_weak::{
     types::{Attributes, CFrame, Ref, Tags, Variant},
 };
 use rbx_reflection::{PropertyMigration, ReflectionDatabase};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub const CLASS: &str = "roblox_class";
 pub const ID: &str = "roblox_id";
@@ -33,6 +35,8 @@ const TAGS: &str = "roblox_tags";
 const TYPES: &str = "roblox_types";
 const ATTRIBUTES: &str = "roblox_attributes";
 const PROPERTIES: &str = "roblox_properties";
+pub const MESH_HASH: &str = "roblox_mesh_hash";
+pub const PLACEHOLDER: &str = "roblox_placeholder";
 /// Custom properties named so are settings, never properties or attributes.
 const SETTING_PREFIX: &str = "roblox_";
 /// The longest custom property name Blender keeps.
@@ -42,7 +46,7 @@ const OWN_IDS: [&str; 2] = ["UniqueId", "HistoryId"];
 
 /// The kinds of instance that have a place (`docs/mapping.md`, Places).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Place {
+pub enum Place {
     /// A part's `CFrame`, in the world.
     Part,
     /// A `Model`'s `WorldPivotData`, in the world; none is the origin.
@@ -51,7 +55,7 @@ enum Place {
     Attachment,
 }
 
-fn place_of(database: &ReflectionDatabase, class: &str) -> Option<Place> {
+pub fn place_of(database: &ReflectionDatabase, class: &str) -> Option<Place> {
     if schema::is_a(database, class, "BasePart") {
         Some(Place::Part)
     } else if schema::is_a(database, class, "Model") {
@@ -69,7 +73,7 @@ fn is_part(database: &ReflectionDatabase, class: &str) -> bool {
 
 /// The frame a CFrame stands for: a position that isn't finite is the
 /// origin, and a matrix that isn't a turn no turn.
-fn sanitised(cframe: &CFrame) -> Frame {
+pub fn sanitised(cframe: &CFrame) -> Frame {
     let frame = model_file::frame_of(cframe);
     let is_finite = |values: &[f64]| values.iter().all(|value| value.is_finite());
     let rotation =
@@ -90,7 +94,7 @@ fn sanitised(cframe: &CFrame) -> Frame {
 
 /// An instance's place, in the world for a part or a model and on its
 /// parent for an attachment, from its generic value.
-fn generic_place(place: Place, value: Option<&Variant>) -> Frame {
+pub fn generic_place(place: Place, value: Option<&Variant>) -> Frame {
     match (place, value) {
         (Place::Part | Place::Attachment, Some(Variant::CFrame(cframe))) => sanitised(cframe),
         (Place::Model, Some(Variant::OptionalCFrame(Some(cframe)))) => sanitised(cframe),
@@ -116,33 +120,60 @@ fn place_property(place: Place) -> &'static str {
 }
 
 /// A frame in Roblox's world as the file's, which is Y up as Roblox's is but
-/// turned half a turn about Y, and whose objects' own axes are Blender's
-/// (see `to_model`'s `frame`). A stud is a unit of the file.
-fn to_file(frame: &Frame) -> Frame {
+/// turned half a turn about Y, and whose objects' own axes are Blender's,
+/// a bone's its own (see `to_model`'s `frame`). A stud is a unit of the
+/// file.
+fn to_file(frame: &Frame, is_bone: bool) -> Frame {
+    let rotation = if is_bone {
+        frame.rotation
+    } else {
+        math::mul(&frame.rotation, &BLENDER_TO_ROBLOX)
+    };
     Frame {
-        rotation: math::mul(
-            &HALF_TURN_Y,
-            &math::mul(&frame.rotation, &BLENDER_TO_ROBLOX),
-        ),
+        rotation: math::mul(&HALF_TURN_Y, &rotation),
         position: math::mul_vec(&HALF_TURN_Y, &frame.position),
     }
 }
 
+/// How noisy a place read from a file is: the largest coordinate of the
+/// places of the FBX ancestors it was worked out through, as a place under
+/// one far from the origin is as noisy as that one's, even near the origin
+/// itself, and whether a bone is among them, as Blender rebuilds a bone from
+/// its head, tail and roll in float32.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Noise {
+    pub scale: f64,
+    pub is_through_bone: bool,
+}
+
+impl Noise {
+    /// The noise of a place worked out from both.
+    pub fn and(self, other: Noise) -> Noise {
+        Noise {
+            scale: self.scale.max(other.scale),
+            is_through_bone: self.is_through_bone || other.is_through_bone,
+        }
+    }
+}
+
 /// Whether two places are one within float32 noise: each coordinate within
-/// four float32 steps at the size of the largest, and their turns within
-/// 0.000005 radians (`docs/mapping.md`, Conflicts).
-fn agree(a: &Frame, b: &Frame) -> bool {
+/// four float32 steps at the size of the largest, the noise's scale counted
+/// among them, or sixteen where a bone is among their ancestors, and their
+/// turns within 0.000005 radians (`docs/mapping.md`, Conflicts).
+pub fn agree_at(a: &Frame, b: &Frame, noise: Noise) -> bool {
+    let scale = noise.scale;
+    let steps = if noise.is_through_bone { 16.0 } else { 4.0 };
     let largest = a
         .position
         .iter()
         .chain(&b.position)
-        .fold(0.0f64, |largest, value| largest.max(value.abs())) as f32;
+        .fold(scale.abs(), |largest, value| largest.max(value.abs())) as f32;
     let step = f64::from(largest.next_up() - largest);
     let is_near = a
         .position
         .iter()
         .zip(&b.position)
-        .all(|(a, b)| (a - b).abs() <= 4.0 * step);
+        .all(|(a, b)| (a - b).abs() <= steps * step);
     let turn = math::mul(&math::transpose(&a.rotation), &b.rotation);
     let sine = math::length(&[
         turn[2][1] - turn[1][2],
@@ -344,13 +375,32 @@ pub fn nodes(
         }
     }
     let instance = |index: usize| dom.get_by_ref(walked[index].referent).unwrap();
+    let count = walked.len();
+    let layout = native::layout(
+        dom,
+        &walked.iter().map(|walk| walk.referent).collect::<Vec<_>>(),
+        &walked.iter().map(|walk| walk.parent).collect::<Vec<_>>(),
+        database,
+    );
+    let all = layout.nodes.len();
+    let is_bone = |node: usize| matches!(layout.nodes[node].kind, native::Kind::Bone);
 
-    let node_names: Vec<String> = (0..walked.len())
-        .map(|index| names::node_name(&instance(index).name))
+    // A joint's bone is named after the part it carries, a container after
+    // what it holds, and any other node after its instance.
+    let node_names: Vec<String> = (0..all)
+        .map(|node| {
+            let named = match (&layout.nodes[node].name, layout.nodes[node].carries) {
+                (Some(name), _) => name.as_str(),
+                (None, Some(part)) => instance(part).name.as_str(),
+                (None, None) => instance(node).name.as_str(),
+            };
+            names::node_name(named)
+        })
         .collect();
+    // Blender's objects share one namespace; bones have their own.
     let mut name_counts: HashMap<&str, usize> = HashMap::new();
-    for name in &node_names {
-        *name_counts.entry(name.as_str()).or_default() += 1;
+    for node in (0..all).filter(|&node| !is_bone(node)) {
+        *name_counts.entry(node_names[node].as_str()).or_default() += 1;
     }
 
     let refs = |referent: Ref| -> String {
@@ -371,34 +421,25 @@ pub fn nodes(
         }
     };
 
-    // Each node's place in Roblox's world, and its transform in the file on
-    // its parent's.
-    let mut worlds: Vec<Frame> = Vec::with_capacity(walked.len());
-    let mut file_worlds: Vec<Frame> = Vec::with_capacity(walked.len());
-    let mut locals: Vec<Frame> = Vec::with_capacity(walked.len());
-    for (index, walk) in walked.iter().enumerate() {
-        let instance = instance(index);
-        let parent = walk.parent;
-        let parent_world = parent.map_or(Frame::IDENTITY, |parent| worlds[parent]);
-        let parent_file = parent.map_or(Frame::IDENTITY, |parent| file_worlds[parent]);
-        let place = place_of(database, &instance.class);
-        let Some(place) = place else {
-            worlds.push(parent_world);
-            file_worlds.push(parent_file);
-            locals.push(Frame::IDENTITY);
-            continue;
-        };
-        let value = instance.properties.get(&Ustr::from(place_property(place)));
-        let generic = generic_place(place, value);
-        let world = match place {
-            Place::Attachment => parent_world.mul(&generic),
-            Place::Part | Place::Model => generic,
-        };
-        let file_world = to_file(&world);
-        worlds.push(world);
-        locals.push(parent_file.inverse().mul(&file_world));
-        file_worlds.push(file_world);
-    }
+    // Each node's transform in the file on its parent's.
+    let file_worlds: Vec<Frame> = layout
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(node, layout_node)| to_file(&layout_node.world, is_bone(node)))
+        .collect();
+    let locals: Vec<Frame> = layout
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(node, layout_node)| {
+            let parent = layout_node
+                .parent
+                .map_or(Frame::IDENTITY, |parent| file_worlds[parent]);
+            parent.inverse().mul(&file_worlds[node])
+        })
+        .collect();
+    let is_part_index = |index: usize| index < count && is_part(database, &instance(index).class);
 
     let mut schemas: Vec<Schema> = vec![Schema::new(); roots.len()];
     let mut next_id = 1000i64;
@@ -408,101 +449,152 @@ pub fn nodes(
     };
     let mut objects = Vec::new();
     let mut connections = Vec::new();
-    let mut fbx_ids = Vec::with_capacity(walked.len());
-    for (index, walk) in walked.iter().enumerate() {
-        let instance = instance(index);
-        let class = instance.class.as_str();
-        let path = &instance.name;
-        schemas[walk.root]
-            .entry(class.to_owned())
-            .or_insert_with(|| schema::serialised(database, class));
-
-        let mut customs: Vec<(String, Custom)> = vec![
-            (CLASS.to_owned(), Custom::Text(class.to_owned())),
-            (ID.to_owned(), Custom::Int(i32::try_from(index + 1)?)),
-            (ORDER.to_owned(), Custom::Int(i32::try_from(walk.order)?)),
-        ];
-        if names::is_changed_by_blender(&instance.name, name_counts[node_names[index].as_str()] > 1)
-        {
-            customs.push((NAME.to_owned(), Custom::Text(instance.name.clone())));
+    let mut fbx_ids = vec![0i64; all];
+    let mut root_models = Vec::new();
+    let mut attribute_count = 0;
+    let mut geometry_count = 0;
+    // Parents before children, so that each connects to an id given.
+    let mut order: Vec<usize> = Vec::with_capacity(all);
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); all];
+    let mut tops = Vec::new();
+    for (node, layout_node) in layout.nodes.iter().enumerate() {
+        match layout_node.parent {
+            Some(parent) => children[parent].push(node),
+            None => tops.push(node),
         }
-        // The reader hangs a part from the nearest instance above it that is
-        // no part where it has no roblox_parent, as the native layer hangs a
-        // part's mesh.
-        if let Some(parent) = walk.parent
-            && is_part(database, class)
-            && is_part(database, &instance_of(dom, &walked, parent).class)
-        {
-            customs.push((PARENT.to_owned(), Custom::Int(i32::try_from(parent + 1)?)));
-        }
-
-        let mut unknown: Vec<[String; 3]> = Vec::new();
-        let properties = migrated(instance, path, database);
-        let mut keys: Vec<&Ustr> = properties.keys().collect();
-        keys.sort();
-        for key in keys {
-            let value = &properties[key];
-            match key.as_str() {
-                "Name" => continue,
-                "Tags" => {
-                    if let Variant::Tags(tags) = value
-                        && !tags.is_empty()
-                    {
-                        customs.push((
-                            TAGS.to_owned(),
-                            Custom::Text(encoding::write_list(tags.iter())),
-                        ));
-                    }
-                    continue;
-                }
-                "Attributes" => {
-                    if let Variant::Attributes(attributes) = value {
-                        write_attributes(class, attributes, database, &mut customs)
-                            .with_context(|| format!("Failed to write {path}'s attributes"))?;
-                    }
-                    continue;
-                }
-                _ => {}
+    }
+    let mut stack: Vec<usize> = tops.into_iter().rev().collect();
+    while let Some(node) = stack.pop() {
+        order.push(node);
+        stack.extend(children[node].iter().rev());
+    }
+    for node in order {
+        let layout_node = &layout.nodes[node];
+        let mut customs: Vec<(String, Custom)> = Vec::new();
+        let mut geometry = None;
+        if node < count {
+            let walk = &walked[node];
+            let instance = instance(node);
+            let class = instance.class.as_str();
+            let path = &instance.name;
+            schemas[walk.root]
+                .entry(class.to_owned())
+                .or_insert_with(|| schema::serialised(database, class));
+            customs.extend([
+                (CLASS.to_owned(), Custom::Text(class.to_owned())),
+                (ID.to_owned(), Custom::Int(i32::try_from(node + 1)?)),
+                (ORDER.to_owned(), Custom::Int(i32::try_from(walk.order)?)),
+            ]);
+            // A joint's bone is named after its part, so its own name is
+            // always roblox_name.
+            if layout_node.is_joint()
+                || names::is_changed_by_blender(
+                    &instance.name,
+                    name_counts[node_names[node].as_str()] > 1,
+                )
+            {
+                customs.push((NAME.to_owned(), Custom::Text(instance.name.clone())));
             }
-            let failed = || format!("Failed to write {path}'s {key}");
-            match schema::lookup(database, class, key) {
-                Known::Serialised { name, ty } if ty.holds(value) => {
-                    let enum_name = match &ty {
-                        Type::Enum(name) => name.as_deref(),
-                        Type::Value(_) => None,
+            if layout.fallback(node, &is_part_index) != walk.parent {
+                let parent = walk
+                    .parent
+                    .map_or(Ok(0), |parent| i32::try_from(parent + 1))?;
+                customs.push((PARENT.to_owned(), Custom::Int(parent)));
+            }
+            if let native::Kind::Mesh(made) = layout_node.kind {
+                let mesh = native::geometry(made, native::size(database, instance));
+                customs.push((MESH_HASH.to_owned(), Custom::Text(native::hash(&mesh))));
+                if made.is_placeholder {
+                    customs.push((PLACEHOLDER.to_owned(), Custom::Int(1)));
+                    let content = match instance.properties.get(&Ustr::from("MeshContent")) {
+                        Some(Variant::Content(content)) => {
+                            content.as_uri().unwrap_or("none").to_owned()
+                        }
+                        _ => "none".to_owned(),
                     };
-                    let custom =
-                        encoding::encode(value, enum_name, database, &refs).with_context(failed)?;
-                    customs.push((name.to_owned(), custom));
+                    warn!(
+                        "{path} is a placeholder box, as rbx-fbx doesn't hold mesh files yet; its \
+                         MeshContent ({content}) is kept"
+                    );
                 }
-                // Migrated by `migrated`, which leaves none.
-                Known::Migrates(_) => {}
-                Known::NotSerialised => warn!(
-                    "{path}'s {key} is left out: it's a property of {class} that isn't in a file, \
-                     as rbx_binary doesn't write it"
-                ),
-                // A property the database doesn't know, or of another type
-                // than the database's, is a property of its own type.
-                Known::Serialised { .. } | Known::Unknown => {
-                    let ty = Type::of_value(value).with_context(failed)?;
-                    let text = encoding::encode(value, None, database, &refs)
-                        .with_context(failed)?
-                        .into_text();
-                    unknown.push([key.to_string(), ty.name(), text]);
+                geometry = Some((format!("#{}", node + 1), mesh));
+            }
+
+            let mut unknown: Vec<[String; 3]> = Vec::new();
+            let properties = migrated(instance, path, database);
+            let mut keys: Vec<&Ustr> = properties.keys().collect();
+            keys.sort();
+            for key in keys {
+                let value = &properties[key];
+                match key.as_str() {
+                    "Name" => continue,
+                    "Tags" => {
+                        if let Variant::Tags(tags) = value
+                            && !tags.is_empty()
+                        {
+                            customs.push((
+                                TAGS.to_owned(),
+                                Custom::Text(encoding::write_list(tags.iter())),
+                            ));
+                        }
+                        continue;
+                    }
+                    "Attributes" => {
+                        if let Variant::Attributes(attributes) = value {
+                            write_attributes(class, attributes, database, &mut customs)
+                                .with_context(|| format!("Failed to write {path}'s attributes"))?;
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+                let failed = || format!("Failed to write {path}'s {key}");
+                match schema::lookup(database, class, key) {
+                    Known::Serialised { name, ty } if ty.holds(value) => {
+                        let enum_name = match &ty {
+                            Type::Enum(name) => name.as_deref(),
+                            Type::Value(_) => None,
+                        };
+                        let custom = encoding::encode(value, enum_name, database, &refs)
+                            .with_context(failed)?;
+                        customs.push((name.to_owned(), custom));
+                    }
+                    // Migrated by `migrated`, which leaves none.
+                    Known::Migrates(_) => {}
+                    Known::NotSerialised => warn!(
+                        "{path}'s {key} is left out: it's a property of {class} that isn't in a \
+                         file, as rbx_binary doesn't write it"
+                    ),
+                    // A property the database doesn't know, or of another type
+                    // than the database's, is a property of its own type.
+                    Known::Serialised { .. } | Known::Unknown => {
+                        let ty = Type::of_value(value).with_context(failed)?;
+                        let text = encoding::encode(value, None, database, &refs)
+                            .with_context(failed)?
+                            .into_text();
+                        unknown.push([key.to_string(), ty.name(), text]);
+                    }
                 }
             }
-        }
-        if !unknown.is_empty() {
-            customs.push((
-                PROPERTIES.to_owned(),
-                Custom::Text(encoding::write_items(unknown)),
-            ));
+            if !unknown.is_empty() {
+                customs.push((
+                    PROPERTIES.to_owned(),
+                    Custom::Text(encoding::write_items(unknown)),
+                ));
+            }
+            // The root's settings are filled in once every instance under
+            // it has its class in the schema.
+            if walk.parent.is_none() {
+                customs.push((DATABASE.to_owned(), Custom::Text(schema::version(database))));
+                customs.push((SCHEMA.to_owned(), Custom::Text(String::new())));
+            }
+        } else {
+            customs.push((CLASS.to_owned(), Custom::Text(String::new())));
         }
 
         let model_id = new_id();
-        let attribute_id = new_id();
-        fbx_ids.push(model_id);
-        let local = &locals[index];
+        fbx_ids[node] = model_id;
+        let local = &locals[node];
         let mut props = vec![
             p(
                 "Lcl Translation",
@@ -528,42 +620,72 @@ pub fn nodes(
             ),
             p("InheritType", "enum", "", "", vec![1i32.into()]),
         ];
-        // The root's settings are filled in once every instance under it
-        // has its class in the schema.
-        if walk.parent.is_none() {
-            customs.push((DATABASE.to_owned(), Custom::Text(schema::version(database))));
-            customs.push((SCHEMA.to_owned(), Custom::Text(String::new())));
-        }
         customs.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
         props.extend(
             customs
                 .into_iter()
                 .map(|(name, custom)| custom_property(&name, custom)),
         );
-        objects.push(
-            Node::new(
-                "NodeAttribute",
-                vec![
-                    attribute_id.into(),
-                    object_name(&node_names[index], "NodeAttribute"),
-                    "Null".into(),
-                ],
-            )
-            .with(Node::new("TypeFlags", vec!["Null".into()])),
-        );
-        objects.push(model(model_id, &node_names[index], "Null", props));
-        let parent_id = walk.parent.map_or(0, |parent| fbx_ids[parent]);
-        connections.push(connection(model_id, parent_id));
-        connections.push(connection(attribute_id, model_id));
+        let name = &node_names[node];
+        let parent_id = layout_node.parent.map_or(0, |parent| fbx_ids[parent]);
+        match layout_node.kind {
+            native::Kind::Mesh(_) => {
+                let (geometry_name, mesh) = geometry.expect("a mesh has its geometry");
+                let geometry_id = new_id();
+                objects.push(geometry_node(geometry_id, &geometry_name, &mesh));
+                if node < count && walked[node].parent.is_none() {
+                    root_models.push((objects.len(), walked[node].root));
+                }
+                objects.push(model(model_id, name, "Mesh", props));
+                connections.push(connection(model_id, parent_id));
+                connections.push(connection(geometry_id, model_id));
+                geometry_count += 1;
+            }
+            native::Kind::Null | native::Kind::Bone => {
+                let attribute_id = new_id();
+                let bone = is_bone(node);
+                let mut attribute = Node::new(
+                    "NodeAttribute",
+                    vec![
+                        attribute_id.into(),
+                        object_name(name, "NodeAttribute"),
+                        if bone { "LimbNode" } else { "Null" }.into(),
+                    ],
+                )
+                .with(Node::new(
+                    "TypeFlags",
+                    vec![if bone { "Skeleton" } else { "Null" }.into()],
+                ));
+                if bone {
+                    attribute = attribute.with(properties(vec![p(
+                        "Size",
+                        "double",
+                        "Number",
+                        "",
+                        vec![1.0.into()],
+                    )]));
+                }
+                objects.push(attribute);
+                if node < count && walked[node].parent.is_none() {
+                    root_models.push((objects.len(), walked[node].root));
+                }
+                objects.push(model(
+                    model_id,
+                    name,
+                    if bone { "LimbNode" } else { "Null" },
+                    props,
+                ));
+                connections.push(connection(model_id, parent_id));
+                connections.push(connection(attribute_id, model_id));
+                attribute_count += 1;
+            }
+        }
     }
 
     // Each root's schema, in place of the empty one.
-    for (index, walk) in walked.iter().enumerate() {
-        if walk.parent.is_some() {
-            continue;
-        }
-        let text = schema::write(&schemas[walk.root]);
-        let model = &mut objects[index * 2 + 1];
+    for (at, root) in root_models {
+        let text = schema::write(&schemas[root]);
+        let model = &mut objects[at];
         let list = model
             .children
             .iter_mut()
@@ -577,11 +699,69 @@ pub fn nodes(
         entry.props[4] = text.as_str().into();
     }
 
-    Ok(file_nodes(walked.len(), objects, connections))
+    Ok(file_nodes(
+        Counts {
+            models: all,
+            attributes: attribute_count,
+            geometries: geometry_count,
+        },
+        objects,
+        connections,
+    ))
 }
 
-fn instance_of<'a>(dom: &'a WeakDom, walked: &[Walked], index: usize) -> &'a Instance {
-    dom.get_by_ref(walked[index].referent).unwrap()
+/// A mesh's `Geometry`, as Blender writes one: its points, its polygons,
+/// each one's last corner written as its bitwise not, and a normal at each
+/// corner.
+fn geometry_node(id: i64, name: &str, mesh: &shapes::Mesh) -> Node {
+    let indices: Vec<i32> = mesh
+        .polygons
+        .iter()
+        .flat_map(|polygon| {
+            let last = polygon.len() - 1;
+            polygon.iter().enumerate().map(move |(at, &corner)| {
+                let corner = corner as i32;
+                if at == last { !corner } else { corner }
+            })
+        })
+        .collect();
+    let normals: Vec<f64> = mesh.normals.iter().flatten().flatten().copied().collect();
+    Node::new(
+        "Geometry",
+        vec![id.into(), object_name(name, "Geometry"), "Mesh".into()],
+    )
+    .with(properties(vec![]))
+    .with(Node::new("GeometryVersion", vec![124i32.into()]))
+    .with(Node::new(
+        "Vertices",
+        vec![Value::F64Array(
+            mesh.positions.iter().flatten().copied().collect(),
+        )],
+    ))
+    .with(Node::new(
+        "PolygonVertexIndex",
+        vec![Value::I32Array(indices)],
+    ))
+    .with(
+        Node::new("LayerElementNormal", vec![0i32.into()])
+            .with(Node::new("Version", vec![101i32.into()]))
+            .with(Node::new("Name", vec!["".into()]))
+            .with(Node::new(
+                "MappingInformationType",
+                vec!["ByPolygonVertex".into()],
+            ))
+            .with(Node::new("ReferenceInformationType", vec!["Direct".into()]))
+            .with(Node::new("Normals", vec![Value::F64Array(normals)])),
+    )
+    .with(
+        Node::new("Layer", vec![0i32.into()])
+            .with(Node::new("Version", vec![100i32.into()]))
+            .with(
+                Node::new("LayerElement", vec![])
+                    .with(Node::new("Type", vec!["LayerElementNormal".into()]))
+                    .with(Node::new("TypedIndex", vec![0i32.into()])),
+            ),
+    )
 }
 
 fn connection(child: i64, parent: i64) -> Node {
@@ -630,8 +810,33 @@ fn write_attributes(
     Ok(())
 }
 
+/// The objects' indices, each after its FBX parent.
+fn parents_first(objects: &[Object]) -> Vec<usize> {
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); objects.len()];
+    let mut order = Vec::with_capacity(objects.len());
+    let mut stack = Vec::new();
+    for (index, object) in objects.iter().enumerate() {
+        match object.parent {
+            Some(parent) => children[parent].push(index),
+            None => stack.push(index),
+        }
+    }
+    while let Some(index) = stack.pop() {
+        order.push(index);
+        stack.extend(&children[index]);
+    }
+    order
+}
+
+/// How many of each kind of object a file holds.
+struct Counts {
+    models: usize,
+    attributes: usize,
+    geometries: usize,
+}
+
 /// The file's top-level nodes around its objects, as Blender writes them.
-fn file_nodes(count: usize, objects: Vec<Node>, connections: Vec<Node>) -> Vec<Node> {
+fn file_nodes(counts: Counts, objects: Vec<Node>, connections: Vec<Node>) -> Vec<Node> {
     let int = |name: &str, value: i32| p(name, "int", "Integer", "", vec![value.into()]);
     let object_type = |name: &str, count: usize| {
         Node::new("ObjectType", vec![name.into()])
@@ -639,13 +844,17 @@ fn file_nodes(count: usize, objects: Vec<Node>, connections: Vec<Node>) -> Vec<N
     };
     let definitions = Node::new("Definitions", vec![])
         .with(Node::new("Version", vec![100i32.into()]))
-        .with(Node::new("Count", vec![((1 + 2 * count) as i32).into()]))
+        .with(Node::new(
+            "Count",
+            vec![((1 + counts.models + counts.attributes + counts.geometries) as i32).into()],
+        ))
         .with(object_type("GlobalSettings", 1))
-        .with(object_type("NodeAttribute", count))
+        .with(object_type("NodeAttribute", counts.attributes))
         .with(
-            object_type("Model", count)
+            object_type("Model", counts.models)
                 .with(Node::new("PropertyTemplate", vec!["FbxNode".into()]).with(model_template())),
-        );
+        )
+        .with(object_type("Geometry", counts.geometries));
     // No version, so that a release doesn't change the bytes of every FBX.
     let creator = "rbx-fbx";
     let studs = CENTIMETRES_PER_STUD;
@@ -738,6 +947,8 @@ pub struct Read {
     pub dom: WeakDom,
     pub roots: Vec<Ref>,
     pub unresolved: Vec<Unresolved>,
+    /// The mesh files of parts whose meshes are new.
+    pub files: Vec<native::MeshFile>,
 }
 
 /// Whether the file holds a node of the generic layer.
@@ -762,6 +973,10 @@ struct Info {
     /// The class of the instance it stands for; `None` for a node that
     /// stands for none.
     class: Option<String>,
+    /// Whether the node has no `roblox_class` and the reader gave it its
+    /// class: a mesh is a `MeshPart`, and a bone that carries one a
+    /// `Motor6D`.
+    is_inferred: bool,
     settings: BTreeMap<String, Raw>,
     values: Vec<(String, Raw)>,
 }
@@ -772,9 +987,54 @@ pub fn read(scene: &Objects, database: &ReflectionDatabase) -> anyhow::Result<Re
     let objects = &scene.objects;
     let count = objects.len();
     let studs = scene.unit_scale / CENTIMETRES_PER_STUD;
+    let world = scene.world()?;
+    let affines: Vec<Affine> = world
+        .rest
+        .iter()
+        .map(|affine| to_model::to_roblox(affine, studs))
+        .collect();
+
+    // Each mesh with faces as a part's: its place and size from its frame
+    // and bounds, its mesh file and its hash.
+    let mut meshes: HashMap<usize, native::PartMesh> = HashMap::new();
+    for (index, object) in objects.iter().enumerate() {
+        if object.kind != Kind::Mesh {
+            continue;
+        }
+        let failed = || format!("Failed to read the mesh {}", object.name);
+        let Some(shape) = to_model::shape(object, &affines[index]).with_context(failed)? else {
+            continue;
+        };
+        let geometry = geometry::read(object.geometry.context("A mesh has no geometry")?)
+            .with_context(failed)?;
+        let triangles: Vec<[(Vec3, [f64; 2]); 3]> = geometry
+            .triangles
+            .iter()
+            .map(|triangle| {
+                triangle.map(|corner| (corner.position, corner.uv.unwrap_or([0.0, 0.0])))
+            })
+            .collect();
+        meshes.insert(
+            index,
+            native::PartMesh {
+                frame: shape.frame,
+                size: shape.size,
+                mesh: mesh::write(&shape.triangles),
+                hash: shapes::hash(&triangles),
+            },
+        );
+    }
+    let mut carries_mesh = vec![false; count];
+    for object in objects {
+        if object.kind == Kind::Mesh
+            && let Some(parent) = object.parent
+        {
+            carries_mesh[parent] = true;
+        }
+    }
 
     let mut infos = Vec::with_capacity(count);
-    for object in objects {
+    for (index, object) in objects.iter().enumerate() {
         let mut settings = BTreeMap::new();
         let mut values = Vec::new();
         for property in &object.properties {
@@ -791,12 +1051,23 @@ pub fn read(scene: &Objects, database: &ReflectionDatabase) -> anyhow::Result<Re
                 values.push((property.name.clone(), raw));
             }
         }
+        let mut is_inferred = false;
         let class = match settings.get(CLASS) {
             Some(raw) => {
                 let class = raw
                     .text()
                     .with_context(|| format!("{}'s {CLASS} is not text", object.name))?;
                 (!class.is_empty()).then(|| class.to_owned())
+            }
+            // A mesh with no class is a MeshPart of its geometry, as one
+            // made in Blender is, and a bone that carries a mesh a Motor6D.
+            None if meshes.contains_key(&index) => {
+                is_inferred = true;
+                Some("MeshPart".to_owned())
+            }
+            None if object.kind == Kind::Bone && carries_mesh[index] => {
+                is_inferred = true;
+                Some("Motor6D".to_owned())
             }
             None => {
                 if object.kind != Kind::Bone || !object.name.ends_with("_end") {
@@ -811,6 +1082,7 @@ pub fn read(scene: &Objects, database: &ReflectionDatabase) -> anyhow::Result<Re
         };
         infos.push(Info {
             class,
+            is_inferred,
             settings,
             values,
         });
@@ -871,22 +1143,78 @@ pub fn read(scene: &Objects, database: &ReflectionDatabase) -> anyhow::Result<Re
         );
     }
 
-    // Places, in Roblox's world.
-    let world = scene.world()?;
-    let worlds: Vec<Frame> = world
-        .rest
+    // Places, in Roblox's world: a bone's axes its own, any other node's
+    // Blender's, and a part's mesh's its frame centred on its bounds.
+    let worlds: Vec<Frame> = affines
         .iter()
-        .map(|affine| {
-            let affine = to_model::to_roblox(affine, studs);
+        .enumerate()
+        .map(|(index, affine)| {
+            if let Some(mesh) = meshes.get(&index) {
+                return mesh.frame;
+            }
             let rotation = math::rotation_of(&affine.linear).unwrap_or(BLENDER_TO_ROBLOX);
             Frame {
-                rotation: math::mul(&rotation, &math::transpose(&BLENDER_TO_ROBLOX)),
+                rotation: if objects[index].kind == Kind::Bone {
+                    rotation
+                } else {
+                    math::mul(&rotation, &math::transpose(&BLENDER_TO_ROBLOX))
+                },
                 position: affine.translation,
             }
         })
         .collect();
+    // The largest coordinate of each node's FBX ancestors' places, and of
+    // its own and theirs.
+    let mut above = vec![Noise::default(); count];
+    let mut scales = vec![Noise::default(); count];
+    for index in parents_first(objects) {
+        above[index] = objects[index]
+            .parent
+            .map_or(Noise::default(), |parent| scales[parent]);
+        scales[index] = Noise {
+            scale: worlds[index]
+                .position
+                .iter()
+                .fold(above[index].scale, |largest, value| {
+                    largest.max(value.abs())
+                }),
+            is_through_bone: above[index].is_through_bone || objects[index].kind == Kind::Bone,
+        };
+    }
     let is_instance = |index: usize| infos[index].class.is_some();
     let class_of = |index: usize| infos[index].class.as_deref().unwrap_or_default();
+    // A mesh is a part's only where its class is a part's.
+    meshes.retain(|&index, _| is_part(database, class_of(index)));
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); count];
+    for (index, object) in objects.iter().enumerate() {
+        if let Some(parent) = object.parent {
+            children[parent].push(index);
+        }
+    }
+    for siblings in &mut children {
+        siblings.sort_by(|a, b| {
+            objects[*a]
+                .name
+                .as_bytes()
+                .cmp(objects[*b].name.as_bytes())
+                .then(a.cmp(b))
+        });
+    }
+    let hierarchy = native::Hierarchy {
+        kinds: objects.iter().map(|object| object.kind).collect(),
+        names: objects.iter().map(|object| object.name.clone()).collect(),
+        parents: objects.iter().map(|object| object.parent).collect(),
+        children,
+        is_part_mesh: (0..count)
+            .map(|index| meshes.contains_key(&index))
+            .collect(),
+        is_joint_bone: (0..count)
+            .map(|index| {
+                objects[index].kind == Kind::Bone
+                    && native::is_joint_class(database, class_of(index))
+            })
+            .collect(),
+    };
     let value_of = |index: usize, name: &str| {
         infos[index]
             .values
@@ -908,9 +1236,13 @@ pub fn read(scene: &Objects, database: &ReflectionDatabase) -> anyhow::Result<Re
         match place_of(database, class_of(index)) {
             Some(place) => {
                 let generic = generic_place(place, generic_value(index, place).as_ref());
-                agree(&in_world(place, &generic, parent_world), &worlds[index])
+                agree_at(
+                    &in_world(place, &generic, parent_world),
+                    &worlds[index],
+                    above[index],
+                )
             }
-            None => agree(parent_world, &worlds[index]),
+            None => agree_at(parent_world, &worlds[index], above[index]),
         }
     };
     let fbx_parent_world = |index: usize| {
@@ -954,6 +1286,26 @@ pub fn read(scene: &Objects, database: &ReflectionDatabase) -> anyhow::Result<Re
         } else {
             in_place
         };
+        // Of meshes, the one whose geometry still has the name the writer
+        // gave it: Blender names a copy's `.001`.
+        let named = format!("#{id}");
+        let has_its_geometry: Vec<usize> = pool
+            .iter()
+            .copied()
+            .filter(|&index| {
+                objects[index]
+                    .geometry
+                    .and_then(|geometry| geometry.props.get(1))
+                    .and_then(|name| name.as_bytes())
+                    .and_then(|name| name.split(|&byte| byte == 0).next())
+                    .is_some_and(|name| name == named.as_bytes())
+            })
+            .collect();
+        let pool = if has_its_geometry.is_empty() {
+            pool
+        } else {
+            has_its_geometry
+        };
         let keeper = *pool.iter().min_by(|a, b| name_order(a, b)).unwrap();
         node_of_id.insert(id, keeper);
         let others: Vec<usize> = nodes
@@ -981,11 +1333,20 @@ pub fn read(scene: &Objects, database: &ReflectionDatabase) -> anyhow::Result<Re
 
     // Parents.
     let fallback = |index: usize| -> Option<usize> {
+        // A joint's bone carries its Part1, which is not its child.
+        if hierarchy.is_joint_bone[index]
+            && let Some(part) = hierarchy.carried(index)
+        {
+            return Some(part);
+        }
         let is_part_node = is_part(database, class_of(index));
         let mut at = objects[index].parent;
         let mut depth = 0;
         while let Some(object) = at {
-            if is_instance(object) && !(is_part_node && is_part(database, class_of(object))) {
+            if is_instance(object)
+                && !hierarchy.is_joint_bone[object]
+                && !(is_part_node && is_part(database, class_of(object)))
+            {
                 return Some(object);
             }
             depth += 1;
@@ -1073,6 +1434,13 @@ pub fn read(scene: &Objects, database: &ReflectionDatabase) -> anyhow::Result<Re
     // Names and order.
     let name_of = |index: usize| -> String {
         let name = &objects[index].name;
+        // A joint's bone is named after its part, its joint by roblox_name.
+        if hierarchy.is_joint_bone[index] {
+            return match infos[index].settings.get(NAME).map(Raw::text) {
+                Some(Ok(roblox_name)) => roblox_name.to_owned(),
+                _ => names::without_number(name).to_owned(),
+            };
+        }
         match infos[index].settings.get(NAME).map(Raw::text) {
             Some(Ok(roblox_name)) if names::is_made_by_blender(name, roblox_name) => {
                 roblox_name.to_owned()
@@ -1173,6 +1541,25 @@ pub fn read(scene: &Objects, database: &ReflectionDatabase) -> anyhow::Result<Re
         let mut attribute_raws: Vec<(&String, &Raw)> = Vec::new();
         for (property, raw) in &infos[index].values {
             let failed = || format!("Failed to read {name}'s {property}");
+            if infos[index].is_inferred
+                && is_part(database, class)
+                && !matches!(
+                    schema::lookup(database, class, property),
+                    Known::Serialised { .. }
+                )
+                && shapes::SHAPE_CLASSES.iter().any(|shape| {
+                    matches!(
+                        schema::lookup(database, shape, property),
+                        Known::Serialised { .. } | Known::Migrates(_)
+                    )
+                })
+            {
+                warn!(
+                    "{name}'s {property} is left out: it's a property of the part it was, which \
+                     its {class} hasn't"
+                );
+                continue;
+            }
             if schema::SET_APART.contains(&property.as_str()) {
                 warn!(
                     "{name}'s custom property {property} is left out: rbx-fbx sets {property} itself"
@@ -1334,12 +1721,19 @@ pub fn read(scene: &Objects, database: &ReflectionDatabase) -> anyhow::Result<Re
             }
         }
 
-        // The native form: the node's place.
-        if let Some(place) = place_of(database, class) {
+        // The native form: the node's place. A part's mesh's is read with
+        // its joints below.
+        if let Some(place) = place_of(database, class)
+            && !hierarchy.is_part_mesh[index]
+        {
             let property = Ustr::from(place_property(place));
             let generic = generic_place(place, values.get(&property));
             let parent_world = parents[&index].map_or(Frame::IDENTITY, |parent| worlds[parent]);
-            if !agree(&in_world(place, &generic, &parent_world), &worlds[index]) {
+            if !agree_at(
+                &in_world(place, &generic, &parent_world),
+                &worlds[index],
+                above[index],
+            ) {
                 let native = match place {
                     Place::Attachment => parent_world.inverse().mul(&worlds[index]),
                     Place::Part | Place::Model => worlds[index],
@@ -1383,10 +1777,39 @@ pub fn read(scene: &Objects, database: &ReflectionDatabase) -> anyhow::Result<Re
         }));
     }
 
+    let ids: HashMap<usize, i64> = node_of_id.iter().map(|(&id, &node)| (node, id)).collect();
+    let classes: Vec<Option<String>> = infos.iter().map(|info| info.class.clone()).collect();
+    let mut stored_hashes = HashMap::new();
+    let mut placeholders = HashSet::new();
+    for (index, info) in infos.iter().enumerate() {
+        if let Some(Ok(hash)) = info.settings.get(MESH_HASH).map(Raw::text) {
+            stored_hashes.insert(index, hash.to_owned());
+        }
+        if matches!(info.settings.get(PLACEHOLDER).map(Raw::int), Some(Ok(1))) {
+            placeholders.insert(index);
+        }
+    }
+    let files = native::read(
+        &native::ReadScene {
+            hierarchy: &hierarchy,
+            classes: &classes,
+            referents: &referents,
+            worlds: &worlds,
+            meshes: &meshes,
+            scales: &scales,
+            stored_hashes: &stored_hashes,
+            placeholders: &placeholders,
+            ids: &ids,
+        },
+        &mut dom,
+        database,
+    );
+
     Ok(Read {
         dom,
         roots: tree_roots,
         unresolved,
+        files,
     })
 }
 

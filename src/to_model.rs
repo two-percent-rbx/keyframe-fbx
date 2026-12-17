@@ -86,10 +86,10 @@ enum Joint {
 }
 
 /// A mesh's triangles moved into its part's space, and where the part is.
-struct Shape {
-    triangles: Vec<[mesh::Corner; 3]>,
-    frame: Frame,
-    size: Vec3,
+pub(super) struct Shape {
+    pub triangles: Vec<[mesh::Corner; 3]>,
+    pub frame: Frame,
+    pub size: Vec3,
     colour: Option<Vec3>,
 }
 
@@ -121,7 +121,7 @@ fn frame(object: &Object, world: &Affine) -> anyhow::Result<Frame> {
     })
 }
 
-fn shape(object: &Object, world: &Affine) -> anyhow::Result<Option<Shape>> {
+pub(super) fn shape(object: &Object, world: &Affine) -> anyhow::Result<Option<Shape>> {
     let node = object.geometry.context("A mesh has no geometry")?;
     let geometry = geometry::read(node)?;
     if geometry.triangles.is_empty() {

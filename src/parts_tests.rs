@@ -1,0 +1,1076 @@
+//! Parts and joints, slice 2 of `docs/mapping.md`: the shapes' meshes, the
+//! walk of an assembly, welds, `Motor6D` and `AnimationConstraint` bones,
+//! the R15 and a model of every shape and weld through an FBX and back,
+//! through Blender too, and Blender's edits.
+
+use super::{
+    Assets, compare_models, fbx_to_model, fbx_to_tree, generic, model, reader,
+    scene::{self, Kind},
+    tree_tests::{
+        ROUND_TRIP, as_the_reader_fills, blender, bundled, child, differences, edited, fixture,
+        instance_named, model_named, properties_of, property, through_blender,
+    },
+    tree_to_fbx,
+    writer::Value,
+};
+use rbx_dom_weak::{
+    InstanceBuilder, WeakDom,
+    types::{CFrame, Content, Enum, Matrix3, Ref, Variant, Vector3},
+};
+use std::{collections::BTreeMap, process::Command};
+
+/// The sine and cosine of an angle, a quarter turn's exact, as
+/// `rbx_binary` writes a CFrame of quarter turns as exact.
+fn sin_cos(degrees: f32) -> (f32, f32) {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let exact = |value: f32| if value.abs() < 1e-6 { 0.0 } else { value };
+    (exact(sin), exact(cos))
+}
+
+fn turned(position: [f32; 3], degrees: f32) -> CFrame {
+    let (sin, cos) = sin_cos(degrees);
+    CFrame::new(
+        Vector3::new(position[0], position[1], position[2]),
+        Matrix3::new(
+            Vector3::new(cos, 0.0, sin),
+            Vector3::new(0.0, 1.0, 0.0),
+            // Not -0.0, which a value read back doesn't keep.
+            Vector3::new(0.0 - sin, 0.0, cos),
+        ),
+    )
+}
+
+/// A turn about X then Z, so that a frame isn't only turned about Y.
+fn tilted(position: [f32; 3], x: f32, z: f32) -> CFrame {
+    let (sx, cx) = sin_cos(x);
+    let (sz, cz) = sin_cos(z);
+    // Rz * Rx, by rows.
+    CFrame::new(
+        Vector3::new(position[0], position[1], position[2]),
+        Matrix3::new(
+            Vector3::new(cz, 0.0 - sz * cx, sz * sx),
+            Vector3::new(sz, cz * cx, 0.0 - cz * sx),
+            Vector3::new(0.0, sx, cx),
+        ),
+    )
+}
+
+fn frame(cframe: &CFrame) -> super::math::Frame {
+    model::frame_of(cframe)
+}
+
+fn cframe(frame: &super::math::Frame) -> CFrame {
+    super::to_model::cframe(frame)
+}
+
+/// `a * b`, as Roblox multiplies CFrames.
+fn times(a: &CFrame, b: &CFrame) -> CFrame {
+    cframe(&frame(a).mul(&frame(b)))
+}
+
+fn inverse(a: &CFrame) -> CFrame {
+    cframe(&frame(a).inverse())
+}
+
+fn part(class: &str, name: &str, cframe: CFrame) -> InstanceBuilder {
+    InstanceBuilder::new(class)
+        .with_name(name)
+        .with_property("CFrame", cframe)
+        .with_property("Size", Vector3::new(2.0, 1.5, 3.0))
+}
+
+fn shaped(name: &str, shape: u32, cframe: CFrame) -> InstanceBuilder {
+    part("Part", name, cframe).with_property("Shape", Enum::from_u32(shape))
+}
+
+/// A model of every shape and weld: `Base` welds `Ball` by a `Weld` with a
+/// `C1`, `Cylinder` by a `ManualWeld`, `Wedge` by a `Snap`, `CornerWedge` by
+/// a `WeldConstraint` and `WedgePart` by a `RigidConstraint`; a `Motor6D`
+/// from the welded `Cylinder` moves `Arm`, an `AnimationConstraint` moves
+/// `Claw` from it, and a `WeldConstraint` holds the `MeshPart` `Gem` to the
+/// claw. A `TrussPart` is jointed to nothing, and a `Tool` holds a handle
+/// with a blade welded to it and a guard on a `Motor6D`.
+pub(super) fn parts_model() -> (WeakDom, Ref) {
+    let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+    let model = dom.insert(
+        dom.root_ref(),
+        InstanceBuilder::new("Model")
+            .with_name("Parts")
+            .with_property(
+                "WorldPivotData",
+                Variant::OptionalCFrame(Some(turned([1.0, 2.0, 3.0], 30.0))),
+            ),
+    );
+    let base_place = tilted([0.0, 5.0, 0.0], 10.0, 20.0);
+    let base = dom.insert(model, shaped("Base", 1, base_place));
+    dom.get_by_ref_mut(model)
+        .unwrap()
+        .properties
+        .insert("PrimaryPart".into(), Variant::Ref(base));
+
+    let weld = |dom: &mut WeakDom,
+                class: &str,
+                name: &str,
+                part0: Ref,
+                part1: Ref,
+                c0: CFrame,
+                c1: CFrame| {
+        dom.insert(
+            part1,
+            InstanceBuilder::new(class)
+                .with_name(name)
+                .with_property("Part0", part0)
+                .with_property("Part1", part1)
+                .with_property("C0", c0)
+                .with_property("C1", c1),
+        )
+    };
+    let place_of = |dom: &WeakDom, part: Ref| match dom
+        .get_by_ref(part)
+        .unwrap()
+        .properties
+        .get(&"CFrame".into())
+    {
+        Some(Variant::CFrame(cframe)) => *cframe,
+        _ => unreachable!(),
+    };
+
+    let c0 = tilted([0.0, 2.0, 0.0], 45.0, 0.0);
+    let c1 = tilted([0.5, -1.0, 0.0], 0.0, -20.0);
+    let ball = dom.insert(
+        model,
+        shaped("Ball", 0, times(&times(&base_place, &c0), &inverse(&c1))),
+    );
+    weld(&mut dom, "Weld", "BallWeld", base, ball, c0, c1);
+
+    let c0 = turned([3.0, 0.0, 0.0], 0.0);
+    let cylinder = dom.insert(model, shaped("Cylinder", 2, times(&base_place, &c0)));
+    weld(
+        &mut dom,
+        "ManualWeld",
+        "CylinderWeld",
+        base,
+        cylinder,
+        c0,
+        CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()),
+    );
+
+    let c0 = turned([-3.0, 0.0, 0.0], 90.0);
+    let wedge = dom.insert(model, shaped("Wedge", 3, times(&base_place, &c0)));
+    weld(
+        &mut dom,
+        "Snap",
+        "WedgeSnap",
+        base,
+        wedge,
+        c0,
+        CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()),
+    );
+
+    let corner = dom.insert(
+        model,
+        shaped("CornerWedge", 4, tilted([0.5, 7.0, 3.0], -15.0, 5.0)),
+    );
+    dom.insert(
+        corner,
+        InstanceBuilder::new("WeldConstraint")
+            .with_name("CornerWeld")
+            .with_property("Part0", base)
+            .with_property("Part1", corner),
+    );
+
+    let a0_place = turned([0.0, 0.0, 2.0], 0.0);
+    let a1_place = turned([0.0, -0.5, 0.0], 60.0);
+    let rigid_a0 = dom.insert(
+        base,
+        InstanceBuilder::new("Attachment")
+            .with_name("RigidA0")
+            .with_property("CFrame", a0_place),
+    );
+    let wedge_part = dom.insert(
+        model,
+        part(
+            "WedgePart",
+            "WedgePart",
+            times(&times(&base_place, &a0_place), &inverse(&a1_place)),
+        ),
+    );
+    let rigid_a1 = dom.insert(
+        wedge_part,
+        InstanceBuilder::new("Attachment")
+            .with_name("RigidA1")
+            .with_property("CFrame", a1_place),
+    );
+    dom.insert(
+        base,
+        InstanceBuilder::new("RigidConstraint")
+            .with_name("Rigid")
+            .with_property("Attachment0", rigid_a0)
+            .with_property("Attachment1", rigid_a1),
+    );
+
+    // A Motor6D from the welded cylinder.
+    let c0 = tilted([1.0, 0.0, 0.0], 0.0, 15.0);
+    let c1 = turned([-0.5, 0.0, 0.0], 0.0);
+    let cylinder_place = place_of(&dom, cylinder);
+    let arm = dom.insert(
+        model,
+        part(
+            "CornerWedgePart",
+            "Arm",
+            times(&times(&cylinder_place, &c0), &inverse(&c1)),
+        ),
+    );
+    weld(&mut dom, "Motor6D", "Shoulder", cylinder, arm, c0, c1);
+
+    let a0_place = turned([0.0, -1.0, 0.0], 0.0);
+    let a1_place = tilted([0.0, 0.5, 0.0], 30.0, 0.0);
+    let claw_a0 = dom.insert(
+        arm,
+        InstanceBuilder::new("Attachment")
+            .with_name("ClawA0")
+            .with_property("CFrame", a0_place),
+    );
+    let arm_place = place_of(&dom, arm);
+    let claw = dom.insert(
+        model,
+        shaped(
+            "Claw",
+            1,
+            times(&times(&arm_place, &a0_place), &inverse(&a1_place)),
+        ),
+    );
+    let claw_a1 = dom.insert(
+        claw,
+        InstanceBuilder::new("Attachment")
+            .with_name("ClawA1")
+            .with_property("CFrame", a1_place),
+    );
+    dom.insert(
+        arm,
+        InstanceBuilder::new("AnimationConstraint")
+            .with_name("Elbow")
+            .with_property("Attachment0", claw_a0)
+            .with_property("Attachment1", claw_a1),
+    );
+
+    let gem = dom.insert(
+        model,
+        part("MeshPart", "Gem", turned([4.0, 1.0, -2.0], 45.0))
+            .with_property("MeshContent", Content::from_uri("rbxassetid://99"))
+            .with_property("InitialSize", Vector3::new(1.0, 1.0, 1.0)),
+    );
+    dom.insert(
+        gem,
+        InstanceBuilder::new("WeldConstraint")
+            .with_name("GemWeld")
+            .with_property("Part0", claw)
+            .with_property("Part1", gem),
+    );
+
+    dom.insert(
+        model,
+        part("TrussPart", "Truss", turned([-6.0, 1.0, 0.0], 0.0)),
+    );
+
+    let sword = dom.insert(model, InstanceBuilder::new("Tool").with_name("Sword"));
+    let handle_place = turned([10.0, 1.0, 0.0], 0.0);
+    let handle = dom.insert(sword, part("Part", "Handle", handle_place));
+    let c0 = turned([0.0, 2.0, 0.0], 0.0);
+    let blade = dom.insert(sword, part("Part", "Blade", times(&handle_place, &c0)));
+    weld(
+        &mut dom,
+        "Weld",
+        "BladeWeld",
+        handle,
+        blade,
+        c0,
+        CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()),
+    );
+    let c0 = turned([0.0, 1.0, 0.0], 0.0);
+    let guard = dom.insert(sword, part("Part", "Guard", times(&handle_place, &c0)));
+    weld(
+        &mut dom,
+        "Motor6D",
+        "GuardJoint",
+        handle,
+        guard,
+        c0,
+        CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()),
+    );
+    (dom, model)
+}
+
+fn r15() -> (WeakDom, Ref) {
+    let dom = model::read(include_bytes!("../rigs/R15.rbxmx")).unwrap();
+    let model = dom.root().children()[0];
+    (dom, model)
+}
+
+/// The tree as `rbx_binary` reads it back, every property the reader fills
+/// filled.
+fn as_read(dom: &WeakDom, root: Ref) -> (WeakDom, Ref) {
+    let mut read = model::read(&model::write_binary(dom, &[root]).unwrap()).unwrap();
+    let read_root = read.root().children()[0];
+    as_the_reader_fills(&mut read, read_root, bundled());
+    (read, read_root)
+}
+
+fn assert_same(expected: &WeakDom, root: Ref, tree: &super::Tree) {
+    let (expected, expected_root) = as_read(expected, root);
+    assert_eq!(tree.roots().len(), 1);
+    let found = differences(&expected, expected_root, tree.dom(), tree.roots()[0]);
+    assert!(found.is_empty(), "{}", found.join("\n"));
+    assert!(tree.files().is_empty());
+}
+
+type Found = BTreeMap<String, Vec<(Kind, Option<String>, Option<String>)>>;
+
+/// A file's nodes by name, a bone's as `bone <name>`: each one's kind, the
+/// name of its FBX parent and its `roblox_class`.
+fn nodes(fbx: &[u8]) -> Found {
+    let nodes = reader::read(fbx).unwrap();
+    let objects = scene::read_objects(&nodes).unwrap();
+    let mut found = Found::new();
+    for object in &objects.objects {
+        let class = object
+            .properties
+            .iter()
+            .find(|property| property.name == generic::CLASS)
+            .and_then(|property| property.values.first())
+            .and_then(|value| value.as_bytes())
+            .map(|bytes| String::from_utf8_lossy(bytes).into_owned());
+        let parent = object
+            .parent
+            .map(|parent| objects.objects[parent].name.clone());
+        let key = if object.kind == Kind::Bone {
+            format!("bone {}", object.name)
+        } else {
+            object.name.clone()
+        };
+        found
+            .entry(key)
+            .or_default()
+            .push((object.kind, parent, class));
+    }
+    found
+}
+
+/// The one node of a name.
+fn node<'a>(nodes: &'a Found, name: &str) -> (Kind, Option<&'a str>, Option<&'a str>) {
+    let [(kind, parent, class)] = nodes
+        .get(name)
+        .unwrap_or_else(|| panic!("no node {name}"))
+        .as_slice()
+    else {
+        panic!("more than one node {name}")
+    };
+    (*kind, parent.as_deref(), class.as_deref())
+}
+
+#[test]
+fn an_r15_without_a_primary_part_roots_at_its_humanoid_root_part() {
+    let (mut dom, model) = r15();
+    dom.get_by_ref_mut(model)
+        .unwrap()
+        .properties
+        .insert("PrimaryPart".into(), Variant::Ref(Ref::none()));
+    let nodes = nodes(&tree_to_fbx(&dom, &[model], &Assets::new()).unwrap());
+    // The root's bone is a container named after it, under the model.
+    assert_eq!(
+        node(&nodes, "bone HumanoidRootPart"),
+        (Kind::Bone, Some("R15"), Some(""))
+    );
+    assert_eq!(
+        node(&nodes, "HumanoidRootPart"),
+        (Kind::Mesh, Some("HumanoidRootPart"), Some("Part"))
+    );
+    // A Motor6D is a bone named after the part it moves, under the bone of
+    // the part it hangs from, and carries that part's mesh.
+    assert_eq!(
+        node(&nodes, "bone LowerTorso"),
+        (Kind::Bone, Some("HumanoidRootPart"), Some("Motor6D"))
+    );
+    assert_eq!(
+        node(&nodes, "LowerTorso"),
+        (Kind::Mesh, Some("LowerTorso"), Some("Part"))
+    );
+    assert_eq!(
+        node(&nodes, "bone Head"),
+        (Kind::Bone, Some("UpperTorso"), Some("Motor6D"))
+    );
+    // An attachment is under its part's mesh.
+    let mut necks: Vec<_> = nodes["NeckRigAttachment"]
+        .iter()
+        .map(|(kind, parent, class)| (*kind, parent.as_deref(), class.as_deref()))
+        .collect();
+    necks.sort_by_key(|(_, parent, _)| *parent);
+    assert_eq!(
+        necks,
+        [
+            (Kind::Null, Some("Head"), Some("Attachment")),
+            (Kind::Null, Some("UpperTorso"), Some("Attachment"))
+        ]
+    );
+}
+
+/// Parts `A`, `B` and `C` in a model, with joints made by `joints` of
+/// `(class, name, part0, part1)`, each under its `Part1`.
+fn three_parts(joints: &[(&str, &str, &str, &str)]) -> (WeakDom, Ref) {
+    let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+    let model = dom.insert(dom.root_ref(), InstanceBuilder::new("Model").with_name("M"));
+    let mut parts = BTreeMap::new();
+    for (index, name) in ["A", "B", "C"].into_iter().enumerate() {
+        parts.insert(
+            name,
+            dom.insert(
+                model,
+                part("Part", name, turned([index as f32 * 3.0, 0.0, 0.0], 0.0)),
+            ),
+        );
+    }
+    for &(class, name, part0, part1) in joints {
+        dom.insert(
+            parts[part1],
+            InstanceBuilder::new(class)
+                .with_name(name)
+                .with_property("Part0", parts[part0])
+                .with_property("Part1", parts[part1])
+                .with_property("C0", frame_between(&dom, parts[part0], parts[part1])),
+        );
+    }
+    (dom, model)
+}
+
+/// `C0` of a joint that holds `part1` where it is on `part0`.
+fn frame_between(dom: &WeakDom, part0: Ref, part1: Ref) -> CFrame {
+    let place = |part: Ref| match dom
+        .get_by_ref(part)
+        .unwrap()
+        .properties
+        .get(&"CFrame".into())
+    {
+        Some(Variant::CFrame(cframe)) => *cframe,
+        _ => unreachable!(),
+    };
+    times(&inverse(&place(part0)), &place(part1))
+}
+
+#[test]
+fn a_reversed_joint_and_a_second_one_stay_generic() {
+    // C moves B, B moves A, and A moves B too, a second joint on B
+    // against the walk.
+    let (dom, model) = three_parts(&[
+        ("Motor6D", "AB", "A", "B"),
+        ("Motor6D", "CB", "C", "B"),
+        ("Motor6D", "BA", "B", "A"),
+    ]);
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    let nodes = nodes(&fbx);
+    // A and B are each Part1 of a joint, so the walk roots at C, which is
+    // Part1 of none, and reaches B and then A; A's joint to B finds B
+    // reached and stays an empty.
+    assert_eq!(node(&nodes, "bone C"), (Kind::Bone, Some("M"), Some("")));
+    assert_eq!(
+        node(&nodes, "bone B"),
+        (Kind::Bone, Some("C"), Some("Motor6D"))
+    );
+    assert_eq!(
+        node(&nodes, "bone A"),
+        (Kind::Bone, Some("B"), Some("Motor6D"))
+    );
+    assert_eq!(node(&nodes, "AB"), (Kind::Null, Some("B"), Some("Motor6D")));
+    assert_eq!(node(&nodes, "A"), (Kind::Mesh, Some("A"), Some("Part")));
+    let tree = fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap();
+    assert_same(&dom, model, &tree);
+}
+
+#[test]
+fn a_reversed_joint_in_a_circle_stays_generic() {
+    let (dom, model) = three_parts(&[("Motor6D", "AB", "A", "B"), ("Motor6D", "BA", "B", "A")]);
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    let nodes = nodes(&fbx);
+    // Each is Part1 of a joint, so the first part in the model is the root.
+    assert_eq!(node(&nodes, "bone A"), (Kind::Bone, Some("M"), Some("")));
+    assert_eq!(
+        node(&nodes, "bone B"),
+        (Kind::Bone, Some("A"), Some("Motor6D"))
+    );
+    assert_eq!(node(&nodes, "BA"), (Kind::Null, Some("A"), Some("Motor6D")));
+    let tree = fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap();
+    assert_same(&dom, model, &tree);
+}
+
+#[test]
+fn a_weld_hangs_the_moved_part_from_the_other_either_way() {
+    // B welded to A, and C welded to B with C as Part0.
+    let (dom, model) = three_parts(&[("Weld", "AB", "A", "B"), ("Weld", "CB", "C", "B")]);
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    let nodes = nodes(&fbx);
+    assert_eq!(node(&nodes, "A"), (Kind::Mesh, Some("M"), Some("Part")));
+    assert_eq!(node(&nodes, "B"), (Kind::Mesh, Some("A"), Some("Part")));
+    assert_eq!(node(&nodes, "AB"), (Kind::Null, Some("B"), Some("Weld")));
+    // C is the weld's Part0, reached from B.
+    assert_eq!(node(&nodes, "C"), (Kind::Mesh, Some("B"), Some("Part")));
+    assert_eq!(node(&nodes, "CB"), (Kind::Null, Some("C"), Some("Weld")));
+    let tree = fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap();
+    assert_same(&dom, model, &tree);
+}
+
+#[test]
+fn the_parts_model_has_its_joints_where_the_mapping_puts_them() {
+    let (dom, model) = parts_model();
+    let nodes = nodes(&tree_to_fbx(&dom, &[model], &Assets::new()).unwrap());
+    // The model holds the sword's armature too, so its own is a container
+    // under it, as Blender would make the sword's empty a bone of it.
+    assert_eq!(
+        node(&nodes, "Armature"),
+        (Kind::Null, Some("Parts"), Some(""))
+    );
+    assert_eq!(
+        node(&nodes, "bone Base"),
+        (Kind::Bone, Some("Armature"), Some(""))
+    );
+    assert_eq!(
+        node(&nodes, "Base"),
+        (Kind::Mesh, Some("Base"), Some("Part"))
+    );
+    for (part, weld, class) in [
+        ("Ball", "BallWeld", "Weld"),
+        ("Cylinder", "CylinderWeld", "ManualWeld"),
+        ("Wedge", "WedgeSnap", "Snap"),
+        ("CornerWedge", "CornerWeld", "WeldConstraint"),
+    ] {
+        assert_eq!(node(&nodes, part), (Kind::Mesh, Some("Base"), Some("Part")));
+        assert_eq!(node(&nodes, weld), (Kind::Null, Some(part), Some(class)));
+    }
+    assert_eq!(
+        node(&nodes, "WedgePart"),
+        (Kind::Mesh, Some("Base"), Some("WedgePart"))
+    );
+    assert_eq!(
+        node(&nodes, "Rigid"),
+        (Kind::Null, Some("WedgePart"), Some("RigidConstraint"))
+    );
+    // The Motor6D from the welded cylinder hangs from the base's bone, as
+    // the cylinder moves with the base.
+    assert_eq!(
+        node(&nodes, "bone Arm"),
+        (Kind::Bone, Some("Base"), Some("Motor6D"))
+    );
+    assert_eq!(
+        node(&nodes, "Arm"),
+        (Kind::Mesh, Some("Arm"), Some("CornerWedgePart"))
+    );
+    assert_eq!(
+        node(&nodes, "bone Claw"),
+        (Kind::Bone, Some("Arm"), Some("AnimationConstraint"))
+    );
+    assert_eq!(
+        node(&nodes, "Gem"),
+        (Kind::Mesh, Some("Claw"), Some("MeshPart"))
+    );
+    assert_eq!(
+        node(&nodes, "Truss"),
+        (Kind::Mesh, Some("Parts"), Some("TrussPart"))
+    );
+    // The tool's assembly has its armature on the tool.
+    assert_eq!(
+        node(&nodes, "bone Handle"),
+        (Kind::Bone, Some("Sword"), Some(""))
+    );
+    assert_eq!(
+        node(&nodes, "bone Guard"),
+        (Kind::Bone, Some("Handle"), Some("Motor6D"))
+    );
+    assert_eq!(
+        node(&nodes, "Blade"),
+        (Kind::Mesh, Some("Handle"), Some("Part"))
+    );
+}
+
+#[test]
+fn the_r15_comes_back_the_same() {
+    let (dom, model) = r15();
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    assert_same(
+        &dom,
+        model,
+        &fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap(),
+    );
+}
+
+#[test]
+fn the_parts_model_comes_back_the_same() {
+    let (dom, model) = parts_model();
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    assert_same(
+        &dom,
+        model,
+        &fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap(),
+    );
+}
+
+#[test]
+fn a_model_to_model_builds_comes_back_the_same() {
+    let watch = std::fs::read(fixture("rigged_watch.fbx")).unwrap();
+    let built = fbx_to_model(&watch, "watch").unwrap();
+    let dom = model::read(&built.to_rbxm().unwrap()).unwrap();
+    let root = dom.root().children()[0];
+    let fbx = tree_to_fbx(&dom, &[root], &Assets::new()).unwrap();
+    let tree = fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap();
+    assert_same(&dom, root, &tree);
+    let (expected, expected_root) = as_read(&dom, root);
+    let comparison = compare_models(&expected, expected_root, tree.dom(), tree.roots()[0]);
+    assert!(comparison.is_match(), "{:#?}", comparison.differences);
+}
+
+fn cframe_of(dom: &WeakDom, root: Ref, path: &[&str]) -> CFrame {
+    match dom
+        .get_by_ref(child(dom, root, path))
+        .unwrap()
+        .properties
+        .get(&"CFrame".into())
+    {
+        Some(Variant::CFrame(cframe)) => *cframe,
+        other => panic!("{path:?} has the CFrame {other:?}"),
+    }
+}
+
+fn near(a: &CFrame, b: &CFrame) -> bool {
+    let (a, b) = (frame(a), frame(b));
+    let position = (0..3).all(|axis| (a.position[axis] - b.position[axis]).abs() < 1e-4);
+    let turn = (0..3)
+        .all(|row| (0..3).all(|col| (a.rotation[row][col] - b.rotation[row][col]).abs() < 1e-5));
+    position && turn
+}
+
+#[test]
+fn a_part_moved_in_blender_moves_what_is_jointed_to_it() {
+    let (dom, model) = parts_model();
+    let tree = edited(&dom, &[model], |nodes| {
+        // The base's bone up 2 studs: its parent is the model's empty,
+        // whose axes are Blender's, Z up, and which is turned only about Y.
+        let bone = super::tree_tests::section(nodes, "Objects")
+            .iter_mut()
+            .find(|node| {
+                node.name == "Model"
+                    && super::tree_tests::name_of(node) == "Base"
+                    && matches!(&node.props[2], Value::String(kind) if kind == b"LimbNode")
+            })
+            .unwrap();
+        let Value::F64(z) = property(bone, "Lcl Translation").props[6] else {
+            panic!("a translation is three doubles")
+        };
+        property(bone, "Lcl Translation").props[6] = Value::F64(z + 2.0);
+    });
+    let root = tree.roots()[0];
+    let up = turned([0.0, 2.0, 0.0], 0.0);
+    for path in [&["Base"][..], &["Ball"], &["Arm"], &["Claw"], &["Gem"]] {
+        let moved = cframe_of(tree.dom(), root, path);
+        let was = times(&up, &cframe_of(&dom, model, path));
+        assert!(near(&moved, &was), "{path:?}: {moved:?} isn't {was:?}");
+    }
+    // The truss and the sword are jointed to nothing that moved.
+    for path in [&["Truss"][..], &["Sword", "Handle"]] {
+        assert_eq!(
+            cframe_of(tree.dom(), root, path),
+            cframe_of(&dom, model, path)
+        );
+    }
+    // Their joints are as they were.
+    let shoulder = instance_named(tree.dom(), child(tree.dom(), root, &["Arm"]), "Shoulder");
+    let was = instance_named(&dom, child(&dom, model, &["Arm"]), "Shoulder");
+    for property in ["C0", "C1"] {
+        assert_eq!(
+            shoulder.properties.get(&property.into()),
+            was.properties.get(&property.into())
+        );
+    }
+}
+
+#[test]
+fn a_part_moved_off_its_bone_gets_a_new_joint() {
+    let (dom, model) = r15();
+    let tree = edited(&dom, &[model], |nodes| {
+        // The head's mesh a stud along an axis of its bone.
+        let head = super::tree_tests::section(nodes, "Objects")
+            .iter_mut()
+            .find(|node| {
+                node.name == "Model"
+                    && super::tree_tests::name_of(node) == "Head"
+                    && matches!(&node.props[2], Value::String(kind) if kind == b"Mesh")
+            })
+            .unwrap();
+        let Value::F64(x) = property(head, "Lcl Translation").props[4] else {
+            panic!("a translation is three doubles")
+        };
+        property(head, "Lcl Translation").props[4] = Value::F64(x + 1.0);
+    });
+    let root = tree.roots()[0];
+    let head = cframe_of(tree.dom(), root, &["Head"]);
+    let head_was = cframe_of(&dom, model, &["Head"]);
+    let moved = frame(&head).position;
+    let was_at = frame(&head_was).position;
+    let distance = (0..3)
+        .map(|axis| (moved[axis] - was_at[axis]).powi(2))
+        .sum::<f64>()
+        .sqrt();
+    assert!((distance - 1.0).abs() < 1e-5, "{distance}");
+    let neck = instance_named(tree.dom(), child(tree.dom(), root, &["Head"]), "Neck");
+    let was = instance_named(&dom, child(&dom, model, &["Head"]), "Neck");
+    let value =
+        |instance: &rbx_dom_weak::Instance, name: &str| match instance.properties.get(&name.into())
+        {
+            Some(Variant::CFrame(cframe)) => *cframe,
+            _ => panic!("no {name}"),
+        };
+    // C0 on the torso is as it was, and C1 holds the head where it was
+    // moved to.
+    assert!(near(&value(neck, "C0"), &value(was, "C0")));
+    let torso = cframe_of(tree.dom(), root, &["UpperTorso"]);
+    let held = times(
+        &times(&torso, &value(neck, "C0")),
+        &inverse(&value(neck, "C1")),
+    );
+    assert!(near(&held, &head), "{held:?} isn't {head:?}");
+    assert_eq!(
+        neck.properties.get(&"Part0".into()),
+        Some(&Variant::Ref(child(tree.dom(), root, &["UpperTorso"])))
+    );
+}
+
+#[test]
+fn a_renamed_bone_renames_nothing() {
+    let (dom, model) = r15();
+    let tree = edited(&dom, &[model], |nodes| {
+        let bone = super::tree_tests::section(nodes, "Objects")
+            .iter_mut()
+            .find(|node| {
+                node.name == "Model"
+                    && super::tree_tests::name_of(node) == "Head"
+                    && matches!(&node.props[2], Value::String(kind) if kind == b"LimbNode")
+            })
+            .unwrap();
+        super::tree_tests::set_name(bone, "Skull");
+    });
+    let root = tree.roots()[0];
+    let head = child(tree.dom(), root, &["Head"]);
+    assert_eq!(
+        tree.dom().get_by_ref(head).unwrap().children().len(),
+        instance_named(&dom, model, "Head").children().len()
+    );
+    instance_named(tree.dom(), head, "Neck");
+}
+
+#[test]
+fn a_part_whose_class_is_deleted_is_a_mesh_part_of_its_mesh() {
+    let (dom, model) = parts_model();
+    let tree = edited(&dom, &[model], |nodes| {
+        properties_of(model_named(nodes, "Truss")).retain(
+            |p| !matches!(&p.props[0], Value::String(name) if name == generic::CLASS.as_bytes()),
+        );
+        properties_of(model_named(nodes, "Ball")).retain(
+            |p| !matches!(&p.props[0], Value::String(name) if name == generic::CLASS.as_bytes()),
+        );
+    });
+    let root = tree.roots()[0];
+    for name in ["Truss", "Ball"] {
+        let part = instance_named(tree.dom(), root, name);
+        assert_eq!(part.class, "MeshPart");
+        assert!(!part.properties.contains_key(&"Shape".into()), "{name}");
+        assert!(
+            part.properties.get(&"Attributes".into()).is_none_or(
+                |attributes| matches!(attributes, Variant::Attributes(a) if a.is_empty())
+            ),
+            "{name}"
+        );
+        let file = tree
+            .files()
+            .iter()
+            .find(|file| file.instance == part.referent())
+            .unwrap();
+        assert_eq!(file.property, "MeshContent");
+        assert!(file.bytes.starts_with(b"version 2.00\n"));
+        assert_eq!(
+            part.properties.get(&"MeshContent".into()),
+            Some(&Variant::Content(Content::none()))
+        );
+        assert_eq!(
+            part.properties.get(&"InitialSize".into()),
+            part.properties.get(&"Size".into())
+        );
+    }
+    // The ball is still welded to the base.
+    let ball = child(tree.dom(), root, &["Ball"]);
+    instance_named(tree.dom(), ball, "BallWeld");
+    assert_eq!(tree.files().len(), 2);
+}
+
+/// Imports the FBX, runs `script` on the scene, and exports it again.
+fn through_blender_with(fbx: &[u8], script: &str) -> Vec<u8> {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("edit.py");
+    let source = folder.path().join("tree.fbx");
+    let destination = folder.path().join("tree_again.fbx");
+    let round_trip = ROUND_TRIP.replace(
+        "bpy.ops.export_scene.fbx(",
+        &format!("{script}\nbpy.ops.export_scene.fbx("),
+    );
+    std::fs::write(&path, round_trip).unwrap();
+    std::fs::write(&source, fbx).unwrap();
+    let output = Command::new(blender())
+        .args([
+            "--background",
+            "--factory-startup",
+            "--disable-autoexec",
+            "--python-exit-code",
+            "1",
+            "--python",
+        ])
+        .arg(&path)
+        .arg("--")
+        .arg(&source)
+        .arg(&destination)
+        .output()
+        .expect("Blender runs; set BLENDER to its path");
+    assert!(
+        output.status.success(),
+        "Blender failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    std::fs::read(destination).unwrap()
+}
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn the_r15_and_the_parts_model_come_back_the_same_through_blender() {
+    for (dom, model) in [r15(), parts_model()] {
+        let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+        let once = through_blender(&fbx);
+        assert_same(
+            &dom,
+            model,
+            &fbx_to_tree(&once, &BTreeMap::new(), "unused").unwrap(),
+        );
+        let twice = through_blender(&once);
+        assert_same(
+            &dom,
+            model,
+            &fbx_to_tree(&twice, &BTreeMap::new(), "unused").unwrap(),
+        );
+    }
+}
+
+/// Poses the R15's `UpperTorso` bone, its waist, and checks that the parts
+/// above the waist move with it and the rest don't.
+const POSE: &str = r#"
+import mathutils
+rig = bpy.data.objects["R15"]
+assert rig.type == "ARMATURE", rig.type
+before = {o.name: o.matrix_world.copy() for o in bpy.data.objects if o.type == "MESH"}
+rig.pose.bones["UpperTorso"].rotation_mode = "XYZ"
+rig.pose.bones["UpperTorso"].rotation_euler = (0.5, 0.0, 0.0)
+bpy.context.view_layer.update()
+def moved(name):
+    return (bpy.data.objects[name].matrix_world.translation - before[name].translation).length > 0.01
+for name in ["Head", "LeftHand", "RightUpperArm"]:
+    assert moved(name), name
+for name in ["HumanoidRootPart", "LowerTorso", "LeftUpperLeg", "RightFoot"]:
+    assert not moved(name), name
+rig.pose.bones["UpperTorso"].rotation_euler = (0.0, 0.0, 0.0)
+bpy.context.view_layer.update()
+"#;
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn posing_a_bone_in_blender_moves_the_parts_its_joint_moves() {
+    let (dom, model) = r15();
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    let again = through_blender_with(&fbx, POSE);
+    assert_same(
+        &dom,
+        model,
+        &fbx_to_tree(&again, &BTreeMap::new(), "unused").unwrap(),
+    );
+}
+
+/// Moves the R15's head up a stud, renames the `LeftHand` bone, and deletes
+/// the `roblox_class` of `RightFoot`.
+const EDITS: &str = r#"
+head = bpy.data.objects["Head"]
+head.matrix_world.translation.z += 1.0
+rig = bpy.data.objects["R15"]
+bpy.context.view_layer.objects.active = rig
+bpy.ops.object.mode_set(mode="EDIT")
+rig.data.edit_bones["LeftHand"].name = "Claw"
+bpy.ops.object.mode_set(mode="OBJECT")
+del bpy.data.objects["RightFoot"]["roblox_class"]
+bpy.context.view_layer.update()
+"#;
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn blender_s_edits_come_back_as_the_mapping_says() {
+    let (dom, model) = r15();
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    let again = through_blender_with(&fbx, EDITS);
+    let tree = fbx_to_tree(&again, &BTreeMap::new(), "unused").unwrap();
+    let root = tree.roots()[0];
+
+    // The head is a stud higher, and its neck's C1 a stud lower on it.
+    let head = cframe_of(tree.dom(), root, &["Head"]);
+    let was = cframe_of(&dom, model, &["Head"]);
+    assert!(
+        near(&head, &times(&turned([0.0, 1.0, 0.0], 0.0), &was)),
+        "{head:?}"
+    );
+    let neck = instance_named(tree.dom(), child(tree.dom(), root, &["Head"]), "Neck");
+    let neck_was = instance_named(&dom, child(&dom, model, &["Head"]), "Neck");
+    let value =
+        |instance: &rbx_dom_weak::Instance, name: &str| match instance.properties.get(&name.into())
+        {
+            Some(Variant::CFrame(cframe)) => *cframe,
+            _ => panic!("no {name}"),
+        };
+    assert!(near(&value(neck, "C0"), &value(neck_was, "C0")));
+    assert!(near(
+        &value(neck, "C1"),
+        &times(&turned([0.0, -1.0, 0.0], 0.0), &value(neck_was, "C1"))
+    ));
+
+    // The renamed bone's joint keeps its name and parts.
+    let hand = child(tree.dom(), root, &["LeftHand"]);
+    let wrist = instance_named(tree.dom(), hand, "LeftWrist");
+    assert_eq!(
+        wrist.properties.get(&"Part1".into()),
+        Some(&Variant::Ref(hand))
+    );
+
+    // The foot is a MeshPart of its mesh, still jointed to its leg.
+    let foot = instance_named(tree.dom(), root, "RightFoot");
+    assert_eq!(foot.class, "MeshPart");
+    assert!(!foot.properties.contains_key(&"Shape".into()));
+    assert!(
+        tree.files()
+            .iter()
+            .any(|file| file.instance == foot.referent())
+    );
+    let ankle = instance_named(tree.dom(), foot.referent(), "RightAnkle");
+    assert_eq!(
+        ankle.properties.get(&"Part1".into()),
+        Some(&Variant::Ref(foot.referent()))
+    );
+
+    // Everything else is as it was.
+    let (expected, expected_root) = as_read(&dom, model);
+    let comparison = compare_models(&expected, expected_root, tree.dom(), root);
+    let differing: Vec<&str> = comparison
+        .differences
+        .iter()
+        .map(|difference| difference.path.as_str())
+        .collect();
+    for path in &differing {
+        assert!(
+            ["Head", "Head.Neck", "RightFoot"]
+                .iter()
+                .any(|allowed| path == allowed),
+            "{path}: {:#?}",
+            comparison.differences
+        );
+    }
+}
+
+/// The joints of an FBX made in Blender, with no `roblox_class`, as
+/// `to-model` builds them: each bone that carries a mesh a `Motor6D` from
+/// the part above it to the one it carries.
+#[test]
+fn a_file_made_in_blender_has_the_joints_to_model_gives_it() {
+    let watch = std::fs::read(fixture("rigged_watch.fbx")).unwrap();
+    let built = fbx_to_model(&watch, "watch").unwrap();
+    let model = model::read(&built.to_rbxm().unwrap()).unwrap();
+    let tree = fbx_to_tree(&watch, &BTreeMap::new(), "unused").unwrap();
+    let joints = |dom: &WeakDom| {
+        let mut found: Vec<[String; 5]> = dom
+            .descendants()
+            .filter(|instance| instance.class == "Motor6D")
+            .map(|joint| {
+                let value = |name: &str| match joint.properties.get(&name.into()) {
+                    Some(Variant::Ref(referent)) => dom
+                        .get_by_ref(*referent)
+                        .map_or_else(String::new, |part| part.name.clone()),
+                    Some(Variant::CFrame(cframe)) => {
+                        let frame = frame(cframe);
+                        let rounded = |value: f64| {
+                            let shown = format!("{value:.4}");
+                            if shown == "-0.0000" {
+                                "0.0000".to_owned()
+                            } else {
+                                shown
+                            }
+                        };
+                        frame
+                            .position
+                            .iter()
+                            .chain(frame.rotation.iter().flatten())
+                            .map(|value| rounded(*value))
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    }
+                    _ => String::new(),
+                };
+                [
+                    joint.name.clone(),
+                    value("Part0"),
+                    value("Part1"),
+                    value("C0"),
+                    value("C1"),
+                ]
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    let expected = joints(&model);
+    assert!(!expected.is_empty());
+    assert_eq!(joints(tree.dom()), expected);
+}
+
+/// Copies the truss in place, with its own copy of its mesh, and names the
+/// copy so that it sorts before the original.
+const COPY: &str = r#"
+truss = bpy.data.objects["Truss"]
+copy = truss.copy()
+copy.data = truss.data.copy()
+copy.name = "Alpha"
+for collection in truss.users_collection:
+    collection.objects.link(copy)
+bpy.context.view_layer.update()
+"#;
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn a_copy_left_in_place_gives_up_the_id_by_its_geometry_s_name() {
+    let (mut dom, model) = parts_model();
+    let truss = instance_named(&dom, model, "Truss").referent();
+    let id = Variant::UniqueId(rbx_dom_weak::types::UniqueId::new(7, 8, 9));
+    dom.get_by_ref_mut(truss)
+        .unwrap()
+        .properties
+        .insert("UniqueId".into(), id.clone());
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    let tree = fbx_to_tree(
+        &through_blender_with(&fbx, COPY),
+        &BTreeMap::new(),
+        "unused",
+    )
+    .unwrap();
+    let root = tree.roots()[0];
+    let truss = instance_named(tree.dom(), root, "Truss");
+    // The original keeps its id, and with it its UniqueId.
+    assert_eq!(truss.properties.get(&"UniqueId".into()), Some(&id));
+    let copy = instance_named(tree.dom(), root, "Alpha");
+    assert_eq!(copy.class, "TrussPart");
+    assert_ne!(copy.properties.get(&"UniqueId".into()), Some(&id));
+}

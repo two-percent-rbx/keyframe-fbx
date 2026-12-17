@@ -66,6 +66,7 @@ mod math;
 mod mesh;
 mod model;
 mod names;
+mod native;
 mod reader;
 mod rig;
 mod scene;
@@ -686,6 +687,8 @@ fn write_keyframe_sequence(clip: &Clip, name: &str) -> anyhow::Result<Vec<u8>> {
 mod encoding_tests;
 #[cfg(test)]
 mod model_tests;
+#[cfg(test)]
+mod parts_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

@@ -51,4 +51,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `roblox_class`, such as a clip or today's models, converts as before. With
   it `assets_needed`, `fbx_files_needed`, `Assets`, `Tree`, `TreeFile` and
   `UnresolvedRef`.
+- Parts and joints, slice 2 of `docs/mapping.md`: in `tree_to_fbx` a
+  `Part`, `WedgePart`, `CornerWedgePart` or `TrussPart` is a mesh the library
+  generates for its shape, a `MeshPart` a placeholder box, a `Motor6D` or
+  `AnimationConstraint` a bone of its assembly's armature carrying the part it
+  moves, and a weld the moved part's mesh hung from the other's with an empty
+  for the weld; `fbx_to_tree` reads each back, keeping the generic values
+  where Blender left them, and gives a `.mesh` file for a part made a
+  `MeshPart` in Blender. Each mesh carries `roblox_mesh_hash`. A file without
+  `roblox_class` converts as before.
 - `compare_models` takes an infinity or a NaN as the same as itself.

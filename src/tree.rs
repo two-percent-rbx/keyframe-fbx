@@ -1,5 +1,6 @@
 //! Any Roblox instance tree as an FBX scene and back (`docs/mapping.md`).
-//! Slice 1 builds the generic layer: every instance is an empty.
+//! Slice 1 builds the generic layer, every instance an empty; slice 2 its
+//! parts as meshes and its joints as bones and welded meshes.
 
 use super::{
     Error, fbx_to_keyframe_sequence, generic, model,
@@ -132,7 +133,18 @@ pub(crate) fn read_tree(
         return Ok(Tree {
             dom: read.dom,
             roots: read.roots,
-            files: Vec::new(),
+            files: read
+                .files
+                .into_iter()
+                .map(|file| TreeFile {
+                    name: file.name,
+                    bytes: file.bytes,
+                    instance: file.instance,
+                    property: "MeshContent".to_owned(),
+                    previous: file.previous,
+                    is_unchanged: false,
+                })
+                .collect(),
             unresolved: read
                 .unresolved
                 .into_iter()

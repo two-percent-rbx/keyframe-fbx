@@ -1,0 +1,1122 @@
+//! The native layer of `docs/mapping.md` for parts and joints (slice 2):
+//! where each node of a tree hangs in the FBX and what it is. A part is a
+//! mesh the library makes (`shapes`), a `Motor6D` or an
+//! `AnimationConstraint` that the walk of its assembly reaches is a bone of
+//! the assembly's armature, and a weld it reaches hangs the moved part's mesh
+//! from the other's (Joints). Every other instance is an empty under the node
+//! of its parent, as the generic layer has it.
+
+use super::{
+    generic,
+    math::{self, Frame, Vec3},
+    names, scene, schema,
+    shapes::{self, Made},
+    to_model::{self, BLENDER_TO_ROBLOX},
+};
+use rbx_dom_weak::{
+    Instance, WeakDom,
+    types::{Content, Ref, Variant},
+};
+use rbx_reflection::ReflectionDatabase;
+use std::collections::{HashMap, HashSet, VecDeque};
+
+/// What a node of the FBX is.
+#[derive(Debug, Clone)]
+pub enum Kind {
+    Null,
+    /// A part's mesh, made for its shape.
+    Mesh(Made),
+    Bone,
+}
+
+/// A node of the FBX: an instance's, at the instance's index, or a
+/// container's, after them.
+#[derive(Debug, Clone)]
+pub struct Node {
+    pub kind: Kind,
+    /// The node it hangs from.
+    pub parent: Option<usize>,
+    /// Its place in Roblox's world.
+    pub world: Frame,
+    /// For a joint's bone, the part it carries, the joint's `Part1`.
+    pub carries: Option<usize>,
+    /// A container's name; an instance's node is named after it.
+    pub name: Option<String>,
+}
+
+impl Node {
+    pub fn is_joint(&self) -> bool {
+        self.carries.is_some()
+    }
+}
+
+/// The nodes of a tree: one for each instance, in the writer's walk, and
+/// then the containers.
+pub struct Layout {
+    pub nodes: Vec<Node>,
+    pub instance_count: usize,
+}
+
+impl Layout {
+    /// The instance the reader takes a node's parent to be where it has no
+    /// `roblox_parent` (`docs/mapping.md`, Parents, order and containers):
+    /// a joint's bone is under the part it carries, and any other node under
+    /// the instance of its nearest node above that is no container and no
+    /// joint's bone and, for a part, no part.
+    pub fn fallback(&self, index: usize, is_part: &dyn Fn(usize) -> bool) -> Option<usize> {
+        if let Some(carried) = self.nodes[index].carries {
+            return Some(carried);
+        }
+        let is_index_part = is_part(index);
+        let mut at = self.nodes[index].parent;
+        while let Some(node) = at {
+            let is_passed = node >= self.instance_count
+                || self.nodes[node].is_joint()
+                || (is_index_part && is_part(node));
+            if !is_passed {
+                return Some(node);
+            }
+            at = self.nodes[node].parent;
+        }
+        None
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JointKind {
+    /// A `Motor6D`.
+    Motor,
+    /// An `AnimationConstraint`.
+    Animation,
+    /// A `Weld`, `ManualWeld`, `Snap`, `WeldConstraint` or `RigidConstraint`,
+    /// which holds either part to the other.
+    Weld,
+}
+
+/// A joint between two parts of the tree that have meshes.
+#[derive(Debug, Clone, Copy)]
+struct Joint {
+    /// The joint's instance.
+    index: usize,
+    kind: JointKind,
+    part0: usize,
+    part1: usize,
+    /// `Part1`'s place on `Part0`'s: `C0` times `C1` inverted.
+    offset: Frame,
+    /// The joint's frame on `Part0`, a bone's rest: `C0`, or
+    /// `Attachment0`'s `CFrame`.
+    frame: Frame,
+}
+
+/// Classes whose `Part0` and `Part1` a weld holds, with `C0` and `C1`.
+const WELDS: [&str; 3] = ["Weld", "ManualWeld", "Snap"];
+
+fn cframe(instance: &Instance, name: &str) -> Frame {
+    match instance.properties.get(&name.into()) {
+        Some(Variant::CFrame(cframe)) => generic::sanitised(cframe),
+        _ => Frame::IDENTITY,
+    }
+}
+
+fn referent(instance: &Instance, name: &str) -> Option<Ref> {
+    match instance.properties.get(&name.into()) {
+        Some(Variant::Ref(referent)) if referent.is_some() => Some(*referent),
+        _ => None,
+    }
+}
+
+/// The nodes of the instances `referents`, each under `parents`' instance,
+/// with the reflection database `database`.
+pub fn layout(
+    dom: &WeakDom,
+    referents: &[Ref],
+    parents: &[Option<usize>],
+    database: &ReflectionDatabase,
+) -> Layout {
+    let count = referents.len();
+    let index_of: HashMap<Ref, usize> = referents
+        .iter()
+        .enumerate()
+        .map(|(index, &referent)| (referent, index))
+        .collect();
+    let instance = |index: usize| dom.get_by_ref(referents[index]).unwrap();
+    let is_a = |index: usize, class: &str| schema::is_a(database, &instance(index).class, class);
+    let made: Vec<Option<Made>> = (0..count)
+        .map(|index| shapes::of(database, instance(index)))
+        .collect();
+    let has_mesh = |index: usize| made[index].is_some();
+    let generic_place = |index: usize| cframe(instance(index), "CFrame");
+
+    // The joints between parts with meshes.
+    let mut joints = Vec::new();
+    for index in 0..count {
+        let joint = instance(index);
+        let part = |name: &str| {
+            referent(joint, name)
+                .and_then(|referent| index_of.get(&referent).copied())
+                .filter(|&part| has_mesh(part))
+        };
+        // An attachment's part, and the attachment's CFrame on it.
+        let attached = |name: &str| {
+            let attachment = referent(joint, name).and_then(|r| index_of.get(&r).copied())?;
+            if !is_a(attachment, "Attachment") {
+                return None;
+            }
+            let part = parents[attachment].filter(|&part| has_mesh(part))?;
+            Some((part, cframe(instance(attachment), "CFrame")))
+        };
+        let found = if is_a(index, "Motor6D") || WELDS.iter().any(|class| is_a(index, class)) {
+            part("Part0").zip(part("Part1")).map(|(part0, part1)| {
+                let c0 = cframe(joint, "C0");
+                let c1 = cframe(joint, "C1");
+                let kind = if is_a(index, "Motor6D") {
+                    JointKind::Motor
+                } else {
+                    JointKind::Weld
+                };
+                (kind, part0, part1, c0.mul(&c1.inverse()), c0)
+            })
+        } else if is_a(index, "WeldConstraint") {
+            part("Part0").zip(part("Part1")).map(|(part0, part1)| {
+                let offset = generic_place(part0).inverse().mul(&generic_place(part1));
+                (JointKind::Weld, part0, part1, offset, offset)
+            })
+        } else if is_a(index, "AnimationConstraint") || is_a(index, "RigidConstraint") {
+            attached("Attachment0").zip(attached("Attachment1")).map(
+                |((part0, a0), (part1, a1))| {
+                    let kind = if is_a(index, "AnimationConstraint") {
+                        JointKind::Animation
+                    } else {
+                        JointKind::Weld
+                    };
+                    (kind, part0, part1, a0.mul(&a1.inverse()), a0)
+                },
+            )
+        } else {
+            None
+        };
+        if let Some((kind, part0, part1, offset, frame)) = found
+            && part0 != part1
+        {
+            joints.push(Joint {
+                index,
+                kind,
+                part0,
+                part1,
+                offset,
+                frame,
+            });
+        }
+    }
+
+    let mut touching: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (at, joint) in joints.iter().enumerate() {
+        touching.entry(joint.part0).or_default().push(at);
+        touching.entry(joint.part1).or_default().push(at);
+    }
+    let moved_by_joint: HashSet<usize> = joints
+        .iter()
+        .filter(|joint| joint.kind != JointKind::Weld)
+        .map(|joint| joint.part1)
+        .collect();
+    let primary: HashSet<usize> = (0..count)
+        .filter(|&index| is_a(index, "Model"))
+        .filter_map(|index| referent(instance(index), "PrimaryPart"))
+        .filter_map(|referent| index_of.get(&referent).copied())
+        .collect();
+    let welded_group = |start: usize| -> Vec<usize> {
+        let mut group = vec![start];
+        let mut at = 0;
+        while at < group.len() {
+            for &joint in touching.get(&group[at]).into_iter().flatten() {
+                let joint = &joints[joint];
+                if joint.kind != JointKind::Weld {
+                    continue;
+                }
+                for part in [joint.part0, joint.part1] {
+                    if !group.contains(&part) {
+                        group.push(part);
+                    }
+                }
+            }
+            at += 1;
+        }
+        group
+    };
+
+    // Each assembly walked from its root, Part0 to Part1, a weld either
+    // way; the joint that first reaches a part is its native form.
+    let mut place: Vec<Option<Frame>> = vec![None; count];
+    let mut reached_by: Vec<Option<(usize, usize)>> = vec![None; count];
+    let mut decided = vec![false; joints.len()];
+    let mut is_native = vec![false; joints.len()];
+    let mut assemblies: Vec<Vec<usize>> = Vec::new();
+    let parts: Vec<usize> = (0..count).filter(|&index| has_mesh(index)).collect();
+    let starts = parts
+        .iter()
+        .copied()
+        .filter(|part| !moved_by_joint.contains(part))
+        .chain(parts.iter().copied());
+    for start in starts {
+        if place[start].is_some() {
+            continue;
+        }
+        let root = welded_group(start)
+            .into_iter()
+            .filter(|part| primary.contains(part))
+            .min()
+            .unwrap_or(start);
+        place[root] = Some(generic_place(root));
+        let mut assembly = vec![root];
+        let mut queue = VecDeque::from([root]);
+        while let Some(from) = queue.pop_front() {
+            for &at in touching.get(&from).into_iter().flatten() {
+                if decided[at] {
+                    continue;
+                }
+                let joint = joints[at];
+                let (to, offset) = if from == joint.part0 {
+                    (joint.part1, joint.offset)
+                } else if joint.kind == JointKind::Weld {
+                    (joint.part0, joint.offset.inverse())
+                } else {
+                    continue;
+                };
+                decided[at] = true;
+                if place[to].is_some() {
+                    continue;
+                }
+                is_native[at] = true;
+                place[to] = Some(place[from].unwrap().mul(&offset));
+                reached_by[to] = Some((at, from));
+                assembly.push(to);
+                queue.push_back(to);
+            }
+        }
+        assemblies.push(assembly);
+    }
+    let native_joint: HashMap<usize, Joint> = joints
+        .iter()
+        .zip(&is_native)
+        .filter(|(_, is_native)| **is_native)
+        .map(|(joint, _)| (joint.index, *joint))
+        .collect();
+    let is_bone = |index: usize| {
+        native_joint
+            .get(&index)
+            .is_some_and(|joint| joint.kind != JointKind::Weld)
+    };
+
+    let mut nodes: Vec<Node> = (0..count)
+        .map(|index| Node {
+            kind: match made[index] {
+                Some(made) => Kind::Mesh(made),
+                None if is_bone(index) => Kind::Bone,
+                None => Kind::Null,
+            },
+            parent: parents[index],
+            world: Frame::IDENTITY,
+            carries: None,
+            name: None,
+        })
+        .collect();
+    // The instance above `index` whose node a part that hangs from no joint
+    // goes under: the nearest that has no mesh and is no bone.
+    let outer = |index: usize| {
+        let mut at = parents[index];
+        while let Some(above) = at {
+            if !has_mesh(above) && !is_bone(above) {
+                return Some(above);
+            }
+            at = parents[above];
+        }
+        None
+    };
+    let ancestors = |index: usize| {
+        let mut found = Vec::new();
+        let mut at = parents[index];
+        while let Some(above) = at {
+            found.push(above);
+            at = parents[above];
+        }
+        found
+    };
+
+    // Each assembly's armature: the nearest instance above every part of it
+    // that is no part, if it has bones.
+    let hosts: Vec<Option<Option<usize>>> = assemblies
+        .iter()
+        .map(|assembly| {
+            let has_bones = assembly.iter().any(|&part| {
+                reached_by[part].is_some_and(|(at, _)| joints[at].kind != JointKind::Weld)
+            });
+            if !has_bones {
+                return None;
+            }
+            let mut common = ancestors(assembly[0]);
+            for &part in &assembly[1..] {
+                let above = ancestors(part);
+                common.retain(|candidate| above.contains(candidate));
+            }
+            Some(
+                common
+                    .into_iter()
+                    .find(|&candidate| !has_mesh(candidate) && !is_bone(candidate)),
+            )
+        })
+        .collect();
+    // An instance is an armature itself only where it is the one assembly's
+    // and holds no other's: Blender makes an empty between an armature and
+    // another's bones a bone of the outer one. Elsewhere the armature is a
+    // container under it.
+    let is_own_armature = |host: usize| {
+        hosts
+            .iter()
+            .flatten()
+            .filter(|&&other| other == Some(host))
+            .count()
+            == 1
+            && !hosts
+                .iter()
+                .flatten()
+                .flatten()
+                .any(|&other| ancestors(other).contains(&host))
+    };
+    let mut bone_of: Vec<Option<usize>> = vec![None; count];
+    for (assembly, host) in assemblies.iter().zip(&hosts) {
+        let root = assembly[0];
+        if let Some(above) = *host {
+            let armature = match above {
+                Some(above) if is_own_armature(above) => Some(above),
+                _ => {
+                    nodes.push(Node {
+                        kind: Kind::Null,
+                        parent: above,
+                        world: Frame::IDENTITY,
+                        carries: None,
+                        name: Some("Armature".to_owned()),
+                    });
+                    Some(nodes.len() - 1)
+                }
+            };
+            nodes.push(Node {
+                kind: Kind::Bone,
+                parent: armature,
+                world: place[root].unwrap(),
+                carries: None,
+                name: Some(instance(root).name.clone()),
+            });
+            let root_bone = nodes.len() - 1;
+            nodes[root].parent = Some(root_bone);
+            bone_of[root] = Some(root_bone);
+        } else {
+            nodes[root].parent = outer(root);
+        }
+        for &part in &assembly[1..] {
+            let (at, from) = reached_by[part].unwrap();
+            let joint = joints[at];
+            match joint.kind {
+                JointKind::Weld => {
+                    nodes[part].parent = Some(from);
+                    bone_of[part] = bone_of[from];
+                    nodes[joint.index].parent = Some(part);
+                }
+                JointKind::Motor | JointKind::Animation => {
+                    nodes[part].parent = Some(joint.index);
+                    bone_of[part] = Some(joint.index);
+                    nodes[joint.index].parent = bone_of[from];
+                    nodes[joint.index].carries = Some(part);
+                }
+            }
+        }
+    }
+
+    // Places, parents before children; a container's is filled in above.
+    for index in 0..count {
+        let world = if let Some(place) = place[index] {
+            place
+        } else if let Some(joint) = native_joint.get(&index) {
+            match joint.kind {
+                // At the part it hangs under, the one the weld moved.
+                JointKind::Weld => world_of(&nodes, &place, nodes[index].parent.unwrap()),
+                JointKind::Motor | JointKind::Animation => {
+                    place[joint.part0].unwrap().mul(&joint.frame)
+                }
+            }
+        } else {
+            let parent_world = |nodes: &[Node]| {
+                nodes[index]
+                    .parent
+                    .map_or(Frame::IDENTITY, |parent| world_of(nodes, &place, parent))
+            };
+            match generic::place_of(database, &instance(index).class) {
+                Some(generic::Place::Part) => generic_place(index),
+                Some(generic::Place::Model) => generic::generic_place(
+                    generic::Place::Model,
+                    instance(index).properties.get(&"WorldPivotData".into()),
+                ),
+                Some(generic::Place::Attachment) => {
+                    let on = parents[index]
+                        .map_or(Frame::IDENTITY, |parent| world_of(&nodes, &place, parent));
+                    on.mul(&generic_place(index))
+                }
+                None => parent_world(&nodes),
+            }
+        };
+        nodes[index].world = world;
+    }
+    // A container armature is at its parent's place.
+    for index in count..nodes.len() {
+        if matches!(nodes[index].kind, Kind::Null) {
+            nodes[index].world = nodes[index]
+                .parent
+                .map_or(Frame::IDENTITY, |parent| nodes[parent].world);
+        }
+    }
+
+    Layout {
+        nodes,
+        instance_count: count,
+    }
+}
+
+/// A node's place, a part's being where its joint puts it.
+fn world_of(nodes: &[Node], place: &[Option<Frame>], index: usize) -> Frame {
+    place
+        .get(index)
+        .copied()
+        .flatten()
+        .unwrap_or(nodes[index].world)
+}
+
+/// A node's FBX geometry, the mesh in its node's space: Blender's object
+/// axes, Roblox's `(x, y, z)` its `(-x, z, y)`.
+pub fn geometry(made: Made, size: [f32; 3]) -> shapes::Mesh {
+    shapes::make(made.shape, size).turned(&math::transpose(&BLENDER_TO_ROBLOX))
+}
+
+/// The `Size` of a part, or its class's default where it has none, each
+/// axis at least the smallest Roblox allows.
+pub fn size(database: &ReflectionDatabase, instance: &Instance) -> [f32; 3] {
+    let size = match instance.properties.get(&"Size".into()) {
+        Some(Variant::Vector3(size)) => Some(*size),
+        _ => match default_of(database, &instance.class, "Size") {
+            Some(Variant::Vector3(size)) => Some(size),
+            _ => None,
+        },
+    };
+    size.map_or([4.0, 1.2, 2.0], |size| [size.x, size.y, size.z])
+        .map(|value| {
+            if value.is_finite() {
+                value.max(0.001)
+            } else {
+                1.0
+            }
+        })
+}
+
+/// The hash of a made mesh, as the reader takes it of the FBX's geometry.
+pub fn hash(mesh: &shapes::Mesh) -> String {
+    let triangles: Vec<[(Vec3, [f64; 2]); 3]> = mesh
+        .triangles()
+        .into_iter()
+        .map(|triangle| triangle.map(|point| (point, [0.0, 0.0])))
+        .collect();
+    shapes::hash(&triangles)
+}
+
+/// Whether a bone of the class is a joint's.
+pub fn is_joint_class(database: &ReflectionDatabase, class: &str) -> bool {
+    schema::is_a(database, class, "Motor6D") || schema::is_a(database, class, "AnimationConstraint")
+}
+
+/// How the reader sees the nodes of a file of the tree: each one's kind,
+/// name and FBX parent, which are parts with meshes and which are joints'
+/// bones.
+pub struct Hierarchy {
+    pub kinds: Vec<scene::Kind>,
+    pub names: Vec<String>,
+    pub parents: Vec<Option<usize>>,
+    /// Each node's children, by name.
+    pub children: Vec<Vec<usize>>,
+    pub is_part_mesh: Vec<bool>,
+    pub is_joint_bone: Vec<bool>,
+}
+
+impl Hierarchy {
+    /// The part a bone carries: of the parts' meshes hanging from it, the
+    /// one named after it, or else the first by name, as `to-model` reads
+    /// one.
+    pub fn carried(&self, bone: usize) -> Option<usize> {
+        if self.kinds[bone] != scene::Kind::Bone {
+            return None;
+        }
+        let mut parts = self.children[bone]
+            .iter()
+            .copied()
+            .filter(|&child| self.is_part_mesh[child]);
+        let first = parts.clone().next();
+        let name = names::without_number(&self.names[bone]);
+        parts
+            .find(|&child| names::without_number(&self.names[child]) == name)
+            .or(first)
+    }
+
+    /// The part a bone hangs from: the one the nearest bone above it carries.
+    fn part_above(&self, bone: usize) -> Option<usize> {
+        let mut at = self.parents[bone];
+        let mut depth = 0;
+        while let Some(above) = at {
+            if self.kinds[above] != scene::Kind::Bone || depth > self.kinds.len() {
+                return None;
+            }
+            if let Some(part) = self.carried(above) {
+                return Some(part);
+            }
+            depth += 1;
+            at = self.parents[above];
+        }
+        None
+    }
+
+    /// What a part's mesh hangs from.
+    fn link(&self, part: usize) -> Link {
+        let Some(parent) = self.parents[part] else {
+            return Link::Root;
+        };
+        if self.is_part_mesh[parent] {
+            return Link::Weld { from: parent };
+        }
+        if self.is_joint_bone[parent] && self.carried(parent) == Some(part) {
+            return Link::Joint {
+                bone: parent,
+                from: self.part_above(parent),
+            };
+        }
+        Link::Root
+    }
+}
+
+/// What a part's mesh hangs from in the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Link {
+    /// Nothing that joins it: an assembly's root, or a part of none.
+    Root,
+    /// Another part's mesh, which a weld holds it to.
+    Weld { from: usize },
+    /// A joint's bone, under the bone of the part `from`.
+    Joint { bone: usize, from: Option<usize> },
+}
+
+/// A part's mesh as the file has it: its place and size from its frame and
+/// bounds, its triangles in its part's space and its hash.
+pub struct PartMesh {
+    pub frame: Frame,
+    pub size: Vec3,
+    pub mesh: Vec<u8>,
+    pub hash: String,
+}
+
+/// What the reader knows of the file for the native pass.
+pub struct ReadScene<'a> {
+    pub hierarchy: &'a Hierarchy,
+    pub classes: &'a [Option<String>],
+    /// The nodes made instances, by the instance's Ref.
+    pub referents: &'a HashMap<usize, Ref>,
+    /// Each node's place in Roblox's world, a part's mesh's from its bounds.
+    pub worlds: &'a [Frame],
+    pub meshes: &'a HashMap<usize, PartMesh>,
+    /// The largest coordinate of each node's place and its FBX ancestors',
+    /// the scale of its float32 noise.
+    pub scales: &'a [generic::Noise],
+    /// `roblox_mesh_hash` and `roblox_placeholder` of each node with one.
+    pub stored_hashes: &'a HashMap<usize, String>,
+    pub placeholders: &'a HashSet<usize>,
+    pub ids: &'a HashMap<usize, i64>,
+}
+
+/// A mesh file the reader writes for a part.
+pub struct MeshFile {
+    pub name: String,
+    pub bytes: Vec<u8>,
+    pub instance: Ref,
+    pub previous: Option<String>,
+}
+
+/// The physics data Roblox works out from a mesh, left at its default once
+/// the mesh is a new one (`docs/mapping.md`, Parts, Physics data).
+const PHYSICS: [&str; 8] = [
+    "PhysicsData",
+    "PhysicalConfigData",
+    "AeroMeshData",
+    "UnscaledCofm",
+    "UnscaledVolume",
+    "UnscaledVolInertiaDiags",
+    "UnscaledVolInertiaOffDiags",
+    "VertexCount",
+];
+
+/// Whether two numbers are one within float32 noise: four float32 steps of
+/// the larger (`docs/mapping.md`, Conflicts).
+fn agree_number(a: f64, b: f64) -> bool {
+    let larger = a.abs().max(b.abs()) as f32;
+    (a - b).abs() <= 4.0 * f64::from(larger.next_up() - larger)
+}
+
+fn default_of(database: &ReflectionDatabase, class: &str, property: &str) -> Option<Variant> {
+    let descriptor = schema::class(database, class)?;
+    database
+        .find_default_property(descriptor, property)
+        .cloned()
+}
+
+/// Every property the database serialises for `class`, at its default.
+fn defaults(database: &ReflectionDatabase, class: &str) -> Vec<(String, Variant)> {
+    schema::serialised(database, class)
+        .into_keys()
+        .filter_map(|property| {
+            let value = default_of(database, class, &property)?;
+            Some((property, value))
+        })
+        .collect()
+}
+
+/// The native forms of a file of the tree, read into the instances the
+/// generic layer made: each part's place and size from its mesh, each
+/// joint's parts and frames from its bone or the meshes a weld holds, and a
+/// mesh file for each `MeshPart` whose mesh is new. Where a native value
+/// agrees with the generic one the generic one is kept (`docs/mapping.md`,
+/// Conflicts).
+pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase) -> Vec<MeshFile> {
+    let hierarchy = scene.hierarchy;
+    let node_of: HashMap<Ref, usize> = scene
+        .referents
+        .iter()
+        .map(|(&node, &referent)| (referent, node))
+        .collect();
+    let class = |node: usize| scene.classes[node].as_deref().unwrap_or_default();
+    let is_a = |node: usize, ancestor: &str| schema::is_a(database, class(node), ancestor);
+    let name_of = |dom: &WeakDom, node: usize| {
+        scene
+            .referents
+            .get(&node)
+            .and_then(|&referent| dom.get_by_ref(referent))
+            .map_or_else(String::new, |instance| instance.name.clone())
+    };
+    let value = |dom: &WeakDom, node: usize, property: &str| -> Option<Variant> {
+        dom.get_by_ref(*scene.referents.get(&node)?)?
+            .properties
+            .get(&property.into())
+            .cloned()
+    };
+    let generic_frame =
+        |dom: &WeakDom, node: usize, property: &str| match value(dom, node, property) {
+            Some(Variant::CFrame(cframe)) => generic::sanitised(&cframe),
+            _ => Frame::IDENTITY,
+        };
+    let node_named = |dom: &WeakDom, node: usize, property: &str| match value(dom, node, property) {
+        Some(Variant::Ref(referent)) => node_of.get(&referent).copied(),
+        _ => None,
+    };
+    // The part an attachment named by `property` is in.
+    let attached = |dom: &WeakDom, node: usize, property: &str| {
+        let attachment = node_named(dom, node, property)?;
+        let parent = dom.get_by_ref(scene.referents[&attachment])?.parent();
+        node_of.get(&parent).map(|&part| (part, attachment))
+    };
+    let world = |node: usize| scene.worlds[node];
+    let scale = |nodes: &[usize]| {
+        nodes
+            .iter()
+            .fold(generic::Noise::default(), |noise, &node| {
+                noise.and(scene.scales[node])
+            })
+    };
+    // The part at the top of the welds that hold a part.
+    let group = |part: usize| {
+        let mut at = part;
+        for _ in 0..hierarchy.kinds.len() {
+            match hierarchy.link(at) {
+                Link::Weld { from } => at = from,
+                _ => break,
+            }
+        }
+        at
+    };
+    let is_same_pair = |pair: (usize, usize), native: (usize, usize)| {
+        let pair = (group(pair.0), group(pair.1));
+        let native = (group(native.0), group(native.1));
+        pair == native || (pair.1, pair.0) == native
+    };
+
+    // The generic values, before any is replaced.
+    let generic_cframes: HashMap<usize, Frame> = scene
+        .meshes
+        .keys()
+        .map(|&part| (part, generic_frame(dom, part, "CFrame")))
+        .collect();
+    let weld_class = |node: usize| {
+        [
+            "Weld",
+            "ManualWeld",
+            "Snap",
+            "WeldConstraint",
+            "RigidConstraint",
+        ]
+        .iter()
+        .any(|weld| is_a(node, weld))
+    };
+    // A weld's parts, and `Part1`'s place on `Part0`'s.
+    let weld_pair = |dom: &WeakDom, weld: usize| -> Option<((usize, usize), Frame)> {
+        if is_a(weld, "RigidConstraint") {
+            let (part0, a0) = attached(dom, weld, "Attachment0")?;
+            let (part1, a1) = attached(dom, weld, "Attachment1")?;
+            let offset =
+                generic_frame(dom, a0, "CFrame").mul(&generic_frame(dom, a1, "CFrame").inverse());
+            return Some(((part0, part1), offset));
+        }
+        let part0 = node_named(dom, weld, "Part0")?;
+        let part1 = node_named(dom, weld, "Part1")?;
+        let offset = if is_a(weld, "WeldConstraint") {
+            let place = |part| {
+                generic_cframes
+                    .get(&part)
+                    .copied()
+                    .unwrap_or_else(|| generic_frame(dom, part, "CFrame"))
+            };
+            place(part0).inverse().mul(&place(part1))
+        } else {
+            generic_frame(dom, weld, "C0").mul(&generic_frame(dom, weld, "C1").inverse())
+        };
+        Some(((part0, part1), offset))
+    };
+    // The weld whose empty is under a part's mesh and holds it to `from`.
+    let native_weld = |dom: &WeakDom, part: usize, from: usize| {
+        hierarchy.children[part].iter().copied().find(|&child| {
+            weld_class(child)
+                && weld_pair(dom, child).is_some_and(|((part0, part1), _)| {
+                    (part0, part1) == (from, part) || (part0, part1) == (part, from)
+                })
+        })
+    };
+    // A joint's bone's parts, and `Part1`'s place on `Part0`'s.
+    let joint_pair = |dom: &WeakDom, bone: usize| -> Option<((usize, usize), Frame)> {
+        if is_a(bone, "AnimationConstraint") {
+            let (part0, a0) = attached(dom, bone, "Attachment0")?;
+            let (part1, a1) = attached(dom, bone, "Attachment1")?;
+            let offset =
+                generic_frame(dom, a0, "CFrame").mul(&generic_frame(dom, a1, "CFrame").inverse());
+            return Some(((part0, part1), offset));
+        }
+        let part0 = node_named(dom, bone, "Part0")?;
+        let part1 = node_named(dom, bone, "Part1")?;
+        let offset = generic_frame(dom, bone, "C0").mul(&generic_frame(dom, bone, "C1").inverse());
+        Some(((part0, part1), offset))
+    };
+    // Where the generic values put a part, on another part's mesh: the part
+    // and the place on it.
+    let predicted = |dom: &WeakDom, part: usize| -> Option<(usize, Frame)> {
+        let ((part0, part1), offset) = match hierarchy.link(part) {
+            Link::Root => return None,
+            Link::Weld { from } => weld_pair(dom, native_weld(dom, part, from)?)?,
+            Link::Joint { bone, .. } => joint_pair(dom, bone)?,
+        };
+        let (base, offset) = if part1 == part {
+            (part0, offset)
+        } else if part0 == part {
+            (part1, offset.inverse())
+        } else {
+            return None;
+        };
+        scene.meshes.contains_key(&base).then_some((base, offset))
+    };
+
+    // Each part's CFrame: the generic one while its mesh is where the
+    // generic values put it, moved with the part it hangs from where that
+    // moved, and the mesh's where it was moved on its own.
+    struct Resolved {
+        frame: Frame,
+        is_generic: bool,
+    }
+    let mut resolved: HashMap<usize, Resolved> = HashMap::new();
+    let mut parts: Vec<usize> = scene.meshes.keys().copied().collect();
+    parts.sort_unstable();
+    for &start in &parts {
+        // The chain of parts each placed on the next, resolved from its end.
+        let mut chain = vec![start];
+        while let Some((base, _)) = predicted(dom, *chain.last().unwrap())
+            && !resolved.contains_key(&base)
+            && !chain.contains(&base)
+        {
+            chain.push(base);
+        }
+        for &part in chain.iter().rev() {
+            if resolved.contains_key(&part) {
+                continue;
+            }
+            let native = world(part);
+            let generic = generic_cframes[&part];
+            let on_base = predicted(dom, part).and_then(|(base, offset)| {
+                let base_resolved = resolved.get(&base)?;
+                generic::agree_at(&world(base).mul(&offset), &native, scale(&[part, base]))
+                    .then_some((base, base_resolved))
+            });
+            let result = match on_base {
+                Some((_, base)) if base.is_generic => Resolved {
+                    frame: generic,
+                    is_generic: true,
+                },
+                Some((base_part, base)) => Resolved {
+                    frame: base
+                        .frame
+                        .mul(&generic_cframes[&base_part].inverse())
+                        .mul(&generic),
+                    is_generic: false,
+                },
+                None if generic::agree_at(&generic, &native, scale(&[part])) => Resolved {
+                    frame: generic,
+                    is_generic: true,
+                },
+                None => Resolved {
+                    frame: native,
+                    is_generic: false,
+                },
+            };
+            resolved.insert(part, result);
+        }
+    }
+
+    let mut files = Vec::new();
+    for &part in &parts {
+        let mesh = &scene.meshes[&part];
+        let Some(&referent) = scene.referents.get(&part) else {
+            continue;
+        };
+        let name = name_of(dom, part);
+        let size = match value(dom, part, "Size") {
+            Some(Variant::Vector3(size))
+                if [size.x, size.y, size.z]
+                    .iter()
+                    .zip(&mesh.size)
+                    .all(|(generic, native)| agree_number(f64::from(*generic), *native)) =>
+            {
+                size
+                // Kept as it was.
+            }
+            _ => {
+                let [x, y, z] = mesh.size.map(|value| value as f32);
+                rbx_dom_weak::types::Vector3::new(x, y, z)
+            }
+        };
+        let is_unchanged = scene.stored_hashes.get(&part) == Some(&mesh.hash);
+        let is_mesh_part = is_a(part, "MeshPart");
+        let instance = dom.get_by_ref_mut(referent).unwrap();
+        let resolved = &resolved[&part];
+        if !resolved.is_generic {
+            instance.properties.insert(
+                "CFrame".into(),
+                Variant::CFrame(to_model::cframe(&resolved.frame)),
+            );
+        }
+        instance
+            .properties
+            .insert("Size".into(), Variant::Vector3(size));
+        if !is_mesh_part {
+            if !is_unchanged {
+                log::warn!(
+                    "{name}'s mesh was edited in Blender, and the geometry of a {} is Roblox's, so \
+                     the edit is left out; delete its roblox_class to make it a MeshPart of the \
+                     edited mesh",
+                    instance.class
+                );
+            }
+            continue;
+        }
+        if scene.placeholders.contains(&part) && is_unchanged {
+            continue;
+        }
+        // A new mesh: a placeholder modelled over, or a mesh made a
+        // MeshPart in Blender.
+        let previous = match instance.properties.get(&"MeshContent".into()) {
+            Some(Variant::Content(content)) => content.as_uri().map(str::to_owned),
+            _ => None,
+        }
+        .filter(|uri| !uri.is_empty());
+        if scene.placeholders.contains(&part) {
+            log::warn!(
+                "{name}'s placeholder box was edited in Blender, so its mesh is a new one in place \
+                 of the one its MeshContent ({}) names, which the FBX never held",
+                previous.as_deref().unwrap_or("none")
+            );
+        }
+        instance
+            .properties
+            .insert("MeshContent".into(), Variant::Content(Content::none()));
+        instance.properties.insert(
+            "InitialSize".into(),
+            Variant::Vector3(rbx_dom_weak::types::Vector3::new(
+                mesh.size[0] as f32,
+                mesh.size[1] as f32,
+                mesh.size[2] as f32,
+            )),
+        );
+        for property in PHYSICS {
+            match default_of(database, "MeshPart", property) {
+                Some(default) => {
+                    instance.properties.insert(property.into(), default);
+                }
+                None => {
+                    instance.properties.remove(&property.into());
+                }
+            }
+        }
+        let id = scene.ids.get(&part).copied().unwrap_or_default();
+        files.push(MeshFile {
+            name: format!("{id}.MeshContent.mesh"),
+            bytes: mesh.mesh.clone(),
+            instance: referent,
+            previous,
+        });
+    }
+
+    // Joints' bones.
+    for bone in 0..hierarchy.kinds.len() {
+        if !hierarchy.is_joint_bone[bone] {
+            continue;
+        }
+        let Some(&referent) = scene.referents.get(&bone) else {
+            continue;
+        };
+        let Some(part1) = hierarchy.carried(bone) else {
+            continue;
+        };
+        let name = name_of(dom, bone);
+        let part_name = name_of(dom, part1);
+        if names::without_number(&hierarchy.names[bone]) != part_name {
+            log::warn!(
+                "The bone {} of {name} carries {part_name}, and an animation poses it by the name \
+                 {}",
+                hierarchy.names[bone],
+                hierarchy.names[bone]
+            );
+        }
+        let joint = world(bone);
+        if is_a(bone, "AnimationConstraint") {
+            if let Some((_, a0)) = attached(dom, bone, "Attachment0")
+                && !generic::agree_at(&world(a0), &joint, scale(&[a0, bone]))
+            {
+                log::warn!(
+                    "{name}'s bone isn't at its Attachment0, which wins: an AnimationConstraint \
+                     rests where its attachments are"
+                );
+            }
+            continue;
+        }
+        let part0 = match hierarchy.link(part1) {
+            Link::Joint { from, .. } => from,
+            _ => None,
+        };
+        let is_kept = part0.is_some_and(|part0| {
+            joint_pair(dom, bone).is_some_and(|((generic0, generic1), offset)| {
+                is_same_pair((generic0, generic1), (part0, part1))
+                    && generic::agree_at(
+                        &world(generic0).mul(&offset),
+                        &world(generic1),
+                        scale(&[generic0, generic1]),
+                    )
+            })
+        });
+        if is_kept {
+            continue;
+        }
+        let instance = dom.get_by_ref_mut(referent).unwrap();
+        instance
+            .properties
+            .insert("Part1".into(), Variant::Ref(scene.referents[&part1]));
+        instance.properties.insert(
+            "C1".into(),
+            Variant::CFrame(to_model::cframe(&world(part1).inverse().mul(&joint))),
+        );
+        if let Some(part0) = part0 {
+            instance
+                .properties
+                .insert("Part0".into(), Variant::Ref(scene.referents[&part0]));
+            instance.properties.insert(
+                "C0".into(),
+                Variant::CFrame(to_model::cframe(&world(part0).inverse().mul(&joint))),
+            );
+        }
+    }
+
+    // Welds: a mesh under a mesh, its weld's empty under it.
+    let mut has_native_weld = HashSet::new();
+    let mut used = HashSet::new();
+    for &part in &parts {
+        let Link::Weld { from } = hierarchy.link(part) else {
+            continue;
+        };
+        let (Some(&part_referent), Some(&from_referent)) =
+            (scene.referents.get(&part), scene.referents.get(&from))
+        else {
+            continue;
+        };
+        if let Some(weld) = native_weld(dom, part, from) {
+            used.insert(weld);
+            has_native_weld.insert(part);
+            if !WELDS.iter().any(|class| is_a(weld, class)) {
+                continue;
+            }
+            let Some(((part0, part1), offset)) = weld_pair(dom, weld) else {
+                continue;
+            };
+            if generic::agree_at(
+                &world(part0).mul(&offset),
+                &world(part1),
+                scale(&[part0, part1]),
+            ) {
+                continue;
+            }
+            let c1 = generic_frame(dom, weld, "C1");
+            let c0 = world(part0).inverse().mul(&world(part1)).mul(&c1);
+            let instance = dom.get_by_ref_mut(scene.referents[&weld]).unwrap();
+            instance
+                .properties
+                .insert("C0".into(), Variant::CFrame(to_model::cframe(&c0)));
+            continue;
+        }
+        let name = name_of(dom, part);
+        let mut builder = rbx_dom_weak::InstanceBuilder::new("Weld").with_name(name.as_str());
+        for (property, value) in defaults(database, "Weld") {
+            builder = builder.with_property(property.as_str(), value);
+        }
+        builder = builder
+            .with_property("Part0", Variant::Ref(from_referent))
+            .with_property("Part1", Variant::Ref(part_referent))
+            .with_property(
+                "C0",
+                Variant::CFrame(to_model::cframe(&world(from).inverse().mul(&world(part)))),
+            )
+            .with_property("C1", Variant::CFrame(to_model::cframe(&Frame::IDENTITY)));
+        dom.insert(part_referent, builder);
+    }
+    for weld in 0..hierarchy.kinds.len() {
+        if used.contains(&weld) || !weld_class(weld) || !scene.referents.contains_key(&weld) {
+            continue;
+        }
+        let Some(((part0, part1), _)) = weld_pair(dom, weld) else {
+            continue;
+        };
+        if let Some(under) = hierarchy.parents[weld]
+            && (under == part0 || under == part1)
+            && scene.meshes.contains_key(&under)
+            && !has_native_weld.contains(&under)
+        {
+            log::warn!(
+                "{}'s meshes are no longer one under the other in Blender, so it holds them as its \
+                 own properties say, and Roblox will pull the parts back together",
+                name_of(dom, weld)
+            );
+        }
+    }
+    files
+}
