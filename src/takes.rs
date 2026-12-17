@@ -662,7 +662,7 @@ pub fn put_at_rest(objects: &mut Objects, matched: &Matched) {
     }
     for ((first, other), bones) in elsewhere {
         warn!(
-            "The takes {} and {} start {} at different rests; {}'s first frame is taken as the rest",
+            "The takes {} and {} put {} at different rests on frame 0; {}'s is taken as the rest",
             matched.takes[first].name,
             matched.takes[other].name,
             bones.join(", "),

@@ -188,7 +188,7 @@ fn move_keys(nodes: &mut [Node], take: &str, by: f32) {
 fn move_key(nodes: &mut [Node], take: &str, at: &dyn Fn(usize) -> usize, by: f32) {
     let curves: Vec<i64> = curves_of(nodes, take)
         .into_iter()
-        .flat_map(|(_, _, curves)| curves.into_iter().map(|(_, curve)| curve))
+        .flat_map(|animated| animated.curves.into_iter().map(|(_, curve)| curve))
         .collect();
     assert!(!curves.is_empty());
     for node in &mut objects(nodes).children {
@@ -206,9 +206,18 @@ fn move_key(nodes: &mut [Node], take: &str, at: &dyn Fn(usize) -> usize, by: f32
     }
 }
 
-/// Each curve node of the take: the model it animates, the property it
-/// animates, and its curves with the axis each is on.
-fn curves_of(nodes: &[Node], take: &str) -> Vec<(i64, String, Vec<(usize, i64)>)> {
+/// A curve node of a take.
+struct Animated {
+    /// The model it animates, by id.
+    model: i64,
+    /// The property it animates, as `Lcl Rotation`.
+    property: String,
+    /// Its curves, by id, with the axis each is on.
+    curves: Vec<(usize, i64)>,
+}
+
+/// Each curve node of the take.
+fn curves_of(nodes: &[Node], take: &str) -> Vec<Animated> {
     let all = &nodes
         .iter()
         .find(|node| node.name == "Objects")
@@ -265,7 +274,11 @@ fn curves_of(nodes: &[Node], take: &str) -> Vec<(i64, String, Vec<(usize, i64)>)
                     (axis, curve)
                 })
                 .collect();
-            (model, property, curves)
+            Animated {
+                model,
+                property,
+                curves,
+            }
         })
         .collect()
 }
@@ -295,7 +308,12 @@ fn pose_at_key(nodes: &mut [Node], take: &str, key: usize) {
         }
     };
     let mut posed = 0;
-    for (model, property, curves) in animated {
+    for Animated {
+        model,
+        property,
+        curves,
+    } in animated
+    {
         let values: Vec<(usize, f64)> = curves
             .iter()
             .map(|&(axis, curve)| (axis, value_of(nodes, curve)))
