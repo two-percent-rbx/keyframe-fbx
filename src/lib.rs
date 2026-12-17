@@ -361,11 +361,9 @@ impl Model {
     /// The model as a binary `.rbxm`. The same model always gives the same
     /// bytes.
     pub fn to_rbxm(&self) -> Result<Vec<u8>, Error> {
-        let mut bytes = Vec::new();
-        rbx_binary::to_writer(&mut bytes, &self.dom, &[self.root])
+        model::write_binary(&self.dom, &[self.root])
             .context("Failed to write the model")
-            .map_err(Error)?;
-        Ok(bytes)
+            .map_err(Error)
     }
 }
 
@@ -391,12 +389,9 @@ pub fn fbx_to_model(data: &[u8], name: &str) -> Result<Model, Error> {
 }
 
 fn rbxm_to_xml(rbxm: &[u8]) -> anyhow::Result<Vec<u8>> {
-    let dom =
-        rbx_binary::from_reader(rbxm).context("Failed to read the converted KeyframeSequence")?;
-    let mut xml = Vec::new();
-    rbx_xml::to_writer_default(&mut xml, &dom, dom.root().children())
-        .context("Failed to write the KeyframeSequence as XML")?;
-    Ok(xml)
+    let dom = model::read(rbxm).context("Failed to read the converted KeyframeSequence")?;
+    model::write_xml(&dom, dom.root().children())
+        .context("Failed to write the KeyframeSequence as XML")
 }
 
 fn read_clip(data: &[u8]) -> anyhow::Result<Clip> {
@@ -673,10 +668,7 @@ fn write_keyframe_sequence(clip: &Clip, name: &str) -> anyhow::Result<Vec<u8>> {
     let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
     let sequence = dom.insert(dom.root_ref(), sequence);
 
-    let mut bytes = Vec::new();
-    rbx_binary::to_writer(&mut bytes, &dom, &[sequence])
-        .context("Failed to write the KeyframeSequence")?;
-    Ok(bytes)
+    model::write_binary(&dom, &[sequence]).context("Failed to write the KeyframeSequence")
 }
 
 #[cfg(test)]

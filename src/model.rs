@@ -8,18 +8,49 @@ use rbx_dom_weak::{
     Instance, WeakDom,
     types::{CFrame, Ref, Variant},
 };
-use rbx_reflection::ClassDescriptor;
+use rbx_reflection::{ClassDescriptor, ReflectionDatabase};
 
-/// Reads a `.rbxm`, which starts with `<roblox!`, or else a `.rbxmx`.
+/// Reads a `.rbxm`, which starts with `<roblox!`, or else a `.rbxmx`, with
+/// the reflection database `rbx_reflection_database` bundles, never a local
+/// one (`docs/mapping.md`, Database versions).
 pub fn read(data: &[u8]) -> anyhow::Result<WeakDom> {
+    read_with(data, rbx_reflection_database::get_bundled())
+}
+
+/// Reads a model file as [`read`] does, with the reflection database
+/// `database`.
+pub fn read_with(data: &[u8], database: &ReflectionDatabase) -> anyhow::Result<WeakDom> {
     if data.starts_with(b"<roblox!") {
-        return rbx_binary::from_reader(data).context("Failed to read the binary model file");
+        return rbx_binary::Deserializer::new()
+            .reflection_database(database)
+            .deserialize(data)
+            .context("Failed to read the binary model file");
     }
     let text = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data);
+    let options = rbx_xml::DecodeOptions::new().reflection_database(database);
     // rbx_xml's error repeats its source, so only its message is kept.
-    rbx_xml::from_reader_default(text).map_err(|error| {
+    rbx_xml::from_reader(text, options).map_err(|error| {
         anyhow!("Failed to read the file as a model, binary (.rbxm) or XML (.rbxmx): {error}")
     })
+}
+
+/// Writes the instances `roots` of `dom` and all under them as a binary
+/// model, with the bundled reflection database.
+pub fn write_binary(dom: &WeakDom, roots: &[Ref]) -> anyhow::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    rbx_binary::Serializer::new()
+        .reflection_database(rbx_reflection_database::get_bundled())
+        .serialize(&mut bytes, dom, roots)?;
+    Ok(bytes)
+}
+
+/// Writes them as an XML model, with the bundled reflection database.
+pub fn write_xml(dom: &WeakDom, roots: &[Ref]) -> anyhow::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let options =
+        rbx_xml::EncodeOptions::new().reflection_database(rbx_reflection_database::get_bundled());
+    rbx_xml::to_writer(&mut bytes, dom, roots, options)?;
+    Ok(bytes)
 }
 
 fn class(name: &str) -> Option<&'static ClassDescriptor<'static>> {
