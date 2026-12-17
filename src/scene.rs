@@ -628,9 +628,10 @@ pub struct Material<'a> {
     pub images: Vec<(String, Image<'a>)>,
 }
 
-/// An image of the file: its `Video`'s `RelativeFilename`, and its bytes
-/// where the file holds them. Its `FileName` and `Path`, which hold the
-/// folder of whoever wrote it, are never read.
+/// An image of the file: the file name of its `Video`'s `RelativeFilename`,
+/// and its bytes where the file holds them. Its `FileName` and `Path`, which
+/// hold the folder of whoever wrote it, are never read, and of
+/// `RelativeFilename`, which Blender can write absolute, only the last part.
 #[derive(Debug, Clone)]
 pub struct Image<'a> {
     pub file: String,
@@ -643,6 +644,15 @@ pub struct UserProperty<'a> {
     /// The FBX type, such as `double`, `int`, `KString` or `Vector`.
     pub kind: String,
     pub values: &'a [Property],
+}
+
+/// The last part of a path an FBX names, `/` or `\\` between its parts, so
+/// that no folder of whoever wrote it is kept.
+pub fn file_name(path: &str) -> String {
+    path.rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_owned()
 }
 
 pub struct Objects<'a> {
@@ -1016,17 +1026,17 @@ pub fn read_objects(nodes: &[Node]) -> anyhow::Result<Objects<'_>> {
             .and_then(|video| videos.get(video))
         {
             Some(video) => {
-                let file = text(video, "RelativeFilename");
+                let relative = text(video, "RelativeFilename");
                 Image {
-                    content: content(video).or_else(|| embedded.get(&file).copied()),
-                    file,
+                    content: content(video).or_else(|| embedded.get(&relative).copied()),
+                    file: file_name(&relative),
                 }
             }
             None => {
-                let file = text(textures[&texture], "RelativeFilename");
+                let relative = text(textures[&texture], "RelativeFilename");
                 Image {
-                    content: embedded.get(&file).copied(),
-                    file,
+                    content: embedded.get(&relative).copied(),
+                    file: file_name(&relative),
                 }
             }
         };

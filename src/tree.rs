@@ -127,7 +127,10 @@ pub fn tree_to_fbx(dom: &WeakDom, roots: &[Ref], assets: &Assets) -> Result<Vec<
 }
 
 /// The files an FBX names beside it, a `Video`'s `RelativeFilename` with no
-/// `Content`, for the caller to read and hand to [`fbx_to_tree`].
+/// `Content` that no other `Video` embeds, each by its file name alone (Blender
+/// can write the path absolute), for the caller to read, beside the FBX or in
+/// the `<name>.fbm` folder Blender copies images into, and hand to
+/// [`fbx_to_tree`] by that name.
 pub fn fbx_files_needed(fbx: &[u8]) -> Result<Vec<String>, Error> {
     let nodes = reader::read(fbx)
         .context("Failed to read the FBX")
@@ -149,14 +152,16 @@ pub fn fbx_files_needed(fbx: &[u8]) -> Result<Vec<String>, Error> {
             Some((String::from_utf8_lossy(name).into_owned(), has_content))
         })
         .collect();
-    // Blender embeds an image once, however many Videos name it.
+    // Blender embeds an image once, however many Videos name it. Only the
+    // file name is listed: Blender can write the path absolute.
     let mut files = Vec::new();
-    for (name, has_content) in &videos {
+    for (path, has_content) in &videos {
         let is_embedded = videos
             .iter()
-            .any(|(other, has_content)| other == name && *has_content);
-        if !has_content && !is_embedded && !name.is_empty() && !files.contains(name) {
-            files.push(name.clone());
+            .any(|(other, has_content)| other == path && *has_content);
+        let name = scene::file_name(path);
+        if !has_content && !is_embedded && !name.is_empty() && !files.contains(&name) {
+            files.push(name);
         }
     }
     Ok(files)

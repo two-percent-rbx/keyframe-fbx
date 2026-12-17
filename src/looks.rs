@@ -277,18 +277,11 @@ pub fn plan(
         }
         if is_clothing(database, &instance(index).class) {
             let names = covered(database, &instance(index).class);
-            // The character: the nearest Model above with a Humanoid.
-            let mut at = parent;
-            let mut character = None;
-            while let Some(above) = at {
-                if is_a(above, "Model")
-                    && children[above].iter().any(|&child| is_a(child, "Humanoid"))
-                {
-                    character = Some(above);
-                    break;
-                }
-                at = parents[above];
-            }
+            // The character: the Model with a Humanoid the clothing is
+            // directly under.
+            let character = parent.filter(|&above| {
+                is_a(above, "Model") && children[above].iter().any(|&child| is_a(child, "Humanoid"))
+            });
             let parts: Vec<usize> = character
                 .map(|character| {
                     children[character]
@@ -301,7 +294,11 @@ pub fn plan(
                 })
                 .unwrap_or_default();
             if parts.is_empty() {
-                unworn.push((index, "it has no body to wear it"));
+                unworn.push((
+                    index,
+                    "it has no body to wear it: it isn't directly under a Model with a Humanoid \
+                     and the body parts it covers",
+                ));
             } else {
                 forms[index] = Some(Form::Material { parts });
             }
@@ -341,9 +338,10 @@ pub fn linear(srgb: f64) -> f64 {
     }
 }
 
-/// The sRGB value of a linear one.
+/// The sRGB value of a linear one, past 1 where the linear one is, as a
+/// `Color3` tint can be.
 pub fn srgb(linear: f64) -> f64 {
-    let linear = linear.clamp(0.0, 1.0);
+    let linear = linear.max(0.0);
     if linear <= 0.003_130_8 {
         12.92 * linear
     } else {
@@ -560,8 +558,9 @@ pub fn read_images(
     };
     let class = instance.class.to_string();
     let name = instance.name.clone();
+    let held_all = held;
     for &(property, channel) in images {
-        let held = held.and_then(|held| held.get(property));
+        let held = held_all.and_then(|held| held.get(property));
         let image = material.and_then(|material| material.image(channel));
         let older = paired(database, &class, property);
         let empty = |instance: &mut Instance| {
@@ -618,13 +617,42 @@ pub fn read_images(
                     is_unchanged,
                 });
             }
-            Some((file, None)) => {
-                log::warn!(
-                    "{name}'s {property} is the image {file}, which neither the FBX nor the files \
-                     beside it hold, so it's left empty"
-                );
-                empty(instance);
-            }
+            Some((file, None)) => match held {
+                // Blender's exports without Embed Textures hold no bytes.
+                Some(held) => {
+                    log::warn!(
+                        "{name}'s {property} is the image {file}, which neither the FBX nor the \
+                         files beside it hold, so it keeps the URI it had ({}), unchecked; export \
+                         from Blender with Embed Textures (Path Mode Copy) to keep the image",
+                        held.uri
+                    );
+                    instance.properties.insert(
+                        property.into(),
+                        Variant::Content(Content::from_uri(held.uri.as_str())),
+                    );
+                    if let Some(older) = older {
+                        let uri = held_all
+                            .and_then(|held| held.get(older))
+                            .map_or("", |held| held.uri.as_str());
+                        let value = match instance.properties.get(&older.into()) {
+                            Some(Variant::Int64(_)) => Variant::Int64(
+                                uri.strip_prefix("rbxassetid://")
+                                    .and_then(|id| id.parse().ok())
+                                    .unwrap_or(0),
+                            ),
+                            _ => Variant::ContentId(ContentId::from(uri.to_owned())),
+                        };
+                        instance.properties.insert(older.into(), value);
+                    }
+                }
+                None => {
+                    log::warn!(
+                        "{name}'s {property} is the image {file}, which neither the FBX nor the \
+                         files beside it hold, so it's left empty"
+                    );
+                    empty(instance);
+                }
+            },
             None if held.is_some() => empty(instance),
             None => {}
         }
@@ -642,7 +670,8 @@ fn same_bytes(a: Vec3, b: Vec3) -> bool {
 
 /// Reads a material's colour into an instance's colour property, where it
 /// disagrees with the generic value: a `Color3uint8` by its bytes, a
-/// `Color3` within float32 noise.
+/// `Color3` within float32 noise of the linear value the writer wrote, or of
+/// 1 for a channel past 1, as Blender clamps it, and unclamped.
 pub fn read_colour(
     database: &ReflectionDatabase,
     instance: &mut Instance,
@@ -658,11 +687,13 @@ pub fn read_colour(
     );
     match instance.properties.get(&property.into()) {
         Some(Variant::Color3(_)) => {
-            if native
-                .iter()
-                .zip(&generic)
-                .all(|(a, b)| native::agree_number(*a, *b))
-            {
+            // Blender's Base Color stops at 1, so a tint past 1 that comes
+            // back at 1 is the tint.
+            if linear_colour.iter().zip(&generic).all(|(a, b)| {
+                let written = linear(*b);
+                native::agree_number(*a, written)
+                    || (written > 1.0 && native::agree_number(*a, 1.0))
+            }) {
                 return;
             }
             let [r, g, b] = native.map(|channel| channel as f32);
@@ -671,6 +702,7 @@ pub fn read_colour(
                 .insert(property.into(), Variant::Color3(Color3::new(r, g, b)));
         }
         _ => {
+            let native = native.map(|channel| channel.min(1.0));
             if same_bytes(native, generic) {
                 return;
             }

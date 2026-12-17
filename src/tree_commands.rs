@@ -313,7 +313,17 @@ pub fn import(import: &Import) -> anyhow::Result<Tree> {
     for file in rbx_fbx::fbx_files_needed(&data)
         .with_context(|| format!("Failed to read {}", input.display()))?
     {
-        match beside_path(folder, &file) {
+        // Blender copies the images of an export without Embed Textures into
+        // `<name>.fbm` beside it.
+        let found = beside_path(folder, &file).map(|path| {
+            let copied = folder.join(format!("{name}.fbm")).join(&file);
+            if !path.is_file() && copied.is_file() {
+                copied
+            } else {
+                path
+            }
+        });
+        match found {
             Some(path) if path.is_file() => {
                 let bytes = fs::read(&path)
                     .with_context(|| format!("Failed to read {}", path.display()))?;

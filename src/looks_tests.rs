@@ -649,7 +649,7 @@ fn carded() -> (WeakDom, Ref, Assets) {
         InstanceBuilder::new("Decal")
             .with_name("Sticker")
             .with_property("Face", Enum::from_u32(1))
-            .with_property("Color3", Color3::new(0.5, 0.25, 1.0))
+            .with_property("Color3", Color3::new(2.0, 0.25, 1.0))
             .with_property("Transparency", 0.5f32)
             .with_property("TextureContent", Content::from_uri(uri(901))),
     );
@@ -899,13 +899,45 @@ fn the_same_tree_with_images_gives_the_same_bytes() {
 fn an_image_blender_left_beside_the_fbx_is_read_from_there() {
     let (dom, model, assets) = surfaced(true);
     let mut nodes = generic::nodes_with_assets(&dom, &[model], &assets, bundled()).unwrap();
+    // Blender's export can write the path absolute; only its file name is
+    // read.
     for video in objects_named(&mut nodes, "Video") {
         video.children.retain(|child| child.name != "Content");
+        for child in &mut video.children {
+            if child.name == "RelativeFilename" {
+                let Value::String(name) = &child.props[0] else {
+                    panic!("a file name is a string")
+                };
+                let mut path = b"C:\\Users\\someone\\Models\\tree.fbm\\".to_vec();
+                path.extend_from_slice(name);
+                child.props[0] = Value::String(path);
+            }
+        }
+    }
+    for texture in objects_named(&mut nodes, "Texture") {
+        for child in &mut texture.children {
+            if child.name == "RelativeFilename" {
+                let Value::String(name) = &child.props[0] else {
+                    panic!("a file name is a string")
+                };
+                let mut path = b"/home/someone/".to_vec();
+                path.extend_from_slice(name);
+                child.props[0] = Value::String(path);
+            }
+        }
     }
     let fbx = writer::write(&nodes);
     let mut needed = fbx_files_needed(&fbx).unwrap();
     needed.sort();
-    assert_eq!(needed.len(), 5);
+    let expected: Vec<String> = {
+        let mut names: Vec<String> = maps()
+            .iter()
+            .map(|(property, _, _)| format!("3.{property}.png"))
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(needed, expected);
     let beside: BTreeMap<String, Vec<u8>> = maps()
         .into_iter()
         .map(|(property, _, bytes)| (format!("3.{property}.png"), bytes))
@@ -920,18 +952,32 @@ fn an_image_blender_left_beside_the_fbx_is_read_from_there() {
 /// images embedded, as a user who exports with Path Mode Copy and Embed
 /// Textures does.
 fn through_blender_embedding(fbx: &[u8], script: &str) -> Vec<u8> {
+    let (_folder, destination) =
+        through_blender_exporting(fbx, script, "path_mode='COPY', embed_textures=True");
+    std::fs::read(destination).unwrap()
+}
+
+/// Blender imports the FBX, runs `script` and exports it with the export
+/// options `options` added to the custom properties; the folder it wrote
+/// into, kept while the first is held, and the FBX it wrote.
+fn through_blender_exporting(
+    fbx: &[u8],
+    script: &str,
+    options: &str,
+) -> (tempfile::TempDir, std::path::PathBuf) {
     let folder = tempfile::tempdir().unwrap();
-    let path = folder.path().join("embed.py");
+    let path = folder.path().join("export.py");
     let source = folder.path().join("tree.fbx");
     let destination = folder.path().join("tree_again.fbx");
     let export = "bpy.ops.export_scene.fbx(filepath=destination, use_custom_props=True, \
                   use_selection=bool(names))";
     assert!(ROUND_TRIP.contains(export));
+    let separator = if options.is_empty() { "" } else { ", " };
     let round_trip = ROUND_TRIP.replace(
         export,
         &format!(
-            "{script}\nbpy.ops.export_scene.fbx(filepath=destination, use_custom_props=True, \
-             path_mode='COPY', embed_textures=True, use_selection=bool(names))"
+            "{script}\nbpy.ops.export_scene.fbx(filepath=destination, use_custom_props=True\
+             {separator}{options}, use_selection=bool(names))"
         ),
     );
     std::fs::write(&path, round_trip).unwrap();
@@ -957,7 +1003,104 @@ fn through_blender_embedding(fbx: &[u8], script: &str) -> Vec<u8> {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    std::fs::read(destination).unwrap()
+    (folder, destination)
+}
+
+/// The files `fbx_files_needed` names, read as the command line reads them:
+/// beside the FBX, or in the `.fbm` folder Blender copies images into.
+fn files_beside(destination: &std::path::Path, fbx: &[u8]) -> BTreeMap<String, Vec<u8>> {
+    let folder = destination.parent().unwrap();
+    let copied = folder.join(format!(
+        "{}.fbm",
+        destination.file_stem().unwrap().to_str().unwrap()
+    ));
+    fbx_files_needed(fbx)
+        .unwrap()
+        .into_iter()
+        .filter_map(|name| {
+            let bytes = std::fs::read(folder.join(&name))
+                .or_else(|_| std::fs::read(copied.join(&name)))
+                .ok()?;
+            Some((name, bytes))
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn blender_s_default_export_keeps_each_image_s_uri() {
+    let (dom, model, assets) = carded();
+    let (_folder, destination) =
+        through_blender_exporting(&tree_to_fbx(&dom, &[model], &assets).unwrap(), "", "");
+    let again = std::fs::read(&destination).unwrap();
+    let needed = fbx_files_needed(&again).unwrap();
+    assert!(
+        needed
+            .iter()
+            .all(|name| !name.contains('/') && !name.contains('\\')),
+        "{needed:?}"
+    );
+    let tree = fbx_to_tree(&again, &files_beside(&destination, &again), "unused").unwrap();
+    // No image is in the FBX or beside it, so each keeps the URI it had,
+    // and the tree is the one written.
+    let files = files_of(&tree);
+    assert!(files.is_empty(), "{files:?}");
+    assert_same(&dom, model, &tree);
+}
+
+/// Blender's script: the `Shirt` material's Base Color image replaced by a
+/// PNG saved in a folder of its own beside the export.
+const SHIRT_FROM_DISK: &str = r#"
+import os
+folder = os.path.join(os.path.dirname(destination), "elsewhere")
+os.makedirs(folder, exist_ok=True)
+image = bpy.data.images.new("NewShirt", 2, 2, alpha=True)
+image.pixels[:] = [0.0, 0.0, 1.0, 1.0] * 4
+image.filepath_raw = os.path.join(folder, "new_shirt.png")
+image.file_format = 'PNG'
+image.save()
+tree = bpy.data.materials["Shirt"].node_tree
+for node in tree.nodes:
+    if node.type == 'TEX_IMAGE' and any(link.to_socket.name == "Base Color" for link in node.outputs["Color"].links):
+        node.image = image
+"#;
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn an_export_that_copies_its_images_is_read_from_its_fbm_folder() {
+    let (dom, rig, assets) = dressed();
+    let (_folder, destination) = through_blender_exporting(
+        &tree_to_fbx(&dom, &[rig], &assets).unwrap(),
+        SHIRT_FROM_DISK,
+        "path_mode='COPY'",
+    );
+    let again = std::fs::read(&destination).unwrap();
+    let needed = fbx_files_needed(&again).unwrap();
+    let beside = files_beside(&destination, &again);
+    let listing = files_under(destination.parent().unwrap());
+    // Blender copies an image that is a file on disk into `<name>.fbm`, and
+    // writes no packed image, embedded on import, at all.
+    assert_eq!(
+        beside.keys().collect::<Vec<_>>(),
+        vec!["new_shirt.png"],
+        "{needed:?} {listing:?}"
+    );
+    let tree = fbx_to_tree(&again, &beside, "unused").unwrap();
+    let files = files_of(&tree);
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert_eq!(files[0].1, "ShirtTemplateContent");
+    assert_eq!(files[0].2, Some(uri(701)));
+    assert!(!files[0].3);
+    // The others keep the URIs they had, as the default export's do.
+    let pants = found(tree.dom(), tree.roots()[0], "Pants");
+    assert_eq!(
+        pants.properties.get(&"PantsTemplateContent".into()),
+        Some(&Variant::Content(Content::from_uri(uri(702))))
+    );
+    assert_eq!(
+        pants.properties.get(&"PantsTemplate".into()),
+        Some(&Variant::ContentId(ContentId::from(uri(702))))
+    );
 }
 
 #[test]
@@ -1117,4 +1260,83 @@ fn a_file_mesh_edited_in_blender_is_a_new_file() {
         shape.properties.get(&"MeshContent".into()),
         Some(&Variant::Content(Content::none()))
     );
+}
+
+#[test]
+fn an_image_the_fbx_doesn_t_hold_keeps_the_uri_it_had() {
+    let (dom, rig, assets) = dressed();
+    let mut nodes = generic::nodes_with_assets(&dom, &[rig], &assets, bundled()).unwrap();
+    for video in objects_named(&mut nodes, "Video") {
+        video.children.retain(|child| child.name != "Content");
+    }
+    let tree = read_tree(
+        &writer::write(&nodes),
+        &BTreeMap::new(),
+        "unused",
+        bundled(),
+    )
+    .unwrap();
+    // Each template and its older id are back as they were, with no file.
+    assert!(tree.files().is_empty());
+    assert_same(&dom, rig, &tree);
+}
+
+#[test]
+fn a_tint_past_one_comes_back_as_it_was() {
+    let (dom, model, assets) = carded();
+    let tree = fbx_to_tree(
+        &tree_to_fbx(&dom, &[model], &assets).unwrap(),
+        &BTreeMap::new(),
+        "unused",
+    )
+    .unwrap();
+    let sticker = found(tree.dom(), tree.roots()[0], "Sticker");
+    assert_eq!(
+        sticker.properties.get(&"Color3".into()),
+        Some(&Variant::Color3(Color3::new(2.0, 0.25, 1.0)))
+    );
+}
+
+#[test]
+fn clothing_below_the_character_s_children_isn_t_worn() {
+    let mut dom = model::read(include_bytes!("../rigs/R15.rbxmx")).unwrap();
+    let rig = dom.root().children()[0];
+    dom.insert(rig, InstanceBuilder::new("Humanoid").with_name("Humanoid"));
+    let bag = dom.insert(rig, InstanceBuilder::new("Folder").with_name("Bag"));
+    dom.insert(
+        bag,
+        InstanceBuilder::new("Shirt")
+            .with_name("Spare")
+            .with_property("ShirtTemplateContent", Content::from_uri(uri(811))),
+    );
+    let (dom, rig) = as_read(&dom, rig);
+    assert!(
+        assets_needed(&dom, &[rig])
+            .iter()
+            .all(|request| request.key != AssetKey::Uri(uri(811)))
+    );
+    let mut assets = Assets::new();
+    assets
+        .0
+        .insert(AssetKey::Uri(uri(811)), png([2, 2, 2, 255]));
+    let mut nodes = generic::nodes_with_assets(&dom, &[rig], &assets, bundled()).unwrap();
+    assert_eq!(slots(&mut nodes, "UpperTorso"), vec!["UpperTorso"]);
+    assert!(objects_named(&mut nodes, "Video").is_empty());
+    let tree = fbx_to_tree(&writer::write(&nodes), &BTreeMap::new(), "unused").unwrap();
+    assert!(tree.files().is_empty());
+    assert_same(&dom, rig, &tree);
+}
+
+/// Every file under a folder, by its path, to say what Blender wrote.
+fn files_under(folder: &std::path::Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files_under(&path));
+        } else {
+            found.push(path.display().to_string());
+        }
+    }
+    found
 }
