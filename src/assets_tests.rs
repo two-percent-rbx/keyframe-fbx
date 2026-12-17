@@ -178,7 +178,14 @@ fn assert_files(expected: &WeakDom, root: Ref, mut tree: Tree, changed: &[&str])
         let part = tree.dom().get_by_ref(file.instance).unwrap();
         let was = instance_named(expected, root, &part.name);
         assert_eq!(file.property, "MeshContent");
-        assert!(file.bytes.starts_with(b"version 2.00\n"));
+        // A skinned mesh's file is a skinned 4.00 one (slice 6).
+        assert!(
+            file.bytes.starts_with(b"version 2.00\n")
+                || (file.bytes.starts_with(b"version 4.00\n")
+                    && mesh_file::read(&file.bytes).unwrap().skin.is_some()),
+            "{}",
+            part.name
+        );
         assert_eq!(
             part.properties.get(&"MeshContent".into()),
             Some(&Variant::Content(Content::none())),
