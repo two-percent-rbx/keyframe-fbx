@@ -688,3 +688,5 @@ mod model_tests;
 mod tests;
 #[cfg(test)]
 mod to_fbx_tests;
+#[cfg(test)]
+mod tree_tests;

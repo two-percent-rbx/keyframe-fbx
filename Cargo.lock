@@ -702,6 +702,7 @@ dependencies = [
  "rbx_reflection",
  "rbx_reflection_database",
  "rbx_xml",
+ "rmp-serde",
  "serde_json",
  "tempfile",
  "walkdir",
