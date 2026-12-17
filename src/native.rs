@@ -84,12 +84,13 @@ impl Layout {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum JointKind {
-    /// A `Motor6D`.
+    /// A `Motor6D`, or a `Motor`.
     Motor,
     /// An `AnimationConstraint`.
     Animation,
-    /// A `Weld`, `ManualWeld`, `Snap`, `WeldConstraint` or `RigidConstraint`,
-    /// which holds either part to the other.
+    /// A `Weld`, `WeldConstraint`, `RigidConstraint` or any other joint that
+    /// holds its parts at rest (see `is_weld_class`), which holds either part
+    /// to the other.
     Weld,
 }
 
@@ -108,8 +109,14 @@ struct Joint {
     frame: Frame,
 }
 
-/// Classes whose `Part0` and `Part1` a weld holds, with `C0` and `C1`.
-const WELDS: [&str; 3] = ["Weld", "ManualWeld", "Snap"];
+/// Whether the class is a joint whose `Part0` and `Part1` a weld holds, with
+/// `C0` and `C1`: a `JointInstance` that is no `Motor`. That is `Weld`,
+/// `ManualWeld`, `Snap`, `Glue` and `ManualGlue`, and the legacy hinges
+/// `Rotate`, `RotateP`, `RotateV` and `VelocityMotor`, which at rest hold
+/// their parts as a weld does.
+pub fn is_weld_class(database: &ReflectionDatabase, class: &str) -> bool {
+    schema::is_a(database, class, "JointInstance") && !schema::is_a(database, class, "Motor")
+}
 
 fn cframe(instance: &Instance, name: &str) -> Frame {
     match instance.properties.get(&name.into()) {
@@ -165,11 +172,12 @@ pub fn layout(
             let part = parents[attachment].filter(|&part| has_mesh(part))?;
             Some((part, cframe(instance(attachment), "CFrame")))
         };
-        let found = if is_a(index, "Motor6D") || WELDS.iter().any(|class| is_a(index, class)) {
+        let is_motor = is_a(index, "Motor");
+        let found = if is_motor || is_weld_class(database, &joint.class) {
             part("Part0").zip(part("Part1")).map(|(part0, part1)| {
                 let c0 = cframe(joint, "C0");
                 let c1 = cframe(joint, "C1");
-                let kind = if is_a(index, "Motor6D") {
+                let kind = if is_motor {
                     JointKind::Motor
                 } else {
                     JointKind::Weld
@@ -649,7 +657,7 @@ pub fn file_geometry(file: &mesh_file::Mesh, size: [f32; 3]) -> shapes::Mesh {
 
 /// Whether a bone of the class is a joint's.
 pub fn is_joint_class(database: &ReflectionDatabase, class: &str) -> bool {
-    schema::is_a(database, class, "Motor6D") || schema::is_a(database, class, "AnimationConstraint")
+    schema::is_a(database, class, "Motor") || schema::is_a(database, class, "AnimationConstraint")
 }
 
 /// How the reader sees the nodes of a file of the tree: each one's kind,
@@ -883,15 +891,9 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
         .map(|&part| (part, generic_frame(dom, part, "CFrame")))
         .collect();
     let weld_class = |node: usize| {
-        [
-            "Weld",
-            "ManualWeld",
-            "Snap",
-            "WeldConstraint",
-            "RigidConstraint",
-        ]
-        .iter()
-        .any(|weld| is_a(node, weld))
+        is_weld_class(database, class(node))
+            || is_a(node, "WeldConstraint")
+            || is_a(node, "RigidConstraint")
     };
     // A weld's parts, and `Part1`'s place on `Part0`'s.
     let weld_pair = |dom: &WeakDom, weld: usize| -> Option<((usize, usize), Frame)> {
@@ -1246,7 +1248,7 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
         if let Some(weld) = native_weld(dom, part, from) {
             used.insert(weld);
             has_native_weld.insert(part);
-            if !WELDS.iter().any(|class| is_a(weld, class)) {
+            if !is_weld_class(database, class(weld)) {
                 continue;
             }
             let Some(((part0, part1), offset)) = weld_pair(dom, weld) else {

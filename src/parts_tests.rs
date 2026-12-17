@@ -418,6 +418,14 @@ fn an_r15_without_a_primary_part_roots_at_its_humanoid_root_part() {
 /// `(class, name, part0, part1)`, each under its `Part1`, as a file gives
 /// them.
 fn three_parts(joints: &[(&str, &str, &str, &str)]) -> (WeakDom, Ref) {
+    three_parts_and(joints, |_, _| {})
+}
+
+/// `three_parts`, with `more` adding to the model before it is written.
+fn three_parts_and(
+    joints: &[(&str, &str, &str, &str)],
+    more: impl FnOnce(&mut WeakDom, Ref),
+) -> (WeakDom, Ref) {
     let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
     let model = dom.insert(dom.root_ref(), InstanceBuilder::new("Model").with_name("M"));
     let mut parts = BTreeMap::new();
@@ -426,7 +434,7 @@ fn three_parts(joints: &[(&str, &str, &str, &str)]) -> (WeakDom, Ref) {
             name,
             dom.insert(
                 model,
-                part("Part", name, turned([index as f32 * 3.0, 0.0, 0.0], 0.0)),
+                part("Part", name, turned([index as f32 * 3.0, 1.0, 0.0], 0.0)),
             ),
         );
     }
@@ -440,6 +448,7 @@ fn three_parts(joints: &[(&str, &str, &str, &str)]) -> (WeakDom, Ref) {
                 .with_property("C0", frame_between(&dom, parts[part0], parts[part1])),
         );
     }
+    more(&mut dom, model);
     as_read(&dom, model)
 }
 
@@ -516,6 +525,124 @@ fn a_weld_hangs_the_moved_part_from_the_other_either_way() {
     assert_eq!(node(&nodes, "CB"), (Kind::Null, Some("C"), Some("Weld")));
     let tree = fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap();
     assert_same(&dom, model, &tree);
+}
+
+#[test]
+fn a_legacy_joint_that_holds_its_parts_hangs_the_moved_part_as_a_weld_does() {
+    for class in [
+        "Glue",
+        "ManualGlue",
+        "Rotate",
+        "RotateP",
+        "RotateV",
+        "VelocityMotor",
+    ] {
+        let (dom, model) = three_parts(&[(class, "AB", "A", "B")]);
+        let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+        let nodes = nodes(&fbx);
+        assert_eq!(
+            node(&nodes, "B"),
+            (Kind::Mesh, Some("A"), Some("Part")),
+            "{class}"
+        );
+        assert_eq!(
+            node(&nodes, "AB"),
+            (Kind::Null, Some("B"), Some(class)),
+            "{class}"
+        );
+        assert!(!nodes.contains_key("bone B"), "{class}");
+        let tree = fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap();
+        assert_same(&dom, model, &tree);
+    }
+}
+
+#[test]
+fn a_plain_motor_is_a_bone_as_a_motor6d_is() {
+    let (dom, model) = three_parts(&[("Motor", "AB", "A", "B")]);
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    let nodes = nodes(&fbx);
+    assert_eq!(node(&nodes, "bone A"), (Kind::Bone, Some("M"), Some("")));
+    assert_eq!(
+        node(&nodes, "bone B"),
+        (Kind::Bone, Some("A"), Some("Motor"))
+    );
+    assert_eq!(node(&nodes, "B"), (Kind::Mesh, Some("B"), Some("Part")));
+    assert!(!nodes.contains_key("AB"));
+    let tree = fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap();
+    assert_same(&dom, model, &tree);
+}
+
+#[test]
+fn a_vehicle_seat_is_a_block_of_its_size() {
+    let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+    let model = dom.insert(dom.root_ref(), InstanceBuilder::new("Model").with_name("M"));
+    dom.insert(
+        model,
+        part("VehicleSeat", "Seat", turned([1.0, 2.0, 3.0], 30.0)),
+    );
+    let (dom, model) = as_read(&dom, model);
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    let nodes = nodes(&fbx);
+    assert_eq!(
+        node(&nodes, "Seat"),
+        (Kind::Mesh, Some("M"), Some("VehicleSeat"))
+    );
+    let tree = fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap();
+    assert_same(&dom, model, &tree);
+}
+
+/// A model `M` with a `Camera` `Cam` at `cframe`.
+fn model_with_a_camera(cframe: CFrame) -> (WeakDom, Ref) {
+    let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+    let model = dom.insert(dom.root_ref(), InstanceBuilder::new("Model").with_name("M"));
+    dom.insert(
+        model,
+        InstanceBuilder::new("Camera")
+            .with_name("Cam")
+            .with_property("CFrame", cframe),
+    );
+    as_read(&dom, model)
+}
+
+#[test]
+fn a_camera_s_node_is_at_its_cframe() {
+    let (dom, model) = model_with_a_camera(turned([3.0, 4.0, 5.0], 30.0));
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    let nodes = reader::read(&fbx).unwrap();
+    let objects = scene::read_objects(&nodes).unwrap();
+    let camera = objects
+        .objects
+        .iter()
+        .find(|object| object.name == "Cam")
+        .unwrap();
+    let place = &objects.objects[camera.parent.unwrap()];
+    assert_eq!(place.name, "M");
+    // Its place as the file gives a part's: Blender's axes, Z up, and the
+    // world turned half a turn about Y.
+    let at = camera.local.translation;
+    for (found, expected) in at.iter().zip([-3.0, 5.0, 4.0]) {
+        assert!((found - expected).abs() < 1e-4, "{at:?}");
+    }
+    let tree = fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap();
+    assert_same(&dom, model, &tree);
+}
+
+#[test]
+fn a_camera_moved_in_blender_has_a_new_cframe() {
+    let (dom, model) = model_with_a_camera(turned([3.0, 4.0, 5.0], 30.0));
+    let tree = edited(&dom, &[model], |nodes| {
+        let camera = model_named(nodes, "Cam");
+        let Value::F64(z) = property(camera, "Lcl Translation").props[6] else {
+            panic!("a translation is three doubles")
+        };
+        property(camera, "Lcl Translation").props[6] = Value::F64(z + 2.0);
+    });
+    let moved = cframe_of(tree.dom(), tree.roots()[0], &["Cam"]);
+    let was = times(
+        &turned([0.0, 2.0, 0.0], 0.0),
+        &cframe_of(&dom, model, &["Cam"]),
+    );
+    assert!(near(&moved, &was), "{moved:?} isn't {was:?}");
 }
 
 #[test]
@@ -882,6 +1009,46 @@ for name in ["HumanoidRootPart", "LowerTorso", "LeftUpperLeg", "RightFoot"]:
 rig.pose.bones["UpperTorso"].rotation_euler = (0.0, 0.0, 0.0)
 bpy.context.view_layer.update()
 "#;
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn the_legacy_joints_the_vehicle_seat_and_the_camera_come_back_the_same_through_blender() {
+    for class in [
+        "Glue",
+        "ManualGlue",
+        "Motor",
+        "Rotate",
+        "RotateP",
+        "RotateV",
+        "VelocityMotor",
+    ] {
+        let (dom, model) = three_parts_and(&[(class, "AB", "A", "B")], |dom, model| {
+            dom.insert(
+                model,
+                part("VehicleSeat", "Seat", turned([0.0, 4.0, 0.0], 30.0)),
+            );
+            dom.insert(
+                model,
+                InstanceBuilder::new("Camera")
+                    .with_name("Cam")
+                    .with_property("CFrame", turned([3.0, 4.0, 5.0], 30.0)),
+            );
+        });
+        let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+        let once = through_blender(&fbx);
+        assert_same(
+            &dom,
+            model,
+            &fbx_to_tree(&once, &BTreeMap::new(), "unused").unwrap(),
+        );
+        let twice = through_blender(&once);
+        assert_same(
+            &dom,
+            model,
+            &fbx_to_tree(&twice, &BTreeMap::new(), "unused").unwrap(),
+        );
+    }
+}
 
 #[test]
 #[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]

@@ -1,13 +1,14 @@
 //! Reads the joints of a rigged Roblox model, and joins rigs into the
 //! skeleton an FBX is built on.
 //!
-//! A joint is a Motor6D, an AnimationConstraint or a Bone: the part it moves
-//! hangs from the part it is joined to, at C0 on that part and C1 on its own.
-//! An AnimationConstraint's C0 and C1 are the CFrames of its `Attachment0` and
-//! `Attachment1`, and a Bone's C0 is its CFrame and its C1 none. Parts that a
-//! Weld, a WeldConstraint or a RigidConstraint holds together move as one, so
-//! a welded part is no joint and gets no bone: a joint that hangs from it has
-//! its bone under the bone of the part the welds hold it to.
+//! A joint is a Motor6D (or a Motor), an AnimationConstraint or a Bone: the
+//! part it moves hangs from the part it is joined to, at C0 on that part and
+//! C1 on its own. An AnimationConstraint's C0 and C1 are the CFrames of its
+//! `Attachment0` and `Attachment1`, and a Bone's C0 is its CFrame and its C1
+//! none. Parts that a Weld (or any other legacy joint that holds its parts), a
+//! WeldConstraint or a RigidConstraint holds together move as one, so a welded
+//! part is no joint and gets no bone: a joint that hangs from it has its bone
+//! under the bone of the part the welds hold it to.
 
 use super::{
     math::{Frame, Mat3},
@@ -150,9 +151,9 @@ impl<'a> Reader<'a> {
                 model::referent(instance, "Part1"),
             )
         };
-        if model::is_a(instance, "Motor6D") {
+        if model::is_a(instance, "Motor") {
             let (Some(part0), Some(part1)) = parts() else {
-                bail!("The Motor6D {} is missing a part", instance.name);
+                bail!("The {} {} is missing a part", instance.class, instance.name);
             };
             self.join(
                 part1,
@@ -181,10 +182,7 @@ impl<'a> Reader<'a> {
                 model::frame(instance, "CFrame")?,
                 Frame::IDENTITY,
             )?;
-        } else if ["Weld", "ManualWeld", "Snap"]
-            .iter()
-            .any(|class| model::is_a(instance, class))
-        {
+        } else if model::is_a(instance, "JointInstance") {
             if let (Some(part0), Some(part1)) = parts() {
                 self.weld(
                     part0,
@@ -272,7 +270,9 @@ pub fn from_dom(dom: &WeakDom) -> anyhow::Result<Rig> {
         reader.read(top)?;
     }
     if reader.joined.is_empty() {
-        bail!("The model has no Motor6D, AnimationConstraint or Bone: it isn't a rigged model");
+        bail!(
+            "The model has no Motor6D, Motor, AnimationConstraint or Bone: it isn't a rigged model"
+        );
     }
 
     let joined = reader.joined.clone();

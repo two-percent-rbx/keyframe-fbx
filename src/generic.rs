@@ -49,7 +49,7 @@ const OWN_IDS: [&str; 2] = ["UniqueId", "HistoryId"];
 /// The kinds of instance that have a place (`docs/mapping.md`, Places).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
-    /// A part's `CFrame`, in the world.
+    /// A part's or a `Camera`'s `CFrame`, in the world.
     Part,
     /// A `Model`'s `WorldPivotData`, in the world; none is the origin.
     Model,
@@ -58,7 +58,7 @@ pub enum Place {
 }
 
 pub fn place_of(database: &ReflectionDatabase, class: &str) -> Option<Place> {
-    if schema::is_a(database, class, "BasePart") {
+    if schema::is_a(database, class, "BasePart") || schema::is_a(database, class, "Camera") {
         Some(Place::Part)
     } else if schema::is_a(database, class, "Model") {
         Some(Place::Model)

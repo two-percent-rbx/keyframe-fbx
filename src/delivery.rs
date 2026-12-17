@@ -370,8 +370,11 @@ mod tests {
         assert!(seen.recv_timeout(Duration::from_millis(300)).is_err());
     }
 
-    /// Each record logged, and the ones `KeyOut` keeps.
+    /// Each record logged by the thread of the test, and the ones `KeyOut`
+    /// keeps. The logger is global and the tests run in parallel, so a record
+    /// from another test's thread is none of its business.
     struct Capture {
+        thread: thread::ThreadId,
         all: std::sync::Mutex<Vec<(String, String)>>,
         kept: KeyOut<Kept>,
     }
@@ -396,6 +399,9 @@ mod tests {
         }
 
         fn log(&self, record: &log::Record) {
+            if thread::current().id() != self.thread {
+                return;
+            }
             self.all
                 .lock()
                 .unwrap()
@@ -424,6 +430,7 @@ mod tests {
     #[test]
     fn the_key_is_never_logged_even_at_trace() {
         let capture: &'static Capture = Box::leak(Box::new(Capture {
+            thread: thread::current().id(),
             all: std::sync::Mutex::new(Vec::new()),
             kept: KeyOut(Kept(std::sync::Mutex::new(Vec::new()))),
         }));

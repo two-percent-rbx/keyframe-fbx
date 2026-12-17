@@ -1,8 +1,9 @@
 //! The meshes the library makes for parts that have no mesh file of their
 //! own (`docs/mapping.md`, Parts): a `Part` of each `Shape`, a `WedgePart`,
-//! a `CornerWedgePart`, a `TrussPart`, and the placeholder box of a
-//! `MeshPart`, each filling its `Size`. And the hash a mesh node carries, by
-//! which an edit to its geometry is seen (Mesh hashes).
+//! a `CornerWedgePart`, a `TrussPart`, a `VehicleSeat` (a `BasePart` with no
+//! `Shape`, drawn as a block), and the placeholder box of a `MeshPart`, each
+//! filling its `Size`. And the hash a mesh node carries, by which an edit to
+//! its geometry is seen (Mesh hashes).
 
 use super::{
     geometry,
@@ -66,7 +67,7 @@ pub fn of(database: &ReflectionDatabase, instance: &Instance) -> Option<Made> {
     if schema::is_a(database, class, "CornerWedgePart") {
         return made(Shape::CornerWedge);
     }
-    if schema::is_a(database, class, "TrussPart") {
+    if schema::is_a(database, class, "TrussPart") || schema::is_a(database, class, "VehicleSeat") {
         return made(Shape::Block);
     }
     if schema::is_a(database, class, "Part") {
