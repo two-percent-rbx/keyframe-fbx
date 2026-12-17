@@ -265,8 +265,8 @@ list escapes one, and a tag can't hold a NUL, which `rbx_types` stores them spli
 Each attribute is a custom property named after it, as today, and `roblox_types` names the type of any the rules today
 would read as another (an `int` named `is_` is a bool, three numbers named `_color` a `Color3`; see
 [`conversion.md`](conversion.md), Properties and attributes). Its types are the `Variant` names (`CFrame`, `UDim2`),
-with today's `bool`, `number`, `string`, `Vector3` and `Color3` kept: `bool` is `Bool`, `number` is `Float64` and `string`
-is `String`. An attribute's string is a `BinaryString` in `rbx_types`, as the file stores it: it is written as its text
+with today's `bool`, `number`, `string`, `Vector3` and `Color3` kept: `bool` is `Bool`, `number` is `Float64` and
+`string` is `String`. An attribute's string is a `BinaryString` in `rbx_types`, as the file stores it: it is written as its text
 where that is UTF-8, as a game sets it, and as base64 with the type `BinaryString` otherwise.
 
 An attribute that can't be a custom property of its own name goes into `roblox_attributes`, a list of items
