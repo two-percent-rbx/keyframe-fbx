@@ -423,6 +423,11 @@ impl Comparer<'_> {
             }
             (a, b) => {
                 if let (Some(a), Some(b)) = (number_of(a), number_of(b)) {
+                    // Infinities and NaNs are the same as themselves, which
+                    // their difference doesn't say.
+                    if a == b || (a.is_nan() && b.is_nan()) {
+                        return true;
+                    }
                     measured.value = (a - b).abs();
                     return measured.value <= VALUE_TOLERANCE;
                 }
@@ -731,6 +736,25 @@ mod tests {
         assert_eq!(
             differences(transparent(0.0), transparent(0.000_001_1)),
             ["Dial: Transparency is 0.0000011, not 0"]
+        );
+    }
+
+    #[test]
+    fn an_infinity_or_nan_is_the_same_as_itself() {
+        let transparent = |value: f32| part().with_property("Transparency", value);
+        for value in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN] {
+            assert_eq!(
+                differences(transparent(value), transparent(value)),
+                Vec::<String>::new()
+            );
+        }
+        assert_eq!(
+            differences(transparent(f32::INFINITY), transparent(f32::NEG_INFINITY)).len(),
+            1
+        );
+        assert_eq!(
+            differences(transparent(f32::NAN), transparent(0.0)).len(),
+            1
         );
     }
 
