@@ -589,6 +589,7 @@ pub enum Kind {
 }
 
 /// A `Model` of the file, for a model's instances.
+#[derive(Clone)]
 pub struct Object<'a> {
     pub name: String,
     pub kind: Kind,
@@ -608,8 +609,35 @@ pub struct Object<'a> {
     /// Its world transform in a `BindPose`, which is its rest where its
     /// `Lcl` values are a pose.
     pub bind: Option<math::Affine>,
+    /// The materials in its slots, by index into `Objects::materials`, in
+    /// the order the file connects them.
+    pub materials: Vec<usize>,
 }
 
+/// A `Material` of the file, with the images on its channels.
+pub struct Material<'a> {
+    pub name: String,
+    /// The custom properties, as an object's.
+    pub properties: Vec<UserProperty<'a>>,
+    /// `DiffuseColor`, linear.
+    pub colour: Option<Vec3>,
+    /// `TransparencyFactor`.
+    pub transparency: Option<f64>,
+    /// Each channel an image is on (`DiffuseColor`, `NormalMap`) and the
+    /// image, in the order the file connects them.
+    pub images: Vec<(String, Image<'a>)>,
+}
+
+/// An image of the file: its `Video`'s `RelativeFilename`, and its bytes
+/// where the file holds them. Its `FileName` and `Path`, which hold the
+/// folder of whoever wrote it, are never read.
+#[derive(Debug, Clone)]
+pub struct Image<'a> {
+    pub file: String,
+    pub content: Option<&'a [u8]>,
+}
+
+#[derive(Clone)]
 pub struct UserProperty<'a> {
     pub name: String,
     /// The FBX type, such as `double`, `int`, `KString` or `Vector`.
@@ -620,6 +648,8 @@ pub struct UserProperty<'a> {
 pub struct Objects<'a> {
     /// In the order the file lists them.
     pub objects: Vec<Object<'a>>,
+    /// The materials, in the order the file lists them.
+    pub materials: Vec<Material<'a>>,
     /// `UnitScaleFactor`: how many centimetres a unit of the file is.
     pub unit_scale: f64,
 }
@@ -802,6 +832,10 @@ pub fn read_objects(nodes: &[Node]) -> anyhow::Result<Objects<'_>> {
     let mut models = Vec::new();
     let mut geometries = BTreeMap::new();
     let mut materials = BTreeMap::new();
+    let mut material_nodes = Vec::new();
+    let mut material_index = BTreeMap::new();
+    let mut textures = BTreeMap::new();
+    let mut videos = BTreeMap::new();
     let mut skins = std::collections::BTreeSet::new();
     let mut binds = BTreeMap::new();
     for node in &objects.children {
@@ -860,14 +894,39 @@ pub fn read_objects(nodes: &[Node]) -> anyhow::Result<Objects<'_>> {
                 }
             }
             "Material" => {
-                let colour = properties70(node)
+                let props = properties70(node);
+                let colour = props
                     .get(b"DiffuseColor".as_slice())
                     .and_then(|values| {
                         let [r, g, b] = [0, 1, 2].map(|axis| values.get(axis)?.as_f64());
                         Some([r?, g?, b?])
                     })
                     .filter(|colour| colour.iter().all(|value| value.is_finite()));
+                let transparency = props
+                    .get(b"TransparencyFactor".as_slice())
+                    .and_then(|values| values.first()?.as_f64())
+                    .filter(|value| value.is_finite());
+                let name = node
+                    .props
+                    .get(1)
+                    .and_then(Property::as_bytes)
+                    .unwrap_or_default();
+                let name = name.split(|&byte| byte == 0).next().unwrap_or_default();
                 materials.insert(object_id(node)?, colour);
+                material_index.insert(object_id(node)?, material_nodes.len());
+                material_nodes.push(Material {
+                    name: String::from_utf8_lossy(name).into_owned(),
+                    properties: user_properties(node),
+                    colour,
+                    transparency,
+                    images: Vec::new(),
+                });
+            }
+            "Texture" => {
+                textures.insert(object_id(node)?, node);
+            }
+            "Video" => {
+                videos.insert(object_id(node)?, node);
             }
             _ => {}
         }
@@ -877,16 +936,37 @@ pub fn read_objects(nodes: &[Node]) -> anyhow::Result<Objects<'_>> {
     let mut model_geometry = vec![None; models.len()];
     let mut model_colour = vec![None; models.len()];
     let mut skinned = std::collections::BTreeSet::new();
+    let mut model_materials = vec![Vec::new(); models.len()];
+    let mut texture_video: BTreeMap<i64, i64> = BTreeMap::new();
+    let mut material_textures: Vec<(usize, String, i64)> = Vec::new();
     let connections = nodes.iter().find(|node| node.name == "Connections");
     for connection in connections.iter().flat_map(|node| node.children_named("C")) {
-        if connection.props.first().and_then(Property::as_bytes) != Some(b"OO") {
-            continue;
-        }
+        let kind = connection.props.first().and_then(Property::as_bytes);
         let child = connection.props.get(1).and_then(Property::as_i64);
         let parent = connection.props.get(2).and_then(Property::as_i64);
         let (Some(child), Some(parent)) = (child, parent) else {
             continue;
         };
+        if kind == Some(b"OP") {
+            if textures.contains_key(&child)
+                && let Some(&material) = material_index.get(&parent)
+                && let Some(channel) = connection.props.get(3).and_then(Property::as_bytes)
+            {
+                material_textures.push((
+                    material,
+                    String::from_utf8_lossy(channel).into_owned(),
+                    child,
+                ));
+            }
+            continue;
+        }
+        if kind != Some(b"OO") {
+            continue;
+        }
+        if videos.contains_key(&child) && textures.contains_key(&parent) {
+            texture_video.entry(parent).or_insert(child);
+            continue;
+        }
         if skins.contains(&child) && geometries.contains_key(&parent) {
             skinned.insert(parent);
             continue;
@@ -900,7 +980,57 @@ pub fn read_objects(nodes: &[Node]) -> anyhow::Result<Objects<'_>> {
             model_geometry[model].get_or_insert((child, *geometry));
         } else if let Some(colour) = materials.get(&child) {
             model_colour[model].get_or_insert(*colour);
+            if !model_materials[model].contains(&material_index[&child]) {
+                model_materials[model].push(material_index[&child]);
+            }
         }
+    }
+
+    // Each image's bytes: its Video's, or another Video's of the same file,
+    // as Blender writes one image on two channels as two Videos and embeds
+    // the file once.
+    let text = |node: &Node, name: &str| {
+        node.child(name)
+            .and_then(|child| child.props.first())
+            .and_then(Property::as_bytes)
+            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+            .unwrap_or_default()
+    };
+    fn content(node: &Node) -> Option<&[u8]> {
+        node.child("Content")
+            .and_then(|child| child.props.first())
+            .and_then(Property::as_bytes)
+            .filter(|bytes| !bytes.is_empty())
+    }
+    let mut embedded: BTreeMap<String, &[u8]> = BTreeMap::new();
+    for video in videos.values() {
+        if let Some(bytes) = content(video) {
+            embedded
+                .entry(text(video, "RelativeFilename"))
+                .or_insert(bytes);
+        }
+    }
+    for (material, channel, texture) in material_textures {
+        let image = match texture_video
+            .get(&texture)
+            .and_then(|video| videos.get(video))
+        {
+            Some(video) => {
+                let file = text(video, "RelativeFilename");
+                Image {
+                    content: content(video).or_else(|| embedded.get(&file).copied()),
+                    file,
+                }
+            }
+            None => {
+                let file = text(textures[&texture], "RelativeFilename");
+                Image {
+                    content: embedded.get(&file).copied(),
+                    file,
+                }
+            }
+        };
+        material_nodes[material].images.push((channel, image));
     }
 
     let objects = models
@@ -925,12 +1055,14 @@ pub fn read_objects(nodes: &[Node]) -> anyhow::Result<Objects<'_>> {
                 colour: model_colour[index].flatten(),
                 is_skinned: model_geometry[index].is_some_and(|(id, _)| skinned.contains(&id)),
                 bind: binds.get(&object_id(node)?).copied(),
+                materials: std::mem::take(&mut model_materials[index]),
             })
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
 
     Ok(Objects {
         objects,
+        materials: material_nodes,
         unit_scale,
     })
 }
