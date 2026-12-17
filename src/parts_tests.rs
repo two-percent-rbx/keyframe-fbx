@@ -309,7 +309,7 @@ fn r15() -> (WeakDom, Ref) {
 /// filled: what a file gives, so that a tree goes to the FBX with the
 /// values a file holds. Taken once: `rbx_binary` gives a new `UniqueId` in
 /// place of a zero one each time it writes.
-fn as_read(dom: &WeakDom, root: Ref) -> (WeakDom, Ref) {
+pub(super) fn as_read(dom: &WeakDom, root: Ref) -> (WeakDom, Ref) {
     let mut read = model::read(&model::write_binary(dom, &[root]).unwrap()).unwrap();
     let read_root = read.root().children()[0];
     as_the_reader_fills(&mut read, read_root, bundled());
@@ -808,7 +808,7 @@ fn a_part_whose_class_is_deleted_is_a_mesh_part_of_its_mesh() {
 }
 
 /// Imports the FBX, runs `script` on the scene, and exports it again.
-fn through_blender_with(fbx: &[u8], script: &str) -> Vec<u8> {
+pub(super) fn through_blender_with(fbx: &[u8], script: &str) -> Vec<u8> {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("edit.py");
     let source = folder.path().join("tree.fbx");

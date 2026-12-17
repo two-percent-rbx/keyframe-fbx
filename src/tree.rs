@@ -3,14 +3,13 @@
 //! parts as meshes and its joints as bones and welded meshes.
 
 use super::{
-    Error, fbx_to_keyframe_sequence, generic, model,
+    Error, fbx_to_keyframe_sequence, generic, mesh_file, model,
     reader::{self, Property},
     scene::{self, Kind},
     schema::{self, Known},
     to_model,
 };
 use anyhow::Context;
-use log::warn;
 use rbx_dom_weak::{
     WeakDom,
     types::{Content, ContentId, Ref, Variant},
@@ -41,11 +40,51 @@ pub struct AssetRequest {
     pub users: Vec<(Ref, String)>,
 }
 
-/// The assets the native forms of the tree under `roots` need. None yet:
-/// the generic layer holds every content property as its URI.
+/// The assets the native forms of the tree under `roots` need, in the order
+/// the tree first uses each: the mesh file of each `MeshPart`'s
+/// `MeshContent` (`docs/mapping.md`, Assets of every class). Images come
+/// with the materials, in a later slice.
 pub fn assets_needed(dom: &WeakDom, roots: &[Ref]) -> Vec<AssetRequest> {
-    let _ = (dom, roots);
-    Vec::new()
+    let database = rbx_reflection_database::get_bundled();
+    let mut requests: Vec<AssetRequest> = Vec::new();
+    let mut stack: Vec<Ref> = roots.iter().rev().copied().collect();
+    while let Some(referent) = stack.pop() {
+        let Some(instance) = dom.get_by_ref(referent) else {
+            continue;
+        };
+        stack.extend(instance.children().iter().rev());
+        if !schema::is_a(database, &instance.class, "MeshPart") {
+            continue;
+        }
+        let uri = generic::mesh_uri(instance);
+        if uri.is_empty() {
+            continue;
+        }
+        let key = AssetKey::Uri(uri.to_owned());
+        let user = (referent, "MeshContent".to_owned());
+        match requests.iter_mut().find(|request| request.key == key) {
+            Some(request) => request.users.push(user),
+            None => requests.push(AssetRequest {
+                key,
+                kind: AssetKind::Mesh,
+                users: vec![user],
+            }),
+        }
+    }
+    requests
+}
+
+/// A model file, `.rbxm` or `.rbxmx`, read with the reflection database
+/// rbx-fbx bundles, as [`tree_to_fbx`] writes with it. Its roots are the
+/// children of the DOM's root.
+pub fn read_model_file(data: &[u8]) -> Result<WeakDom, Error> {
+    model::read(data).map_err(Error)
+}
+
+/// Whether rbx-fbx reads a Roblox mesh file: versions 1.00 to 7.00, the
+/// faces of its first level of detail. The error says why not.
+pub fn check_mesh(bytes: &[u8]) -> Result<(), Error> {
+    mesh_file::read(bytes).map(|_| ()).map_err(Error)
 }
 
 /// The bytes the caller has of each asset, by key. A `HashMap`, as a Ref has
@@ -64,10 +103,8 @@ impl Assets {
 /// properties (`docs/mapping.md`, The generic layer). The same tree always
 /// gives the same bytes.
 pub fn tree_to_fbx(dom: &WeakDom, roots: &[Ref], assets: &Assets) -> Result<Vec<u8>, Error> {
-    if !assets.0.is_empty() {
-        warn!("The FBX holds no assets yet, so the assets given are left out");
-    }
-    generic::write(dom, roots, rbx_reflection_database::get_bundled()).map_err(Error)
+    generic::write_with_assets(dom, roots, assets, rbx_reflection_database::get_bundled())
+        .map_err(Error)
 }
 
 /// The files an FBX names beside it, a `Video`'s `RelativeFilename` with no
@@ -142,7 +179,7 @@ pub(crate) fn read_tree(
                     instance: file.instance,
                     property: "MeshContent".to_owned(),
                     previous: file.previous,
-                    is_unchanged: false,
+                    is_unchanged: file.is_unchanged,
                 })
                 .collect(),
             unresolved: read
@@ -267,6 +304,16 @@ impl Tree {
 
     pub fn unresolved(&self) -> &[UnresolvedRef] {
         &self.unresolved
+    }
+
+    /// An instance's path from the top of the tree, as a Ref to an instance
+    /// outside it is written (`/Model/Handle`; `docs/mapping.md`, Refs).
+    ///
+    /// # Panics
+    ///
+    /// When `instance` isn't in the tree.
+    pub fn path(&self, instance: Ref) -> String {
+        generic::path(&self.dom, instance).expect("the instance is in the tree")
     }
 
     /// Sets a content property the library left empty, and the older id

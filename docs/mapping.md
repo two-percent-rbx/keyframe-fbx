@@ -1,9 +1,9 @@
 # Roblox and FBX: the mapping
 
 What rbx-fbx is for: a Roblox instance tree in, an FBX scene out, and back, with nothing a Roblox instance carries left
-behind. This is a design, built in the slices Slices lists: slice 1, the generic layer, and slice 2, parts and joints,
-are built (`src/generic.rs`, `src/tree.rs`, `src/native.rs`, `src/shapes.rs`), and of the rest only the rows marked as
-built today are code.
+behind. This is a design, built in the slices Slices lists: slice 1, the generic layer, slice 2, parts and joints, and
+slice 3, assets, are built (`src/generic.rs`, `src/tree.rs`, `src/native.rs`, `src/shapes.rs`, `src/mesh_file.rs`), and
+of the rest only the rows marked as built today are code.
 
 The rules in [`conversion.md`](conversion.md) are the parts of this that exist: KeyframeSequence to FBX and back (the
 clip rules) and FBX to model (Models). This document builds on them. Where it changes one of their rules it says so, and
@@ -26,7 +26,7 @@ Words used here:
 |---|---|---|---|
 | any instance | a node; an empty (`Null`) when its class has no native form; `roblox_class`, `roblox_id`, its name and every property as custom properties | the same instance | `tree_to_fbx`, `fbx_to_tree`: every instance an empty (slice 1), but parts and joints (slice 2) |
 | `Model`, `Folder`, `Tool`, `Accessory` | an empty; a `Model` at its `WorldPivotData` | the same | `to-model` makes the `Model` |
-| `MeshPart` | a mesh, from the mesh file the caller supplies for its `MeshContent` | `MeshPart`, a new `.mesh` file where the mesh changed | `to-model`; in the tree a placeholder box (slice 2) |
+| `MeshPart` | a mesh, from the mesh file the caller supplies for its `MeshContent` | `MeshPart`, a new `.mesh` file where the mesh changed | `to-model`, `tree_to_fbx`, `fbx_to_tree` (slice 3); a placeholder box without a file |
 | `Part` (`Block`, `Ball`, `Cylinder`, `Wedge`, `CornerWedge`), `WedgePart`, `CornerWedgePart`, `TrussPart` | a generated mesh, `roblox_class` and `Shape` | the class, sized from the mesh's bounds, its geometry ignored; a `MeshPart` once `roblox_class` is deleted | `tree_to_fbx`, `fbx_to_tree` (slice 2) |
 | `UnionOperation`, `IntersectOperation`, `NegateOperation` | a mesh of its solved shape, its operands as hidden meshes under it | the union: as it was where nothing was edited, with new operands and flagged for re-solving where they were | no |
 | `Motor6D` | a bone, its part's mesh parented to it unless the part is skinned | `Motor6D` | `to-model`, `to-fbx`, `tree_to_fbx`, `fbx_to_tree` |
@@ -377,10 +377,18 @@ A part is a mesh node, at its place (see Joints for a jointed part), with its ge
 `Size`, as `to-model` reads one back. Its `Geometry`, Blender's mesh data, is named `#` and the instance's id (`#12`),
 which tells an original from its duplicate (see Ids); coming back, the name of a geometry means nothing else.
 
-- **`MeshPart`**: the mesh file the caller supplies for its `MeshContent` (see Assets and ids), scaled on each axis by
-  `Size` over `InitialSize` and centred on its bounds. Without a file it is a placeholder: a box of its `Size`, with
-  `roblox_placeholder` set to 1, its `MeshContent` kept as a generic property, and a warning that names the id; an
-  edit to the box in Blender makes it a new mesh (see Assets and ids, In).
+- **`MeshPart`**: the mesh file the caller supplies for its `MeshContent` (see Assets and ids, and Mesh files for the
+  versions read), its first level of detail, scaled on each axis to fill `Size` and centred on its bounds, with each
+  corner's normal, UV and, where any isn't white, colour. Decision, from building slice 3: the scale is `Size` over the
+  bounds of the mesh as read, not over `InitialSize`. `InitialSize` is Roblox's measure of the mesh it was uploaded
+  from, and the file Roblox serves can differ from it (a 7.00 file's positions come through Draco), so `Size` over
+  `InitialSize` would leave the node's bounds off `Size` by that difference, and coming back the `Size` would be
+  changed; filled to its bounds, the `Size` comes back as it was. A face that uses a vertex twice, or the vertices of a
+  face before it, is left out, as Blender's importer leaves it out (its `validate`), so that the hash the writer takes
+  is the one a trip through Blender gives. A skinned mesh is its geometry at rest, with a warning that the skin isn't
+  held until slice 6. Without a file, or with one the library can't read, it is a placeholder: a box of its `Size`,
+  with `roblox_placeholder` set to 1, its `MeshContent` kept as a generic property, and a warning that names the id;
+  an edit to the box in Blender makes it a new mesh (see Assets and ids, In).
 - **`Part`, `WedgePart`, `CornerWedgePart`, `TrussPart`**: a mesh the library generates for the shape, filling `Size`:
   `Block` a box; `Ball` a sphere of 32 segments and 16 rings; `Cylinder` a 32-sided cylinder along X; `Wedge` and
   `WedgePart` a box whose top face is cut from the top back edge to the bottom front edge, as Roblox draws one;
@@ -765,6 +773,40 @@ Not asked for, generic URIs only, each for its reason:
   `FloorWire.Texture`. The four older ids serialised beside a `Content` of the same image aren't asked for either; they
   go with it (see Paired ids).
 
+### Mesh files
+
+The library reads a Roblox `.mesh` file of each version Roblox has written, 1.00 to 7.00, and only its first level of
+detail: the faces from its first level offset to its second, or every face where it has fewer than two offsets or
+they mark none (a 7.00 file of no levels has the offsets `0, 0`). Run on every mesh in a Studio cache (10,625 files
+Roblox served: 8,649 of 7.00, 1,339 of 4.01, 457 of 2.00, 71 of 1.00, 42 of 3.00, 24 each of 3.01 and 4.00, 16 of
+5.00, none of 6.00): each read, but for three 2.00 files whose every vertex is NaN, which have nothing to draw.
+
+| Version | Read by | Holds |
+|---|---|---|
+| 1.00, 1.01 | `rbx_mesh` | text: three vertices a face; 1.00 is twice the size, which `rbx_mesh` halves |
+| 2.00 | `rbx_mesh` | 36- or 40-byte vertices (the colour in the 40) and faces |
+| 3.00, 3.01 | `rbx_mesh` | 2.00's, and level offsets |
+| 4.00, 4.01 | `rbx_mesh` | 40-byte vertices, faces, level offsets, and bones and weights (a skin) |
+| 5.00 | `rbx_mesh` | 4.00's, and FACS data |
+| 6.00 | the library | chunks of an 8-byte name, a version and a size: `COREMESH` 1, the vertices and faces as 2.00 has them; `LODS` 1, the level offsets; `SKINNING`, `FACS`, `HSRAVIS` |
+| 7.00 | the library, `draco-core` | 6.00's chunks, `COREMESH` 2 a Draco bitstream (Draco 2.2, sequentially encoded, in every file Roblox served), and `LODMETA` and `UVDERIV` |
+
+`rbx_mesh` (`krakow10/rbx_mesh`) is the maintained reader of 1.00 to 5.00, and reads neither 6.00 nor 7.00; no crate
+reads those, so the library reads their chunks itself, a format of Roblox's own, not generic infrastructure. A 7.00
+core mesh's Draco bitstream is decoded by `draco-core` (`Filyus/draco-rust`), a maintained, pure Rust Draco decoder
+that matches Google's C++ Draco 1.5.9. Its attributes by unique id, as Roblox's community specification of the format
+lists them and every file read has them: 0 the position (`Position`, three float32s), 1 the normal (a `Generic` of
+three float32s), 2 the UV (`TexCoord`, two float32s), 3 the tangent (a `Generic` of four bytes) and 4 the colour
+(`Color`, four bytes). A 7.00 file's UV is taken to run down from the top of the texture, as 2.00's does; no document
+says so (see Open questions). The chunks besides `COREMESH` and `LODS` aren't read: a `SKINNING` chunk, or a 4.00 or
+5.00 file's bones, only marks the mesh skinned (see Skinned meshes, slice 6). No 6.00 file was found to read; it is
+tested on files made to its layout.
+
+Old files hold values that aren't numbers: a face of the first level with a NaN vertex is left out with a warning (as
+Roblox can't draw it), a NaN normal is the face's own and a NaN UV is 0. A vertex no face of the first level uses isn't
+checked, as other levels' vertices can be NaN. A file of another version, or one that doesn't read, is warned of and
+its part is a placeholder.
+
 ## Assets and ids
 
 The library never uploads and never downloads.
@@ -778,7 +820,8 @@ A property whose asset the caller gave is held by the native form, the file in t
 property to `roblox_ids` on the node, a list of `property;URI` items, which the library only reports and never puts
 back; an image's item has a third field, the SHA-256 of its bytes as embedded, in hex, by which it is told unchanged
 coming back (a mesh is told by its hash, see Mesh hashes). A property whose asset the caller didn't give stays a
-generic property with its URI, and a warning names it.
+generic property with its URI, and a warning names it, as does a mesh file the library can't read (see Mesh files).
+An asset the caller gave that no native form holds is warned of and left out.
 
 **Paired ids.** Four `Content`s are serialised beside an older id of the same image in 728: `Shirt.ShirtTemplate`
 beside `ShirtTemplateContent`, `Pants.PantsTemplate` beside `PantsTemplateContent`, `ShirtGraphic.Graphic` beside
@@ -806,7 +849,8 @@ when one image is on two channels, share the bytes of whichever has them.
 and each image as its bytes. Files are named after the instance's id and the property (`12.MeshContent.mesh`,
 `40.ColorMapContent.png`). For each file the library reports the instance, the property, the URI `roblox_ids` held for
 it, if any, and whether it is unchanged: a mesh whose hash is the one written out (see Mesh hashes), an image whose
-SHA-256 is the one in `roblox_ids`. Blender keeps an embedded image's bytes (see The Blender round trip), so an image
+SHA-256 is the one in `roblox_ids`. A mesh's file is the 2.00 file of the node's geometry, unchanged or not: the FBX
+doesn't hold the caller's file, and the caller keeps the URI of an unchanged one. Blender keeps an embedded image's bytes (see The Blender round trip), so an image
 not touched there is unchanged. The caller fills every empty property: the URI it had where the file is unchanged, as
 asphalt keys its uploads by what a file holds, or a new upload's. The library fills none, so the caller decides every
 id.
@@ -841,13 +885,14 @@ and the parts model came back through Blender with its hash.
 ## API
 
 The library's functions for the tree, beside today's (`fbx_to_keyframe_sequence`, `keyframe_sequence_to_fbx`,
-`fbx_to_model`). Built in slice 1 as below, in `src/tree.rs`. Until slice 3, `assets_needed` returns nothing,
-`tree_to_fbx` warns of any assets it is handed and leaves them unused (a `MeshPart` is a placeholder box),
-`fbx_files_needed` lists the files and `fbx_to_tree` reads none of them for a file of the tree, and the command line
-has no `export` or `import` yet. From slice 2, `Tree::files` holds a `MeshContent` `.mesh` for each part that comes back
-a `MeshPart` of a new mesh: one whose `roblox_class` was deleted in Blender, and a placeholder modelled over.
-`Assets` is a public tuple struct with `new`. `set_content` knows the pairs of 728's database: `Shirt.ShirtTemplate`,
-`Pants.PantsTemplate`, `ShirtGraphic.Graphic` and `CharacterMesh.OverlayTextureId`.
+`fbx_to_model`). Built in slices 1 to 3 as below, in `src/tree.rs`. From slice 3, `assets_needed` lists each
+`MeshPart`'s mesh, `tree_to_fbx` holds the mesh files it is handed, and `Tree::files` holds a `MeshContent` `.mesh` for
+each `MeshPart` whose node is a mesh of the tree's own: one from a mesh file, unchanged or not, one whose
+`roblox_class` was deleted in Blender, and a placeholder modelled over. Images are asked for and held from slice 4:
+until then `fbx_files_needed` lists the files and `fbx_to_tree` reads none of them for a file of the tree. `Assets` is
+a public tuple struct with `new`. `set_content` knows the pairs of 728's database: `Shirt.ShirtTemplate`,
+`Pants.PantsTemplate`, `ShirtGraphic.Graphic` and `CharacterMesh.OverlayTextureId`. Three functions the command line
+needed are added beside the design's: `read_model_file`, `check_mesh` and `Tree::path`.
 
 ```rust
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -870,6 +915,12 @@ pub struct Assets(HashMap<AssetKey, Vec<u8>>);
 
 /// A binary FBX of the tree under `roots`.
 pub fn tree_to_fbx(dom: &WeakDom, roots: &[Ref], assets: &Assets) -> Result<Vec<u8>, Error>;
+
+/// A model file, `.rbxm` or `.rbxmx`, read with the bundled database, as `tree_to_fbx` writes with it.
+pub fn read_model_file(data: &[u8]) -> Result<WeakDom, Error>;
+
+/// Whether the library reads a `.mesh` file (see Mesh files); the error says why not.
+pub fn check_mesh(bytes: &[u8]) -> Result<(), Error>;
 
 /// The files an FBX names beside it (`RelativeFilename` with no `Content`), for the caller to read.
 pub fn fbx_files_needed(fbx: &[u8]) -> Result<Vec<String>, Error>;
@@ -905,6 +956,8 @@ impl Tree {
     /// Sets a content property the library left empty, as `Model::set_mesh_id` does today,
     /// and the older id paired with it (see Paired ids).
     pub fn set_content(&mut self, instance: Ref, property: &str, uri: &str);
+    /// An instance's path from the top of the tree, as an outside Ref is written (see Refs).
+    pub fn path(&self, instance: Ref) -> String;
     pub fn to_rbxm(&self) -> Result<Vec<u8>, Error>;
 }
 ```
@@ -1174,8 +1227,15 @@ The design is built in slices, each one useful alone and tested before the next.
    parts above the waist move and the rest don't), a part moved, a bone renamed, `roblox_class` deleted on a `Part`,
    and a copy left in place giving up the id by its geometry's name. A file without `roblox_class` (`to-model`'s, a
    clip) converts as before: omni-forge's `watch.fbx` gives a byte-identical `.rbxm` and `.mesh` files.
-3. **Assets.** `assets_needed`, `MeshPart` meshes from `.mesh` files, mesh hashes, `roblox_ids`, the files coming back,
-   and the command line.
+3. **Assets.** Built (`src/mesh_file.rs`, the mesh files; `src/native.rs` and `src/generic.rs`, the meshes both ways).
+   `assets_needed`, `MeshPart` meshes from `.mesh` files of 1.00 to 7.00 (see Mesh
+   files), mesh hashes taken with UVs, `roblox_ids`, the files coming back, unchanged or not. The command line's `export` and
+   `import` are still to come. Tested (`src/mesh_file_tests.rs`, `src/assets_tests.rs`) on a file made to
+   each version's layout, 7.00's with `draco-core`'s encoder, and (ignored, with `RBX_FBX_MESHES`) every mesh of a
+   Studio cache; on a model of the watch's meshes, a 7.00 mesh two parts share, a part with no file and one with a
+   file that doesn't read, tree to FBX to tree, unchanged and with a vertex moved; and through headless Blender 5.3
+   (ignored), twice, with a real mesh of each version Roblox served added, every mesh unchanged and its URI back, and
+   with a vertex moved in Blender, that mesh a new file. Images (`TextureContent` and the rest) wait for slice 4.
 4. **Materials and images.** Looks, one per part, `SurfaceAppearance`s, clothing on the body parts it covers, and
    cards. Tested through Blender on an R15 character wearing a `Shirt`, `Pants` and a `ShirtGraphic`.
 5. **Animations.** Takes on the tree's armatures, the stored sequence, the matching of takes, and `to-fbx`'s half
@@ -1197,8 +1257,9 @@ the owner's decision on cards was about clothing.
 
 To check when built:
 
-- **Mesh versions.** `.mesh` 1.00 to 5.00 are plain; 6.00 and 7.00 are chunked, and their core mesh can be
-  Draco-compressed, which needs a decoder. Which a caller will hand in, and how many bones a skinned subset may hold.
+- **Mesh versions.** Settled in slice 3 (see Mesh files): Roblox serves 7.00 most, Draco-compressed, read with
+  `draco-core`. Still open: whether a 7.00 file's UV runs down as 2.00's does (taken so; a Studio check, a textured
+  mesh's texture lined up in Blender), and how many bones a skinned subset may hold.
 - **Physics data.** That Roblox works a `MeshPart`'s physics data out again on load when it is left out (a Studio
   check).
 - **Skinned bones.** How Roblox finds the bone a skinned mesh's bone name means (a `Bone`, or a part, as an R15 body's

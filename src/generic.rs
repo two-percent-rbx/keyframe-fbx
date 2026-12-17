@@ -8,18 +8,19 @@ use super::{
     export::{model, model_template, object_name, p, properties, vector},
     geometry,
     math::{self, Affine, Frame, Vec3},
-    mesh, model as model_file, names, native,
+    mesh, mesh_file, model as model_file, names, native,
     scene::{Kind, Object, Objects},
     schema::{self, Known, Schema},
     shapes,
     to_model::{self, BLENDER_TO_ROBLOX, CENTIMETRES_PER_STUD, HALF_TURN_Y},
+    tree::{AssetKey, Assets},
     writer::{self, Node, Value},
 };
 use anyhow::{Context, bail, ensure};
 use log::warn;
 use rbx_dom_weak::{
     Instance, InstanceBuilder, Ustr, WeakDom,
-    types::{Attributes, CFrame, Ref, Tags, Variant},
+    types::{Attributes, CFrame, Content, Ref, Tags, Variant},
 };
 use rbx_reflection::{PropertyMigration, ReflectionDatabase};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -37,6 +38,7 @@ const ATTRIBUTES: &str = "roblox_attributes";
 const PROPERTIES: &str = "roblox_properties";
 pub const MESH_HASH: &str = "roblox_mesh_hash";
 pub const PLACEHOLDER: &str = "roblox_placeholder";
+pub const IDS: &str = "roblox_ids";
 /// Custom properties named so are settings, never properties or attributes.
 const SETTING_PREFIX: &str = "roblox_";
 /// The longest custom property name Blender keeps.
@@ -184,9 +186,10 @@ pub fn agree_at(a: &Frame, b: &Frame, noise: Noise) -> bool {
     is_near && sine.atan2(cosine).abs() <= 0.000_005
 }
 
-/// Where the Ref names an instance outside the tree, its path from the
-/// `DataModel` (`docs/mapping.md`, Refs).
-fn outside_path(dom: &WeakDom, referent: Ref) -> Option<String> {
+/// An instance's path from the top of its DOM, as a Ref to an instance
+/// outside the tree is written: from the `DataModel` (`docs/mapping.md`,
+/// Refs).
+pub fn path(dom: &WeakDom, referent: Ref) -> Option<String> {
     let escape = |name: &str| {
         let mut escaped = String::with_capacity(name.len());
         for char in name.chars() {
@@ -334,20 +337,54 @@ struct Walked {
 
 /// The FBX of the tree under `roots`, every instance an empty, written with
 /// the reflection database `database`.
+#[cfg(test)]
 pub fn write(
     dom: &WeakDom,
     roots: &[Ref],
     database: &ReflectionDatabase,
 ) -> anyhow::Result<Vec<u8>> {
-    Ok(writer::write(&nodes(dom, roots, database)?))
+    write_with_assets(dom, roots, &Assets::new(), database)
 }
 
+/// The FBX of the tree, its native forms holding the assets the caller gave.
+pub fn write_with_assets(
+    dom: &WeakDom,
+    roots: &[Ref],
+    assets: &Assets,
+    database: &ReflectionDatabase,
+) -> anyhow::Result<Vec<u8>> {
+    Ok(writer::write(&nodes_with_assets(
+        dom, roots, assets, database,
+    )?))
+}
+
+#[cfg(test)]
 pub fn nodes(
     dom: &WeakDom,
     roots: &[Ref],
     database: &ReflectionDatabase,
 ) -> anyhow::Result<Vec<Node>> {
+    nodes_with_assets(dom, roots, &Assets::new(), database)
+}
+
+/// A `MeshPart`'s mesh URI, empty for none.
+pub fn mesh_uri(instance: &Instance) -> &str {
+    match instance.properties.get(&Ustr::from("MeshContent")) {
+        Some(Variant::Content(content)) => content.as_uri().unwrap_or_default(),
+        _ => "",
+    }
+}
+
+pub fn nodes_with_assets(
+    dom: &WeakDom,
+    roots: &[Ref],
+    assets: &Assets,
+    database: &ReflectionDatabase,
+) -> anyhow::Result<Vec<Node>> {
     ensure!(!roots.is_empty(), "No instance to export");
+    // Each mesh file the caller gave, read once, by its URI.
+    let mut mesh_files: HashMap<&str, Option<mesh_file::Mesh>> = HashMap::new();
+    let mut used_assets: HashSet<&AssetKey> = HashSet::new();
     let mut walked: Vec<Walked> = Vec::new();
     let mut index_of: HashMap<Ref, usize> = HashMap::new();
     for (root_index, &root) in roots.iter().enumerate() {
@@ -407,7 +444,7 @@ pub fn nodes(
         if let Some(&index) = index_of.get(&referent) {
             return format!("#{}", index + 1);
         }
-        match outside_path(dom, referent) {
+        match path(dom, referent) {
             Some(path) => {
                 warn!("A Ref names {path}, which is outside the tree");
                 path
@@ -501,31 +538,85 @@ pub fn nodes(
                     .map_or(Ok(0), |parent| i32::try_from(parent + 1))?;
                 customs.push((PARENT.to_owned(), Custom::Int(parent)));
             }
+            // The properties whose assets the native form holds, by name,
+            // and their URIs.
+            let mut held: Vec<(&str, String)> = Vec::new();
             if let native::Kind::Mesh(made) = layout_node.kind {
-                let mesh = native::geometry(made, native::size(database, instance));
-                customs.push((MESH_HASH.to_owned(), Custom::Text(native::hash(&mesh))));
+                let size = native::size(database, instance);
+                let mut mesh = None;
                 if made.is_placeholder {
-                    customs.push((PLACEHOLDER.to_owned(), Custom::Int(1)));
-                    let content = match instance.properties.get(&Ustr::from("MeshContent")) {
-                        Some(Variant::Content(content)) => {
-                            content.as_uri().unwrap_or("none").to_owned()
+                    let uri = mesh_uri(instance);
+                    let key = AssetKey::Uri(uri.to_owned());
+                    if !uri.is_empty()
+                        && let Some((key, bytes)) = assets.0.get_key_value(&key)
+                    {
+                        used_assets.insert(key);
+                        let file =
+                            mesh_files
+                                .entry(uri)
+                                .or_insert_with(|| match mesh_file::read(bytes) {
+                                    Ok(file) => Some(file),
+                                    Err(error) => {
+                                        warn!(
+                                            "The mesh file given for {uri} can't be read, so the \
+                                         parts that use it are placeholder boxes: {error:#}"
+                                        );
+                                        None
+                                    }
+                                });
+                        if let Some(file) = file {
+                            if file.is_skinned {
+                                warn!(
+                                    "{path}'s mesh ({uri}) is skinned, and the FBX doesn't hold \
+                                     a skin yet: its geometry is at rest, and a new mesh made \
+                                     of it in Blender has no skin"
+                                );
+                            }
+                            if file.faces_left_out > 0 {
+                                warn!(
+                                    "{path}'s mesh ({uri}) has {} faces whose vertices aren't \
+                                     numbers, which are left out",
+                                    file.faces_left_out
+                                );
+                            }
+                            held.push(("MeshContent", uri.to_owned()));
+                            mesh = Some(native::file_geometry(file, size));
                         }
-                        _ => "none".to_owned(),
-                    };
-                    warn!(
-                        "{path} is a placeholder box, as rbx-fbx doesn't hold mesh files yet; its \
-                         MeshContent ({content}) is kept"
-                    );
+                    }
+                    if mesh.is_none() {
+                        customs.push((PLACEHOLDER.to_owned(), Custom::Int(1)));
+                        let content = if uri.is_empty() { "none" } else { uri };
+                        warn!(
+                            "{path} is a placeholder box, as no mesh file was given for its \
+                             MeshContent ({content}), which is kept"
+                        );
+                    }
                 }
+                let mesh = mesh.unwrap_or_else(|| native::geometry(made, size));
+                customs.push((MESH_HASH.to_owned(), Custom::Text(native::hash(&mesh))));
                 geometry = Some((format!("#{}", node + 1), mesh));
+            }
+            if !held.is_empty() {
+                customs.push((
+                    IDS.to_owned(),
+                    Custom::Text(encoding::write_items(
+                        held.iter().map(|(property, uri)| [*property, uri.as_str()]),
+                    )),
+                ));
             }
 
             let mut unknown: Vec<[String; 3]> = Vec::new();
             let properties = migrated(instance, path, database);
             let mut keys: Vec<&Ustr> = properties.keys().collect();
             keys.sort();
+            let none = Variant::Content(Content::none());
             for key in keys {
-                let value = &properties[key];
+                // A property whose asset the native form holds is empty.
+                let value = if held.iter().any(|(property, _)| key == property) {
+                    &none
+                } else {
+                    &properties[key]
+                };
                 match key.as_str() {
                     "Name" => continue,
                     "Tags" => {
@@ -682,6 +773,23 @@ pub fn nodes(
         }
     }
 
+    let mut unused: Vec<String> = assets
+        .0
+        .keys()
+        .filter(|key| !used_assets.contains(key))
+        .map(|key| match key {
+            AssetKey::Uri(uri) => uri.clone(),
+            AssetKey::Instance(_) => "a union's mesh".to_owned(),
+        })
+        .collect();
+    unused.sort();
+    if !unused.is_empty() {
+        warn!(
+            "The assets {} were given and no native form holds them, so they're left out",
+            unused.join(", ")
+        );
+    }
+
     // Each root's schema, in place of the empty one.
     for (at, root) in root_models {
         let text = schema::write(&schemas[root]);
@@ -726,6 +834,44 @@ fn geometry_node(id: i64, name: &str, mesh: &shapes::Mesh) -> Node {
         })
         .collect();
     let normals: Vec<f64> = mesh.normals.iter().flatten().flatten().copied().collect();
+    let element = |kind: &'static str, name: &str, values: &'static str, data: Vec<f64>| {
+        Node::new(kind, vec![0i32.into()])
+            .with(Node::new("Version", vec![101i32.into()]))
+            .with(Node::new("Name", vec![name.into()]))
+            .with(Node::new(
+                "MappingInformationType",
+                vec!["ByPolygonVertex".into()],
+            ))
+            .with(Node::new("ReferenceInformationType", vec!["Direct".into()]))
+            .with(Node::new(values, vec![Value::F64Array(data)]))
+    };
+    let layer_entry = |kind: &'static str| {
+        Node::new("LayerElement", vec![])
+            .with(Node::new("Type", vec![kind.into()]))
+            .with(Node::new("TypedIndex", vec![0i32.into()]))
+    };
+    let mut layer = Node::new("Layer", vec![0i32.into()])
+        .with(Node::new("Version", vec![100i32.into()]))
+        .with(layer_entry("LayerElementNormal"));
+    let mut elements = Vec::new();
+    if !mesh.uvs.is_empty() {
+        elements.push(element(
+            "LayerElementUV",
+            "UVMap",
+            "UV",
+            mesh.uvs.iter().flatten().flatten().copied().collect(),
+        ));
+        layer = layer.with(layer_entry("LayerElementUV"));
+    }
+    if !mesh.colours.is_empty() {
+        elements.push(element(
+            "LayerElementColor",
+            "Col",
+            "Colors",
+            mesh.colours.iter().flatten().flatten().copied().collect(),
+        ));
+        layer = layer.with(layer_entry("LayerElementColor"));
+    }
     Node::new(
         "Geometry",
         vec![id.into(), object_name(name, "Geometry"), "Mesh".into()],
@@ -753,15 +899,8 @@ fn geometry_node(id: i64, name: &str, mesh: &shapes::Mesh) -> Node {
             .with(Node::new("ReferenceInformationType", vec!["Direct".into()]))
             .with(Node::new("Normals", vec![Value::F64Array(normals)])),
     )
-    .with(
-        Node::new("Layer", vec![0i32.into()])
-            .with(Node::new("Version", vec![100i32.into()]))
-            .with(
-                Node::new("LayerElement", vec![])
-                    .with(Node::new("Type", vec!["LayerElementNormal".into()]))
-                    .with(Node::new("TypedIndex", vec![0i32.into()])),
-            ),
-    )
+    .with_children(elements)
+    .with(layer)
 }
 
 fn connection(child: i64, parent: i64) -> Node {
@@ -1789,6 +1928,22 @@ pub fn read(scene: &Objects, database: &ReflectionDatabase) -> anyhow::Result<Re
             placeholders.insert(index);
         }
     }
+    let mut held: HashMap<usize, BTreeMap<String, String>> = HashMap::new();
+    for (index, info) in infos.iter().enumerate() {
+        let Some(raw) = info.settings.get(IDS) else {
+            continue;
+        };
+        let text = raw
+            .text()
+            .with_context(|| format!("{}'s {IDS} is not text", objects[index].name))?;
+        for fields in encoding::read_items(text) {
+            if let [property, uri, ..] = fields.as_slice() {
+                held.entry(index)
+                    .or_default()
+                    .insert(property.clone(), uri.clone());
+            }
+        }
+    }
     let files = native::read(
         &native::ReadScene {
             hierarchy: &hierarchy,
@@ -1800,6 +1955,7 @@ pub fn read(scene: &Objects, database: &ReflectionDatabase) -> anyhow::Result<Re
             stored_hashes: &stored_hashes,
             placeholders: &placeholders,
             ids: &ids,
+            held: &held,
         },
         &mut dom,
         database,

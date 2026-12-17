@@ -9,7 +9,7 @@
 use super::{
     generic,
     math::{self, Frame, Vec3},
-    names, scene, schema,
+    mesh_file, names, scene, schema,
     shapes::{self, Made},
     to_model::{self, BLENDER_TO_ROBLOX},
 };
@@ -18,7 +18,7 @@ use rbx_dom_weak::{
     types::{Content, Ref, Variant},
 };
 use rbx_reflection::ReflectionDatabase;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 /// What a node of the FBX is.
 #[derive(Debug, Clone)]
@@ -537,14 +537,114 @@ pub fn size(database: &ReflectionDatabase, instance: &Instance) -> [f32; 3] {
         })
 }
 
-/// The hash of a made mesh, as the reader takes it of the FBX's geometry.
+/// The hash of a mesh node's geometry, as the reader takes it of the FBX's.
 pub fn hash(mesh: &shapes::Mesh) -> String {
-    let triangles: Vec<[(Vec3, [f64; 2]); 3]> = mesh
-        .triangles()
-        .into_iter()
-        .map(|triangle| triangle.map(|point| (point, [0.0, 0.0])))
+    shapes::hash(&mesh.triangles_with_uvs())
+}
+
+/// A `MeshPart`'s FBX geometry from its mesh file, in its node's space as
+/// [`geometry`] gives a made one: the first level's faces, scaled on each
+/// axis to fill `size` and centred on its bounds (`docs/mapping.md`,
+/// Parts). A face that uses a vertex twice, or the vertices of a face
+/// before it, is left out, as Blender's importer leaves it out.
+pub fn file_geometry(file: &mesh_file::Mesh, size: [f32; 3]) -> shapes::Mesh {
+    let mut seen = HashSet::new();
+    let faces: Vec<[u32; 3]> = file
+        .faces
+        .iter()
+        .copied()
+        .filter(|&[a, b, c]| a != b && b != c && a != c)
+        .filter(|face| {
+            let mut sorted = *face;
+            sorted.sort_unstable();
+            seen.insert(sorted)
+        })
         .collect();
-    shapes::hash(&triangles)
+    // The vertices the faces use, in the order they first do.
+    let mut index_of: HashMap<u32, usize> = HashMap::new();
+    let mut used: Vec<u32> = Vec::new();
+    for &vertex in faces.iter().flatten() {
+        index_of.entry(vertex).or_insert_with(|| {
+            used.push(vertex);
+            used.len() - 1
+        });
+    }
+    let mut low = [f64::INFINITY; 3];
+    let mut high = [f64::NEG_INFINITY; 3];
+    for &vertex in &used {
+        for axis in 0..3 {
+            let value = f64::from(file.positions[vertex as usize][axis]);
+            low[axis] = low[axis].min(value);
+            high[axis] = high[axis].max(value);
+        }
+    }
+    let scale = [0, 1, 2].map(|axis| {
+        let extent = high[axis] - low[axis];
+        if extent > 0.0 {
+            f64::from(size[axis]) / extent
+        } else {
+            1.0
+        }
+    });
+    let centre = [0, 1, 2].map(|axis| (low[axis] + high[axis]) / 2.0);
+    let positions: Vec<Vec3> = used
+        .iter()
+        .map(|&vertex| {
+            let position = file.positions[vertex as usize];
+            [0, 1, 2]
+                .map(|axis| shapes::exact((f64::from(position[axis]) - centre[axis]) * scale[axis]))
+        })
+        .collect();
+    let has_colours = file.colours.iter().any(|colour| colour != &[255; 4]);
+    let mut mesh = shapes::Mesh {
+        positions,
+        ..shapes::Mesh::default()
+    };
+    for face in &faces {
+        let corners = face.map(|vertex| index_of[&vertex]);
+        let [a, b, c] = corners.map(|at| mesh.positions[at]);
+        let face_normal = math::normalize3(&math::cross(&math::sub(&b, &a), &math::sub(&c, &a)))
+            .unwrap_or([0.0, 1.0, 0.0]);
+        mesh.normals.push(
+            face.iter()
+                .map(|&vertex| {
+                    let normal = file
+                        .normals
+                        .get(vertex as usize)
+                        .map_or([0.0; 3], |normal| normal.map(f64::from));
+                    // A normal is scaled by the inverse of the scale.
+                    let scaled = [0, 1, 2].map(|axis| normal[axis] / scale[axis]);
+                    math::normalize3(&scaled)
+                        .unwrap_or(face_normal)
+                        .map(shapes::exact)
+                })
+                .collect(),
+        );
+        mesh.uvs.push(
+            face.iter()
+                .map(|&vertex| {
+                    let [u, v] = file.uvs.get(vertex as usize).copied().unwrap_or_default();
+                    // The file's v runs down from the top of the texture.
+                    [f64::from(u), shapes::exact(1.0 - f64::from(v))]
+                })
+                .collect(),
+        );
+        if has_colours {
+            mesh.colours.push(
+                face.iter()
+                    .map(|&vertex| {
+                        file.colours
+                            .get(vertex as usize)
+                            .copied()
+                            .unwrap_or([255; 4])
+                            .map(|channel| f64::from(channel) / 255.0)
+                    })
+                    .collect(),
+            );
+        }
+        mesh.polygons.push(corners.to_vec());
+    }
+    mesh.turned(&math::transpose(&BLENDER_TO_ROBLOX))
 }
 
 /// Whether a bone of the class is a joint's.
@@ -655,6 +755,9 @@ pub struct ReadScene<'a> {
     pub stored_hashes: &'a HashMap<usize, String>,
     pub placeholders: &'a HashSet<usize>,
     pub ids: &'a HashMap<usize, i64>,
+    /// `roblox_ids` of each node with one: the URI each property held as a
+    /// file had, by property.
+    pub held: &'a HashMap<usize, BTreeMap<String, String>>,
 }
 
 /// A mesh file the reader writes for a part.
@@ -663,6 +766,8 @@ pub struct MeshFile {
     pub bytes: Vec<u8>,
     pub instance: Ref,
     pub previous: Option<String>,
+    /// Whether the mesh is the one the FBX was written with, by its hash.
+    pub is_unchanged: bool,
 }
 
 /// The physics data Roblox works out from a mesh, left at its default once
@@ -959,16 +1064,39 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
             }
             continue;
         }
-        if scene.placeholders.contains(&part) && is_unchanged {
+        let held = scene
+            .held
+            .get(&part)
+            .and_then(|held| held.get("MeshContent"));
+        if scene.placeholders.contains(&part) && is_unchanged && held.is_none() {
             continue;
         }
-        // A new mesh: a placeholder modelled over, or a mesh made a
-        // MeshPart in Blender.
-        let previous = match instance.properties.get(&"MeshContent".into()) {
-            Some(Variant::Content(content)) => content.as_uri().map(str::to_owned),
-            _ => None,
+        // Its mesh file: the one the FBX was written with, by its hash, or a
+        // new mesh, a mesh file's edited, a placeholder modelled over or a
+        // mesh made a MeshPart in Blender.
+        let is_kept = held.is_some() && is_unchanged;
+        let previous = match held {
+            Some(uri) => Some(uri.clone()),
+            None => match instance.properties.get(&"MeshContent".into()) {
+                Some(Variant::Content(content)) => content.as_uri().map(str::to_owned),
+                _ => None,
+            },
         }
         .filter(|uri| !uri.is_empty());
+        if is_kept {
+            instance
+                .properties
+                .insert("MeshContent".into(), Variant::Content(Content::none()));
+            let id = scene.ids.get(&part).copied().unwrap_or_default();
+            files.push(MeshFile {
+                name: format!("{id}.MeshContent.mesh"),
+                bytes: mesh.mesh.clone(),
+                instance: referent,
+                previous,
+                is_unchanged: true,
+            });
+            continue;
+        }
         if scene.placeholders.contains(&part) {
             log::warn!(
                 "{name}'s placeholder box was edited in Blender, so its mesh is a new one in place \
@@ -1003,6 +1131,7 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
             bytes: mesh.mesh.clone(),
             instance: referent,
             previous,
+            is_unchanged: false,
         });
     }
 

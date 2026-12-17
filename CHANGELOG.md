@@ -8,6 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The minimum Rust version is 1.94, which `rbx_mesh` needs.
 - A model is read and written with the reflection database the library
   bundles, handed to `rbx_binary` and `rbx_xml`, never a local one from
   `RBX_DATABASE` or `~/.rbxreflection`.
@@ -61,3 +62,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `MeshPart` in Blender. Each mesh carries `roblox_mesh_hash`. A file without
   `roblox_class` converts as before.
 - `compare_models` takes an infinity or a NaN as the same as itself.
+- Assets, slice 3 of `docs/mapping.md`: `assets_needed` lists each
+  `MeshPart`'s mesh, and `tree_to_fbx` makes a `MeshPart` a mesh of the
+  `.mesh` file it is handed, its URI moved into `roblox_ids`; `fbx_to_tree`
+  gives each such part's `.mesh` back, `is_unchanged` where its hash is the
+  one written, with the URI it had. Mesh files of every version Roblox has
+  written are read, 1.00 to 5.00 with `rbx_mesh` and 6.00 and 7.00's chunks
+  by the library, 7.00's Draco bitstream with `draco-core`. With them
+  `check_mesh`, `read_model_file` and `Tree::path`.

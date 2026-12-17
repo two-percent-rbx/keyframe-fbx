@@ -86,12 +86,18 @@ pub fn of(database: &ReflectionDatabase, instance: &Instance) -> Option<Made> {
 }
 
 /// A mesh in a part's space, centred on it: each polygon's corners, by
-/// index, counter-clockwise seen from outside, and a unit normal at each.
+/// index, counter-clockwise seen from outside, and a unit normal at each;
+/// and, for a mesh from a file, a UV and a colour at each corner.
 #[derive(Debug, Clone, Default)]
 pub struct Mesh {
     pub positions: Vec<Vec3>,
     pub polygons: Vec<Vec<usize>>,
     pub normals: Vec<Vec<Vec3>>,
+    /// FBX's UVs, `v` up from the bottom of the texture; none for a mesh
+    /// the library makes.
+    pub uvs: Vec<Vec<[f64; 2]>>,
+    /// Each corner's colour, none where every corner's is white.
+    pub colours: Vec<Vec<[f64; 4]>>,
 }
 
 impl Mesh {
@@ -114,16 +120,29 @@ impl Mesh {
                         .collect()
                 })
                 .collect(),
+            uvs: self.uvs.clone(),
+            colours: self.colours.clone(),
         }
     }
 
     /// The triangles the reader cuts the polygons into.
+    #[cfg(test)]
     pub fn triangles(&self) -> Vec<[Vec3; 3]> {
+        self.triangles_with_uvs()
+            .into_iter()
+            .map(|triangle| triangle.map(|(position, _)| position))
+            .collect()
+    }
+
+    /// The triangles the reader cuts the polygons into, with each corner's
+    /// UV, 0 where the mesh has none, as the reader takes a mesh's hash.
+    pub fn triangles_with_uvs(&self) -> Vec<[(Vec3, [f64; 2]); 3]> {
         let mut triangles = Vec::new();
-        for polygon in &self.polygons {
+        for (index, polygon) in self.polygons.iter().enumerate() {
             let points: Vec<Vec3> = polygon.iter().map(|&at| self.positions[at]).collect();
+            let uv = |corner: usize| self.uvs.get(index).map_or([0.0, 0.0], |uvs| uvs[corner]);
             for [a, b, c] in geometry::triangulate(&points) {
-                triangles.push([points[a], points[b], points[c]]);
+                triangles.push([(points[a], uv(a)), (points[b], uv(b)), (points[c], uv(c))]);
             }
         }
         triangles
@@ -132,7 +151,7 @@ impl Mesh {
 
 /// A float32 value, as the mesh holds every coordinate, so that Blender
 /// keeps it as written.
-fn exact(value: f64) -> f64 {
+pub fn exact(value: f64) -> f64 {
     f64::from(value as f32)
 }
 
