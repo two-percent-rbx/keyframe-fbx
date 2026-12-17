@@ -26,6 +26,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A `VehicleSeat`, a `BasePart` with no `Shape`, is a generated box of its
   `Size` in `tree_to_fbx`, not an empty, and a `Camera`'s node is at its
   `CFrame`, not at its parent's place.
+- `tree_to_fbx` writes a `Bone` under a part of an assembly as a bone of the
+  armature, not an empty, and `fbx_to_tree` places a tree's nodes by their
+  `Lcl` values, not their bind pose, so a skinned armature's posed bones come
+  back at their pose.
 - `docs/mapping.md` takes unions out of the slices: the owner dropped them,
   so they are generic only, and the design stays marked not planned.
 - `docs/mapping.md` moves `CharacterMesh` from slice 4's cards to slice 7,
@@ -143,6 +147,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the timeline on another frame no longer has that frame's pose baked into
   its `C0`s and parts; a rest edited in edit mode still comes back. A pose
   on a bone no take keys is still read into its joint's `C0` as an edit.
+- Skins, slice 6 of `docs/mapping.md`: in `tree_to_fbx` a `Bone` under a
+  part of an assembly is a bone of its armature, and a `MeshPart` whose
+  `.mesh` file is skinned hangs from the armature with an FBX skin, a
+  cluster on the bone each of the file's bones names (a `Bone`, a part's
+  joint, or a bone of the skin's own) and a bind pose, as Blender writes
+  them; `roblox_skin` and `roblox_skin_hash` keep the file's bones and
+  weights. `fbx_to_tree` gives such a part's file back `is_unchanged` where
+  its geometry, weights and binds are as written, and otherwise a skinned
+  version 4.00 file of the clusters' weights and binds, with
+  `HasSkinnedMesh` set; a `Bone`'s `CFrame` is its bone's pose. A take can
+  key `Bone`s. Mesh files' skins are read, 4.00 to 5.00 and 7.00's
+  `SKINNING` chunk.
 
 ### Fixed
 

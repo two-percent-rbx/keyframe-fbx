@@ -2,8 +2,9 @@
 
 What rbx-fbx is for: a Roblox instance tree in, an FBX scene out, and back, with nothing a Roblox instance carries left
 behind. This is a design, built in the slices Slices lists: slice 1, the generic layer, slice 2, parts and joints,
-slice 3, assets, slice 4, materials and images, and slice 5, animations, are built (`src/generic.rs`, `src/tree.rs`,
-`src/native.rs`, `src/shapes.rs`, `src/mesh_file.rs`, `src/looks.rs`, `src/cards.rs`, `src/takes.rs`), and of the rest
+slice 3, assets, slice 4, materials and images, slice 5, animations, and slice 6, skins, are built (`src/generic.rs`,
+`src/tree.rs`, `src/native.rs`, `src/shapes.rs`, `src/mesh_file.rs`, `src/looks.rs`, `src/cards.rs`, `src/takes.rs`,
+`src/skins.rs`), and of the rest
 only the rows marked as built today are code. [`classes.md`](classes.md) says, for each of the 348 creatable
 classes, whether it has a native form (built or planned) or is generic only.
 
@@ -35,8 +36,8 @@ Words used here:
 | `AnimationConstraint` | a bone between its two attachments | `AnimationConstraint` | `to-fbx`, `tree_to_fbx`, `fbx_to_tree` |
 | `Weld`, `ManualWeld`, `Snap`, `WeldConstraint`, `RigidConstraint`, and the legacy joints `Glue`, `ManualGlue`, `Rotate`, `RotateP`, `RotateV`, `VelocityMotor` | the welded part's mesh parented to the other's, and an empty for the weld | the joint | `to-model` (`Weld`), `tree_to_fbx`, `fbx_to_tree` |
 | `Attachment` | an empty under its part's mesh | `Attachment` | `to-model` |
-| `Bone` | a bone | `Bone` | no |
-| skinned `MeshPart` | a mesh with an FBX skin on its `Bone`s, hung from its armature | skinned `MeshPart` and `Bone`s | refused |
+| `Bone` | a bone | `Bone` | `tree_to_fbx`, `fbx_to_tree` (slice 6) |
+| skinned `MeshPart` | a mesh with an FBX skin on its `Bone`s, hung from its armature | skinned `MeshPart` and `Bone`s | `tree_to_fbx`, `fbx_to_tree` (slice 6); `to-model` refuses one |
 | `KeyframeSequence` | an animation take, an empty for its settings, and the original sequence stored on it | the original where the take still plays it, a new fit otherwise | `to-fbx`, `to-keyframes`, `tree_to_fbx`, `fbx_to_tree` (slice 5) |
 | `SurfaceAppearance` | the part's FBX material, an image per map | `SurfaceAppearance`, image files | no |
 | a part's `Color`, `Transparency`, `TextureContent` | the part's own material: its colour, alpha and base colour image | the same | `to-model` (`Color`) |
@@ -392,8 +393,8 @@ which tells an original from its duplicate (see Ids); coming back, the name of a
   `InitialSize` would leave the node's bounds off `Size` by that difference, and coming back the `Size` would be
   changed; filled to its bounds, the `Size` comes back as it was. A face that uses a vertex twice, or the vertices of a
   face before it, is left out, as Blender's importer leaves it out (its `validate`), so that the hash the writer takes
-  is the one a trip through Blender gives. A skinned mesh is its geometry at rest, with a warning that the skin isn't
-  held until slice 6. Without a file, or with one the library can't read, it is a placeholder: a box of its `Size`,
+  is the one a trip through Blender gives. A skinned mesh is its geometry at rest with its skin (see Skinned meshes).
+  Without a file, or with one the library can't read, it is a placeholder: a box of its `Size`,
   with `roblox_placeholder` set to 1, its `MeshContent` kept as a generic property, and a warning that names the id;
   an edit to the box in Blender makes it a new mesh (see Assets and ids, In).
 - **`Part`, `WedgePart`, `CornerWedgePart`, `TrussPart`, and every class under them** (`Seat`, `SpawnLocation`,
@@ -524,7 +525,7 @@ A `MeshPart` whose mesh is skinned (`HasSkinnedMesh`) is a mesh node with an FBX
   (version 4.00 and up: a bone list, subsets of bones, up to four bones a vertex). A bone name is the `Bone` of that
   name in the assembly or, where there is none, the part of that name, whose joint's bone the cluster is on: an R15 body
   is skinned so, its mesh bones named after its parts, and its parts jointed by `Motor6D`s (see Open questions, To
-  check). A name that is neither is an error.
+  check). A name that is neither is a bone of the skin's own (see As built).
 - **The bind pose** is the mesh file's: each bone's record, its frame in the mesh's space taken to the part's place as
   the vertices are, is its cluster's `TransformLink` and the bone's node in the `BindPose`, and the part's place is the
   cluster's `Transform` and the mesh's node there. A bone's `Lcl` values are its instance's place now. Where a `Bone`'s
@@ -544,11 +545,65 @@ poses) has no FBX form until slice 9 (see Planned forms), and a mesh whose hash 
 `MeshPart.HasJointOffset` and `JointOffset` are generic: whether they move a skinned mesh against its bones is a Studio
 check (see Open questions). `DoubleSided`, `RenderFidelity`, `CollisionFidelity` and `FluidFidelityInternal` are generic
 too, rightly: Roblox makes its own levels of detail, and Blender's backface culling isn't in FBX. How many bones a subset may hold
-is checked against Roblox's mesh format when this is built (see Open questions).
+is 26, as 4.00's layout has 26 slots, and no file Roblox serves uses more (see As built).
 
 A skinned part keeps its joint: a `Motor6D` that moves it is a bone as any joint's (see Joints), carrying no mesh, and
 its `Part1` stays generic. Moving that bone in Blender moves the part's vertices through the skin, and a `Bone` under
 the part with them, but not the mesh object, which stays at the part's place.
+
+**As built** (slice 6, `src/skins.rs`, `src/native.rs` and `src/mesh_file.rs`), where the code had to say more than the
+rules above, or other than them:
+
+- **A bone name that is no `Bone` and no part** is a bone of the skin's own, not an error: Roblox's skinned meshes name
+  such bones (a body part's `Root` and `HumanoidRootNode`, a dynamic head's face joints), and an error would refuse
+  every avatar. It is a bone (`roblox_class` empty, a container, so no instance) at its record, under its record
+  parent's bone, or the assembly's root bone where its record has none, and its cluster binds at its record. A name
+  first matches a `Bone` of the assembly, then a part of it (its joint's bone, or the root's container bone), then an
+  earlier bone of the skin's own of that name.
+- **A record more than float32 noise from its joint's bone** is warned of, its cluster binding at the joint as the rules
+  say, but it comes back as it was, not as the joint's frame: the record is in `roblox_skin`, so an unchanged skin is
+  exact. A record of a `Bone` or of a bone of the skin's own comes back from its cluster's `TransformLink` where that
+  moved, and as stored where it didn't.
+- **`Transform`** is the `TransformLink` inverted times the mesh's world, as Blender writes it (the FBX SDK's own
+  convention is the mesh's world alone); Blender's importer reads the mesh's bind from the two together. Each cluster
+  has `TransformAssociateModel`, the armature's world, as Blender writes. One `BindPose` a skinned mesh holds the mesh,
+  the armature and the clusters' bones, each at its bind. A cluster is written for each bone the mesh file names, not
+  for every bone of the armature as Blender writes; coming back a cluster that moves nothing and that `roblox_skin`
+  doesn't name is no bone of the skin.
+- **What keeps a skin unchanged.** The mesh's node has `roblox_skin`, each of the file's bones an item of its name, its
+  parent's name, its cull distance, whether its cluster binds at its record, and its record's twelve components in the
+  part's space at its `Size` (the rotation as the file has it, the position put there as the vertices are), and
+  `roblox_skin_hash`, the SHA-256 of each point's bones by name and weights out of 255. Coming back the mesh file is
+  the one it was written with where its geometry's hash, its weights' hash and every stored bone are as written: a
+  bone still with a cluster, and a record that binds at its cluster still there within float32 noise. Otherwise it is
+  a new 4.00 file of the clusters, its vertices in the part's space at its `Size` and its bones the stored ones that
+  still have a cluster, then each other bone whose cluster moves a point, each record as above, a new bone's cull
+  distance 0. A weight is written out of 255, the four largest scaled to add to 255 and the remainder going to the
+  largest remainders; a point no cluster moves goes wholly to the part's own bone (the one named after it, else the
+  first) with a warning. A new skinned file sets `HasSkinnedMesh`, and any other new file clears it.
+- **A subset holds 26 bones**: 4.00 lays a subset out as 26 slots, and of Roblox's 882 skinned files in Studio's cache
+  (4.01, 5.00 and 7.00) none uses more. The writer puts the faces in order into subsets, a new one where a face's bones
+  don't fit, each with the vertices its faces use, a vertex two subsets use written in each. A 7.00 file's `SKINNING`
+  chunk (version 1) is the 4.00 skin, each part after its count: envelopes, bones, names and subsets, every one of the
+  685 in the cache read whole.
+- **A skinned part a weld holds** is only its geometry, with a warning: a skin hangs from an armature, and a weld hangs
+  its mesh from the part it is welded to. Its file is kept as the mesh's.
+- **The mesh's parent is always named**, and so is every node's under it: Blender writes a skinned mesh at the top of
+  the file, so the fallback can't find its parent, or the parents of what is under it.
+- **Places come from `Lcl` values.** The tree reader places each node where its `Lcl` values and its parents' put it,
+  not at its `BindPose`, so a `Bone` posed off its bind comes back at its pose, which is its `CFrame`. A `Bone`'s `CFrame`
+  is generic where its bone is at its bind, its bind is still the record stored, and the generic value isn't there: an
+  export with the armature at rest writes so. A bone whose bind moved, as edit mode moves it, is read as moved.
+- **A skinned part's joint** is found coming back by its `Part1`, the generic one: a `Motor6D`'s or a `Motor`'s whose
+  bone carries no mesh. An `AnimationConstraint` that moves a skinned part, which names it only through its
+  `Attachment1`, isn't found, so its frames stay generic.
+- **What isn't warned of.** A new skinned file has no FACS data, whether the old one had any or not: the FBX doesn't
+  say, so a dynamic head whose mesh is edited loses its face poses without a warning.
+- **Records against their vertices.** A record is taken to the part's place as the vertices are, as the rules say. On
+  Roblox's body part meshes the records aren't in the vertices' space (a right lower leg's `RightLowerLeg` record 1.5
+  studs above its vertices, its records at a whole body's heights), so a bone of the skin's own stands off the mesh in
+  Blender. The mesh is where it should be, as each bone rests at its bind, and the skin comes back exact; where Roblox
+  bends such a mesh is the open question Skinned bones.
 
 ### Joints
 
@@ -1150,8 +1205,8 @@ that matches Google's C++ Draco 1.5.9. Its attributes by unique id, as Roblox's 
 lists them and every file read has them: 0 the position (`Position`, three float32s), 1 the normal (a `Generic` of
 three float32s), 2 the UV (`TexCoord`, two float32s), 3 the tangent (a `Generic` of four bytes) and 4 the colour
 (`Color`, four bytes). A 7.00 file's UV is taken to run down from the top of the texture, as 2.00's does; no document
-says so (see Open questions). The chunks besides `COREMESH` and `LODS` aren't read: a `SKINNING` chunk, or a 4.00 or
-5.00 file's bones, only marks the mesh skinned (see Skinned meshes, slice 6). No 6.00 file was found to read; it is
+says so (see Open questions). A `SKINNING` chunk, or a 4.00 or 5.00 file's bones, is the mesh's skin (see Skinned
+meshes); the other chunks (`FACS`, `HSRAVIS`, `LODMETA`, `UVDERIV`) aren't read. No 6.00 file was found to read; it is
 tested on files made to its layout.
 
 Old files hold values that aren't numbers: a face of the first level with a NaN vertex is left out with a warning (as
@@ -1557,7 +1612,7 @@ and 1.
 | `Parent` | the FBX parent | `roblox_parent` where it resolves and makes no circle |
 | a part's `CFrame`, an `Attachment`'s `CFrame`, a `Model`'s `WorldPivotData` | the node's transform (a part's mesh's, centred on its bounds) | native; but a jointed part whose mesh is still where its generic joint puts it on the part it hangs from is placed by that part: generic where that part's is, else that part's `CFrame` times the generic offset between them, so a part moved in Blender moves what is jointed to it without float noise in their offsets |
 | a joint's `C0`, `C1` where native wins | the bone's rest, or the meshes' places | a `Motor6D`: `Part0` the part the bone hangs from, `Part1` the one it carries, `C0` and `C1` the bone's rest on each, each side whose part is the generic one and whose rest still agrees with its generic frame keeping that; a warning names the joints. Blender exports a posed armature with the pose as the bones' rest, and the file can't tell that from a rest edited in Blender, so an export made posed bakes the pose into `C0` (`C1` unchanged where only the bone turned) and moves the parts. Decision: that is the only way a posed look survives into Roblox, as a joint's `Transform` isn't saved; to keep the rest, export at rest. On a rig with takes a bone a take keys rests at the takes' frame 0 whatever its pose (see Animations, As built): there a pose belongs in a take, and a pose on a bone no take keys is read so, as an edit; a weld: its `C1` kept and `C0` worked out from the meshes; a mesh under a mesh with no weld empty for them: a new `Weld` under the moved part, `C1` the identity |
-| a `Bone`'s `CFrame` | the bone's `Lcl` values | native, except where they are its bind and the generic value isn't, as an export with the armature at rest writes: then generic |
+| a `Bone`'s `CFrame` | the bone's `Lcl` values | native, except where they are its bind, the bind is still the record stored, and the generic value isn't, as an export with the armature at rest writes: then generic |
 | a part's `Size` | the mesh's bounds | native |
 | `MeshPart.InitialSize` and the physics data | the mesh | generic while `roblox_mesh_hash` matches; otherwise the new mesh's bounds and no physics data |
 | a joint's `Part0`, `Part1`, `C0`, `C1` (`Motor6D` and the welds) | the bone or the mesh's parent, and the place it gives | generic where the native form joins the same two parts, either way round, a welded group counting as one part (as `rig.rs` moves one, so a `Motor6D` whose `Part0` is welded to the part whose bone its bone hangs from still joins the same two), and `C0` times `C1` inverted agrees; the `Part1` of a skinned part's joint, whose bone carries no mesh, is generic; native otherwise |
@@ -1626,7 +1681,8 @@ Each applies to an FBX with a node that has `roblox_class`; an FBX with none con
 - **Clip settings.** A `KeyframeSequence` empty's `Loop`, `Priority`, `roblox_nlerp` and `roblox_held` are its take's;
   `roblox_looped` and `roblox_priority` on the armature stay the settings of a take with no empty, `Loop` missing still
   false there (a `KeyframeSequence`'s own default is true, so its empty always has `Loop`).
-- **Skinned meshes.** Refused today; here a skin is read (see Skinned meshes).
+- **Skinned meshes.** Refused by `to-model` today, and still; the tree reads a skin (see Skinned meshes), built in
+  slice 6.
 - **`to-fbx`'s half turn.** Decision (the owner's), built in slice 5: `to-fbx` turns Roblox's world half a turn about
   Y into the file, as `to-model` and the tree export do, so a clip's rig and a model face the same way in Blender,
   Roblox's front (-Z) on Blender's front view (-Y): imported into Blender, each bone of a clip's R15 and of the R15's
@@ -1717,8 +1773,19 @@ The design is built in slices, each one useful alone and tested before the next.
    the root; a rig whose bones' static values are a frame of a take, and a take made in Blender that starts posed beside
    a matched one, come back at the matched take's rest. omni-forge's 57 clips convert to byte-identical
    `KeyframeSequence`s and its `watch.fbx` gives a byte-identical `.rbxm` and `.mesh` files, `to-model` and `import`.
-6. **Skins.** `Bone`s, skinned `.mesh` files and FBX skins, hung from the armature. Tested on a skinned R15 body
-   through Blender, posed off rest.
+6. **Skins.** Built (`src/skins.rs`, the skin both ways; `src/native.rs`, `Bone`s and skinned parts on the armature;
+   `src/mesh_file.rs`, a file's skin, 4.00 to 7.00; `src/mesh.rs`, a skinned 4.00 file), as Skinned meshes says, with
+   what it says under As built. Tested (`src/skins_tests.rs`, `src/mesh_file_tests.rs`) on a body of a root part, two
+   skinned `MeshPart`s on `Motor6D`s, a tail of two `Bone`s posed off their records, a bone of the skin's own and a
+   part welded to a skinned one: tree to FBX to tree exactly, each skin's weights as given; weights edited and a bone
+   moved by hand; a take on its `Bone`s and waist; a skinned 4.00 file, a 7.00 `SKINNING` chunk and a strip of 30
+   faces on 60 bones read back as written; and through headless Blender 5.3 (ignored), the body twice through, with
+   its take at the default export and the Fixture's, on frame 0 and on frame 10 and with the armature at rest, a bone
+   moved in edit mode and three vertices repainted, and with `RBX_FBX_MESHES` Roblox's skinned 4.00, 4.01, 5.00 and
+   7.00 files, each on a part of its own, unchanged. Imported into Blender, a vertex on joints' bones only is where it
+   was within 0.000001 studs. Not tested on an R15 body Roblox made (none in the cache was a whole one) or in Studio.
+   omni-forge's 57 clips convert to byte-identical `KeyframeSequence`s and its `watch.fbx` gives a byte-identical
+   `.rbxm` and `.mesh` files, `to-model` and `import`.
 7. **Lights, the camera, the mesh classes, ribbons and `CharacterMesh`.** Planned (see Planned forms), in the order of
    value to someone editing models in Blender, needing no assets beyond the meshes of slice 3: `PointLight`, `SpotLight`
    and `SurfaceLight` (a spot at its face's centre, as Blender imports an area light as a point; `Range` and `Enabled`
@@ -1750,12 +1817,14 @@ To check when built:
 
 - **Mesh versions.** Settled in slice 3 (see Mesh files): Roblox serves 7.00 most, Draco-compressed, read with
   `draco-core`. Still open: whether a 7.00 file's UV runs down as 2.00's does (taken so; a Studio check, a textured
-  mesh's texture lined up in Blender), and how many bones a skinned subset may hold.
+  mesh's texture lined up in Blender). A skinned subset holds 26 bones (settled in slice 6, see Skinned meshes, As
+  built).
 - **Physics data.** That Roblox works a `MeshPart`'s physics data out again on load when it is left out (a Studio
   check).
 - **Skinned bones.** How Roblox finds the bone a skinned mesh's bone name means (a `Bone`, or a part, as an R15 body's
   are taken to be), which frame it bends a part's vertices by, and how a mesh's bone records sit against its part's
-  `Size` over `InitialSize` (Studio checks, before slice 6).
+  `Size` over `InitialSize` (Studio checks). Slice 6 found a body part mesh's records at a whole body's heights, not in
+  its vertices' space (see Skinned meshes, As built), and takes them as the vertices are until Studio says otherwise.
 - **The corner wedge.** Which corner the `CornerWedge` Roblox draws rises to (a Studio check); slice 2 takes +X, +Y,
   -Z (see Parts).
 - **Emission and normal maps.** Whether Blender's exporter writes Emission Strength on `EmissiveFactor` and reads it

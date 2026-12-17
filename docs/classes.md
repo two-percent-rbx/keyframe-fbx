@@ -23,7 +23,7 @@ class is decided here.
 
 **Native form.**
 
-- **native, built**: code gives it a form today (slices 1 to 5 and the audit's fixes, see mapping.md, Slices).
+- **native, built**: code gives it a form today (slices 1 to 6 and the audit's fixes, see mapping.md, Slices).
 - **native, planned (slice N)**: mapping.md designs a form (Cards, Clothing, Animations, Skinned meshes, Planned forms)
   and slice N builds it. Until then the class is a generic empty, apart from a part, whose mesh and place are native.
 - **generic only**: no FBX form, or none worth editing in Blender. The class is a node with all its properties as
@@ -32,8 +32,8 @@ class is decided here.
 
 | Native form | Classes |
 |---|---|
-| built | 54 |
-| planned | 19 |
+| built | 55 |
+| planned | 18 |
 | generic only | 275 |
 
 ## Every creatable class
@@ -92,12 +92,12 @@ class is decided here.
 
 ### Attachments and bones
 
-3 classes: 1 built, 1 planned, 1 generic only.
+3 classes: 2 built, 0 planned, 1 generic only.
 
 | Class | Native form | Why |
 |---|---|---|
 | `Attachment` | native, built | an empty under its part's mesh at its `CFrame` |
-| `Bone` | native, planned (slice 6) | a bone of its assembly's armature |
+| `Bone` | native, built | a bone of its assembly's armature, which a skinned mesh's clusters can be on |
 | `StudioAttachment` | generic only | Studio's own placement helper, not content |
 
 ### Hierarchy (models, folders, tools, accessories)
