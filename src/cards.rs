@@ -5,7 +5,8 @@
 //! Blender's object axes as a part's is (`native::geometry`).
 
 use super::{
-    math::{self, Vec3},
+    looks,
+    math::{self, Frame, Vec3},
     mesh_file, native, schema,
     shapes::{self, Shape},
     to_model::BLENDER_TO_ROBLOX,
@@ -23,15 +24,43 @@ pub enum Card {
     Face,
     /// A `MaterialVariant` or a `TerrainDetail`: a quad of `StudsPerTile`.
     Tile,
-    /// A `ParticleEmitter`, `Beam` or `Trail`: a quad a stud across.
+    /// A `ParticleEmitter`, or a `Beam` or `Trail` whose attachments aren't
+    /// both in the tree: a quad a stud across.
     Effect,
+    /// A `Beam`: a ribbon from `Attachment0` to `Attachment1`.
+    Beam,
+    /// A `Trail`: a quad between its two attachments, a stud back.
+    Trail,
     /// A `FileMesh`, or a `SpecialMesh` of `MeshType` `FileMesh`: its mesh
     /// file, scaled by `Scale` and moved by `Offset`.
     FileMesh,
+    /// A `SpecialMesh` of a generated `MeshType`, a `BlockMesh` or a
+    /// `CylinderMesh`: the shape, filling the part's `Size` times `Scale`.
+    Primitive { shape: Shape, is_along_y: bool },
+    /// A `CharacterMesh`: its mesh file, with the textures of its two
+    /// `Content`s, on the R6 part its `BodyPart` names.
+    CharacterMesh,
 }
 
 /// `Enum.MeshType.FileMesh`.
 const FILE_MESH_TYPE: u32 = 5;
+
+/// The shape of each `Enum.MeshType` the library makes: Head, Torso, Wedge,
+/// Sphere, Cylinder, FileMesh, Brick, Prism, Pyramid, ParallelRamp,
+/// RightAngleRamp, CornerWedge, and whether it runs along Y. Roblox's own
+/// meshes for them aren't read, so each is the nearest shape (inferred).
+fn mesh_type_shape(mesh_type: u32) -> Option<(Shape, bool)> {
+    Some(match mesh_type {
+        0 | 4 => (Shape::Cylinder, true),
+        1 | 6 => (Shape::Block, false),
+        2 | 10 => (Shape::Wedge, false),
+        3 => (Shape::Ball, false),
+        7 | 9 => (Shape::Prism, false),
+        8 => (Shape::Pyramid, false),
+        11 => (Shape::CornerWedge, false),
+        _ => return None,
+    })
+}
 
 /// How far a face card stands off its face, so that Blender doesn't draw
 /// the two in one plane.
@@ -48,16 +77,43 @@ pub fn of(database: &ReflectionDatabase, instance: &Instance, is_on_part: bool) 
     if is_a("MaterialVariant") || is_a("TerrainDetail") {
         return Some(Card::Tile);
     }
-    if is_a("ParticleEmitter") || is_a("Beam") || is_a("Trail") {
+    if is_a("Beam") {
+        return Some(Card::Beam);
+    }
+    if is_a("Trail") {
+        return Some(Card::Trail);
+    }
+    if is_a("ParticleEmitter") {
         return Some(Card::Effect);
     }
+    if is_a("CharacterMesh") {
+        return Some(Card::CharacterMesh);
+    }
+    if !is_on_part {
+        return None;
+    }
+    if is_a("BlockMesh") {
+        return Some(Card::Primitive {
+            shape: Shape::Block,
+            is_along_y: false,
+        });
+    }
+    if is_a("CylinderMesh") {
+        return Some(Card::Primitive {
+            shape: Shape::Cylinder,
+            is_along_y: true,
+        });
+    }
     if is_a("FileMesh") {
-        let is_file = !is_a("SpecialMesh")
-            || matches!(
-                instance.properties.get(&"MeshType".into()),
-                Some(Variant::Enum(value)) if value.to_u32() == FILE_MESH_TYPE
-            );
-        return (is_file && is_on_part).then_some(Card::FileMesh);
+        if !is_a("SpecialMesh") {
+            return Some(Card::FileMesh);
+        }
+        let mesh_type = looks::enum_of(database, instance, "MeshType");
+        return match mesh_type_shape(mesh_type) {
+            Some((shape, is_along_y)) => Some(Card::Primitive { shape, is_along_y }),
+            None if mesh_type == FILE_MESH_TYPE => Some(Card::FileMesh),
+            None => None,
+        };
     }
     None
 }
@@ -72,6 +128,9 @@ pub fn is_card_class(database: &ReflectionDatabase, class: &str) -> bool {
         "Beam",
         "Trail",
         "FileMesh",
+        "BlockMesh",
+        "CylinderMesh",
+        "CharacterMesh",
     ]
     .iter()
     .any(|ancestor| schema::is_a(database, class, ancestor))
@@ -147,18 +206,187 @@ fn face_axes(face: u32) -> (Vec3, Vec3, Vec3) {
     }
 }
 
+/// Where a card's node and a ribbon's attachments are in Roblox's world.
+pub struct Surroundings {
+    pub node: Frame,
+    /// `Attachment0`'s and `Attachment1`'s, where both are in the tree.
+    pub ends: Option<[Frame; 2]>,
+}
+
+/// A beam's or trail's quad between its attachments, as a bend of a
+/// cubic Bézier: the ends and the two control points in the card's part
+/// space.
+struct Ends {
+    start: Vec3,
+    finish: Vec3,
+    start_axis: Vec3,
+    finish_axis: Vec3,
+    back: Vec3,
+    up: Vec3,
+}
+
+fn ends_of(surroundings: &Surroundings) -> Option<Ends> {
+    let [start, finish] = surroundings.ends?;
+    let to_part = math::transpose(&surroundings.node.rotation);
+    let place = |frame: &Frame| {
+        math::mul_vec(
+            &to_part,
+            &math::sub(&frame.position, &surroundings.node.position),
+        )
+    };
+    let axis =
+        |frame: &Frame, axis: Vec3| math::mul_vec(&to_part, &math::mul_vec(&frame.rotation, &axis));
+    Some(Ends {
+        start: place(&start),
+        finish: place(&finish),
+        start_axis: axis(&start, [1.0, 0.0, 0.0]),
+        finish_axis: axis(&finish, [1.0, 0.0, 0.0]),
+        back: axis(&start, [0.0, 0.0, 1.0]),
+        up: math::mul_vec(&to_part, &[0.0, 1.0, 0.0]),
+    })
+}
+
+/// The most segments a `Beam`'s ribbon has.
+const MOST_SEGMENTS: usize = 64;
+/// How far back a `Trail`'s quad goes, in studs.
+const TRAIL_LENGTH: f64 = 1.0;
+
+/// A beam's ribbon: rings of two points, `Width0` wide at the first and
+/// `Width1` at the last, along the curve from the start to the finish,
+/// bent by the two control points `CurveSize0` and `CurveSize1` from
+/// their attachments' X axes. Its UVs run 0 to 1 across and along.
+fn ribbon(instance: &Instance, ends: &Ends) -> shapes::Mesh {
+    let segments = match instance.properties.get(&"Segments".into()) {
+        Some(Variant::Int32(value)) => usize::try_from(*value).unwrap_or(1),
+        _ => 10,
+    }
+    .clamp(1, MOST_SEGMENTS);
+    let widths = [
+        number(instance, "Width0", 1.0),
+        number(instance, "Width1", 1.0),
+    ];
+    let curves = [
+        number(instance, "CurveSize0", 0.0),
+        number(instance, "CurveSize1", 0.0),
+    ];
+    let first = math::add(&ends.start, &math::scale(&ends.start_axis, curves[0]));
+    let second = math::add(&ends.finish, &math::scale(&ends.finish_axis, curves[1]));
+    let chord = math::sub(&ends.finish, &ends.start);
+    let side = math::normalize3(&math::cross(&chord, &ends.up))
+        .or_else(|| math::normalize3(&math::cross(&chord, &ends.start_axis)))
+        .unwrap_or([1.0, 0.0, 0.0]);
+    let at = |t: f64| -> Vec3 {
+        let u = 1.0 - t;
+        [0, 1, 2].map(|axis| {
+            u * u * u * ends.start[axis]
+                + 3.0 * u * u * t * first[axis]
+                + 3.0 * u * t * t * second[axis]
+                + t * t * t * ends.finish[axis]
+        })
+    };
+    let mut positions = Vec::new();
+    for ring in 0..=segments {
+        let t = ring as f64 / segments as f64;
+        let half = (widths[0] + (widths[1] - widths[0]) * t).abs().max(0.001) / 2.0;
+        let centre = at(t);
+        for sign in [-1.0, 1.0] {
+            positions.push(math::add(&centre, &math::scale(&side, sign * half)).map(shapes::exact));
+        }
+    }
+    let mut mesh = shapes::Mesh {
+        positions,
+        ..shapes::Mesh::default()
+    };
+    for ring in 0..segments {
+        let (a, b) = (2 * ring, 2 * ring + 2);
+        let corners = [a, a + 1, b + 1, b];
+        let points: Vec<Vec3> = corners.iter().map(|&at| mesh.positions[at]).collect();
+        let normal = math::normalize3(&math::cross(
+            &math::sub(&points[1], &points[0]),
+            &math::sub(&points[3], &points[0]),
+        ))
+        .unwrap_or([0.0, 1.0, 0.0]);
+        let (v0, v1) = (
+            ring as f64 / segments as f64,
+            (ring + 1) as f64 / segments as f64,
+        );
+        mesh.polygons.push(corners.to_vec());
+        mesh.normals.push(vec![normal; 4]);
+        mesh.uvs
+            .push(vec![[0.0, v0], [1.0, v0], [1.0, v1], [0.0, v1]]);
+    }
+    mesh
+}
+
+/// A trail's quad: the two attachments and the points a stud behind them
+/// along the first's Z axis.
+fn trail(ends: &Ends) -> shapes::Mesh {
+    let behind = math::scale(
+        &math::normalize3(&ends.back).unwrap_or([0.0, 0.0, 1.0]),
+        TRAIL_LENGTH,
+    );
+    let points = [
+        ends.start,
+        ends.finish,
+        math::add(&ends.finish, &behind),
+        math::add(&ends.start, &behind),
+    ];
+    let normal = math::normalize3(&math::cross(
+        &math::sub(&points[1], &points[0]),
+        &math::sub(&points[3], &points[0]),
+    ))
+    .unwrap_or([0.0, 1.0, 0.0]);
+    shapes::Mesh {
+        positions: points.map(|point| point.map(shapes::exact)).to_vec(),
+        polygons: vec![vec![0, 1, 2, 3]],
+        normals: vec![vec![normal; 4]],
+        uvs: vec![vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]],
+        colours: Vec::new(),
+    }
+}
+
 /// A card's geometry, in its node's space, and whether it is a placeholder
 /// (a file mesh whose file wasn't given). `parent` is the instance its node
-/// is on, and `file` a file mesh's mesh file.
+/// is on, `file` a file mesh's mesh file, and `surroundings` where the node
+/// and a ribbon's attachments are.
 pub fn geometry(
     card: Card,
     database: &ReflectionDatabase,
     instance: &Instance,
     parent: Option<&Instance>,
     file: Option<&mesh_file::Mesh>,
+    surroundings: &Surroundings,
 ) -> (shapes::Mesh, bool) {
     let to_node = math::transpose(&BLENDER_TO_ROBLOX);
     match card {
+        Card::Beam | Card::Trail => {
+            let ends = ends_of(surroundings);
+            let mesh = match (card, &ends) {
+                (Card::Beam, Some(ends)) => ribbon(instance, ends),
+                (_, Some(ends)) => trail(ends),
+                (_, None) => quad([0.0; 3], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 1.0, 1.0),
+            };
+            (mesh.turned(&to_node), false)
+        }
+        Card::Primitive { shape, is_along_y } => {
+            let parent_size = parent.map_or([1.0; 3], |parent| native::size(database, parent));
+            let scale = vector3(instance, "Scale", Vector3::new(1.0, 1.0, 1.0));
+            let scale = [scale.x, scale.y, scale.z];
+            let size: [f32; 3] =
+                std::array::from_fn(|axis| (parent_size[axis] * scale[axis]).abs().max(0.001));
+            let mut mesh = if is_along_y {
+                let along_x = shapes::make(shape, [size[1], size[0], size[2]]);
+                along_x.turned(&[[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+            } else {
+                shapes::make(shape, size)
+            };
+            let offset = vector3(instance, "Offset", Vector3::new(0.0, 0.0, 0.0));
+            let offset = [offset.x, offset.y, offset.z].map(f64::from);
+            for position in &mut mesh.positions {
+                *position = math::add(position, &offset).map(shapes::exact);
+            }
+            (mesh.turned(&to_node), false)
+        }
         Card::Face => {
             let size = parent.map_or([1.0; 3], |parent| native::size(database, parent));
             let face = match instance.properties.get(&"Face".into()) {
@@ -214,7 +442,7 @@ pub fn geometry(
             let mesh = quad([0.0; 3], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 1.0, 1.0);
             (mesh.turned(&to_node), false)
         }
-        Card::FileMesh => {
+        Card::FileMesh | Card::CharacterMesh => {
             let scale = vector3(instance, "Scale", Vector3::new(1.0, 1.0, 1.0));
             let scale = [scale.x, scale.y, scale.z].map(f64::from);
             let offset = vector3(instance, "Offset", Vector3::new(0.0, 0.0, 0.0));

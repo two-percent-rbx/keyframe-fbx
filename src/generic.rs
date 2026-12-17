@@ -900,7 +900,7 @@ pub fn nodes_with_assets(
                 }
                 native::Kind::Card(card) => {
                     let mut file = None;
-                    if card == Card::FileMesh {
+                    if matches!(card, Card::FileMesh | Card::CharacterMesh) {
                         let uri = mesh_uri(instance);
                         if let Some((key, bytes)) = mesh_file_of(uri) {
                             used_assets.insert(key);
@@ -911,8 +911,26 @@ pub fn nodes_with_assets(
                         }
                     }
                     let parent = walk.parent.map(|parent| instance_at(dom, &walked, parent));
-                    let (mesh, is_placeholder) =
-                        cards::geometry(card, database, instance, parent, file.as_ref());
+                    let attachment = |name: &str| match instance.properties.get(&name.into()) {
+                        Some(Variant::Ref(referent)) => index_of
+                            .get(referent)
+                            .map(|&index| layout.nodes[index].world),
+                        _ => None,
+                    };
+                    let surroundings = cards::Surroundings {
+                        node: layout_node.world,
+                        ends: attachment("Attachment0")
+                            .zip(attachment("Attachment1"))
+                            .map(|(start, finish)| [start, finish]),
+                    };
+                    let (mesh, is_placeholder) = cards::geometry(
+                        card,
+                        database,
+                        instance,
+                        parent,
+                        file.as_ref(),
+                        &surroundings,
+                    );
                     if is_placeholder {
                         customs.push((PLACEHOLDER.to_owned(), Custom::Int(1)));
                         let uri = mesh_uri(instance);
@@ -1133,6 +1151,15 @@ pub fn nodes_with_assets(
         let parent_id = layout_node.parent.map_or(0, |parent| fbx_ids[parent]);
         match layout_node.kind {
             native::Kind::Mesh(_) | native::Kind::Card(_) => {
+                if plan.hidden.contains(&node) {
+                    props.push(p(
+                        "Visibility",
+                        "Visibility",
+                        "",
+                        "A",
+                        vec![Value::F64(0.0)],
+                    ));
+                }
                 let (geometry_name, mesh) = geometry.expect("a mesh has its geometry");
                 let geometry_id = new_id();
                 geometry_ids[node] = geometry_id;

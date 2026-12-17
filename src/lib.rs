@@ -695,6 +695,8 @@ mod classes_tests;
 #[cfg(test)]
 mod encoding_tests;
 #[cfg(test)]
+mod generated_tests;
+#[cfg(test)]
 mod lights_tests;
 #[cfg(test)]
 mod looks_tests;

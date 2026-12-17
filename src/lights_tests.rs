@@ -101,7 +101,7 @@ pub(super) fn assert_same(expected: &WeakDom, root: Ref, tree: &Tree) {
     assert!(tree.files().is_empty());
 }
 
-fn tree_of(fbx: &[u8]) -> Tree {
+pub(super) fn tree_of(fbx: &[u8]) -> Tree {
     fbx_to_tree(fbx, &BTreeMap::new(), "unused").unwrap()
 }
 
@@ -113,13 +113,13 @@ fn attribute_named<'a>(nodes: &'a mut [Node], name: &str) -> &'a mut Node {
         .unwrap()
 }
 
-fn set(node: &mut Node, property_name: &str, values: &[Value]) {
+pub(super) fn set(node: &mut Node, property_name: &str, values: &[Value]) {
     let at = property(node, property_name);
     at.props.truncate(4);
     at.props.extend(values.iter().cloned());
 }
 
-fn number_of(tree: &Tree, path: &[&str], name: &str) -> f64 {
+pub(super) fn number_of(tree: &Tree, path: &[&str], name: &str) -> f64 {
     match instance_named(
         tree.dom(),
         child(tree.dom(), tree.roots()[0], &path[..path.len() - 1]),
@@ -139,7 +139,7 @@ fn lit_nodes() -> (WeakDom, Ref, Vec<Node>) {
     (dom, model, nodes)
 }
 
-fn read_back(nodes: &[Node]) -> Tree {
+pub(super) fn read_back(nodes: &[Node]) -> Tree {
     tree_of(&super::writer::write(nodes))
 }
 
@@ -353,7 +353,7 @@ fn a_field_of_view_outside_what_blender_holds_comes_back_the_same() {
 }
 
 /// Imports the FBX, runs `script`, exports it, and reads the result.
-fn blended(dom: &WeakDom, model: Ref, script: &str) -> Tree {
+pub(super) fn blended(dom: &WeakDom, model: Ref, script: &str) -> Tree {
     let fbx = tree_to_fbx(dom, &[model], &Assets::new()).unwrap();
     let again = super::parts_tests::through_blender_with(&fbx, script);
     tree_of(&again)

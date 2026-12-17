@@ -10,7 +10,8 @@ use super::{
     encoding::Raw,
     export::{object_name, p, properties, vector},
     generic::{self, CLASS, ID},
-    math::{Affine, Vec3},
+    math::{self, Affine, Frame, Vec3},
+    model,
     native::{self, MeshFile},
     scene::{self, Kind, Object, Objects},
     schema, shapes,
@@ -18,7 +19,7 @@ use super::{
 };
 use rbx_dom_weak::{
     Instance, WeakDom,
-    types::{Color3, Color3uint8, Content, ContentId, Ref, Variant},
+    types::{Color3, Color3uint8, Content, ContentId, Ref, Variant, Vector3},
 };
 use rbx_reflection::ReflectionDatabase;
 use sha2::{Digest, Sha256};
@@ -87,6 +88,12 @@ const DECAL: [(&str, Channel); 4] = [
 ];
 
 const TEXTURE: [(&str, Channel); 1] = [("TextureContent", Channel::Diffuse)];
+/// A `CharacterMesh`'s base texture and its overlay, which a material has no
+/// channel for but Emission (inferred: the overlay is drawn over the base).
+const CHARACTER_MESH: [(&str, Channel); 2] = [
+    ("BaseTextureContent", Channel::Diffuse),
+    ("OverlayTextureContent", Channel::Emissive),
+];
 const SHIRT: [(&str, Channel); 1] = [("ShirtTemplateContent", Channel::Diffuse)];
 const PANTS: [(&str, Channel); 1] = [("PantsTemplateContent", Channel::Diffuse)];
 
@@ -158,6 +165,8 @@ pub fn images_of(database: &ReflectionDatabase, class: &str) -> &'static [(&'sta
         &MAPS
     } else if is_a("Decal") {
         &DECAL
+    } else if is_a("CharacterMesh") {
+        &CHARACTER_MESH
     } else if is_a("Shirt") {
         &SHIRT
     } else if is_a("Pants") {
@@ -211,6 +220,11 @@ pub struct Plan {
     /// The `SurfaceAppearance`s and clothing with no form, which stay
     /// empties with their URIs, and why.
     pub unworn: Vec<(usize, &'static str)>,
+    /// The parts whose own shape is hidden, because a card of a generated
+    /// mesh or a `CharacterMesh` stands for it.
+    pub hidden: HashSet<usize>,
+    /// The R6 part each `CharacterMesh`'s card hangs from.
+    pub body_of: HashMap<usize, usize>,
 }
 
 impl Plan {
@@ -260,6 +274,8 @@ pub fn plan(
     let mut forms: Vec<Option<Form>> = vec![None; count];
     let mut surface_of = HashMap::new();
     let mut unworn = Vec::new();
+    let mut hidden = HashSet::new();
+    let mut body_of = HashMap::new();
     for index in 0..count {
         let parent = parents[index];
         let is_on_part = parent.is_some_and(|parent| has_mesh[parent]);
@@ -305,6 +321,26 @@ pub fn plan(
             continue;
         }
         if let Some(card) = cards::of(database, instance(index), is_on_part) {
+            match card {
+                Card::Primitive { .. } => {
+                    hidden.extend(parent);
+                }
+                Card::CharacterMesh => {
+                    let name = BODY_PARTS
+                        .get(enum_of(database, instance(index), "BodyPart") as usize)
+                        .copied();
+                    let body = parent.and_then(|model| {
+                        children[model].iter().copied().find(|&child| {
+                            has_mesh[child] && Some(instance(child).name.as_str()) == name
+                        })
+                    });
+                    if let Some(body) = body {
+                        hidden.insert(body);
+                        body_of.insert(index, body);
+                    }
+                }
+                _ => {}
+            }
             forms[index] = Some(Form::Card(card));
         }
     }
@@ -312,8 +348,21 @@ pub fn plan(
         forms,
         surface_of,
         unworn,
+        hidden,
+        body_of,
     }
 }
+
+/// The R6 part each `Enum.BodyPart` names: Head, Torso, LeftArm, RightArm,
+/// LeftLeg, RightLeg (inferred from the enum).
+const BODY_PARTS: [&str; 6] = [
+    "Head",
+    "Torso",
+    "Left Arm",
+    "Right Arm",
+    "Left Leg",
+    "Right Leg",
+];
 
 /// The face slot of a body part: the top layer of the clothing on it, a
 /// `Shirt` over `Pants`, and never a `ShirtGraphic`; `None` where no
@@ -369,6 +418,20 @@ pub fn colour_of(
         }
         Some(Variant::Color3(colour)) => [colour.r, colour.g, colour.b].map(f64::from),
         _ => [1.0; 3],
+    }
+}
+
+/// An enum property's value, its class's default where it has none, and 0
+/// for neither.
+pub fn enum_of(database: &ReflectionDatabase, instance: &Instance, name: &str) -> u32 {
+    match instance
+        .properties
+        .get(&name.into())
+        .cloned()
+        .or_else(|| default_of(database, &instance.class, name))
+    {
+        Some(Variant::Enum(value)) => value.to_u32(),
+        _ => 0,
     }
 }
 
@@ -970,7 +1033,8 @@ pub fn read(
 }
 
 /// A card's mesh coming back: ignored, but for a file mesh's, which is a
-/// mesh as a `MeshPart`'s is.
+/// mesh as a `MeshPart`'s is, a generated primitive's size and place, which
+/// are its `Scale` and `Offset`, and a ribbon's widths.
 fn read_card_mesh(
     scene: &ReadLooks,
     node: usize,
@@ -981,12 +1045,13 @@ fn read_card_mesh(
 ) -> anyhow::Result<Option<MeshFile>> {
     let instance = dom.get_by_ref(referent).unwrap();
     let name = instance.name.clone();
-    let is_file_mesh = cards::of(database, instance, true) == Some(Card::FileMesh);
-    let scale = cards::vector3(
-        instance,
-        "Scale",
-        rbx_dom_weak::types::Vector3::new(1.0, 1.0, 1.0),
-    );
+    let card = cards::of(database, instance, true);
+    if card == Some(Card::Beam) {
+        read_ribbon(scene, node, referent, dom, database)?;
+        return Ok(None);
+    }
+    let is_file_mesh = matches!(card, Some(Card::FileMesh | Card::CharacterMesh));
+    let scale = cards::vector3(instance, "Scale", Vector3::new(1.0, 1.0, 1.0));
     let divide = [scale.x, scale.y, scale.z].map(|value| {
         let value = f64::from(value);
         if value == 0.0 { 1.0 } else { value }
@@ -994,7 +1059,11 @@ fn read_card_mesh(
     let Some(mesh) = generic::part_mesh(
         &scene.objects[node],
         &scene.affines[node],
-        if is_file_mesh { divide } else { [1.0; 3] },
+        if card == Some(Card::FileMesh) {
+            divide
+        } else {
+            [1.0; 3]
+        },
     )?
     else {
         return Ok(None);
@@ -1006,6 +1075,8 @@ fn read_card_mesh(
                 "{name}'s card was edited in Blender, and a card's geometry is the library's, so \
                  the edit is left out"
             );
+        } else if matches!(card, Some(Card::Primitive { .. })) {
+            read_primitive(scene, node, referent, &mesh, dom, database);
         }
         return Ok(None);
     }
@@ -1043,4 +1114,124 @@ fn read_card_mesh(
         previous,
         is_unchanged: held.is_some() && is_unchanged,
     }))
+}
+
+/// A parent part's `CFrame` and `Size` in the tree.
+fn part_of(
+    scene: &ReadLooks,
+    node: usize,
+    dom: &WeakDom,
+    database: &ReflectionDatabase,
+) -> Option<(Frame, [f32; 3])> {
+    let parent = scene.objects[node].parent?;
+    let instance = dom.get_by_ref(*scene.referents.get(&parent)?)?;
+    let frame = match instance.properties.get(&"CFrame".into()) {
+        Some(Variant::CFrame(cframe)) => model::frame_of(cframe),
+        _ => Frame::IDENTITY,
+    };
+    Some((frame, native::size(database, instance)))
+}
+
+/// Reads a generated primitive's size and place back as its `Scale` and
+/// `Offset`, each axis that disagrees with the generic value: the size is
+/// the part's `Size` times `Scale`, the middle of its bounds the part's
+/// middle moved by `Offset`.
+fn read_primitive(
+    scene: &ReadLooks,
+    node: usize,
+    referent: Ref,
+    mesh: &native::PartMesh,
+    dom: &mut WeakDom,
+    database: &ReflectionDatabase,
+) {
+    let Some((frame, size)) = part_of(scene, node, dom, database) else {
+        return;
+    };
+    let Some(instance) = dom.get_by_ref_mut(referent) else {
+        return;
+    };
+    let vector = |instance: &Instance, name: &str, default: f32| {
+        let value = cards::vector3(instance, name, Vector3::new(default, default, default));
+        [value.x, value.y, value.z].map(f64::from)
+    };
+    let (scale, offset) = (
+        vector(instance, "Scale", 1.0),
+        vector(instance, "Offset", 0.0),
+    );
+    let expected = math::add(&frame.position, &math::mul_vec(&frame.rotation, &offset));
+    let moved = math::mul_vec(
+        &math::transpose(&frame.rotation),
+        &math::sub(&mesh.frame.position, &expected),
+    );
+    let mut new_scale = scale;
+    let mut new_offset = offset;
+    for axis in 0..3 {
+        let native_scale = mesh.size[axis] / f64::from(size[axis]);
+        if !native::agree_number(native_scale, scale[axis].abs()) {
+            new_scale[axis] = native_scale.copysign(scale[axis]);
+        }
+        if !native::agree_number(offset[axis] + moved[axis], offset[axis]) {
+            new_offset[axis] = offset[axis] + moved[axis];
+        }
+    }
+    for (name, value, old) in [("Scale", new_scale, scale), ("Offset", new_offset, offset)] {
+        if value != old {
+            let [x, y, z] = value.map(|component| component as f32);
+            instance
+                .properties
+                .insert(name.into(), Variant::Vector3(Vector3::new(x, y, z)));
+        }
+    }
+}
+
+/// Reads a ribbon's widths back as `Width0` and `Width1`, where they
+/// disagree with the generic values: its first ring's and its last's.
+fn read_ribbon(
+    scene: &ReadLooks,
+    node: usize,
+    referent: Ref,
+    dom: &mut WeakDom,
+    database: &ReflectionDatabase,
+) -> anyhow::Result<()> {
+    let Some(geometry) = scene.objects[node].geometry else {
+        return Ok(());
+    };
+    let geometry = super::geometry::read(geometry)?;
+    let mut points: BTreeMap<usize, Vec3> = BTreeMap::new();
+    for corner in geometry.triangles.iter().flatten() {
+        points.insert(corner.vertex, corner.position);
+    }
+    let Some(&last) = points.keys().last() else {
+        return Ok(());
+    };
+    if last < 3 || last % 2 == 0 {
+        return Ok(());
+    }
+    let linear = scene.affines[node].linear;
+    let width = |first: usize, second: usize| -> Option<f64> {
+        let across = math::sub(points.get(&second)?, points.get(&first)?);
+        Some(math::length(&math::mul_vec(&linear, &across)))
+    };
+    let Some(instance) = dom.get_by_ref_mut(referent) else {
+        return Ok(());
+    };
+    for (property, native) in [("Width0", width(0, 1)), ("Width1", width(last - 1, last))] {
+        let Some(native) = native else {
+            continue;
+        };
+        let generic = number_of(
+            database,
+            &instance.class,
+            instance.properties.get(&property.into()),
+            property,
+        )
+        .abs()
+        .max(0.001);
+        if !native::agree_number(native, generic) {
+            instance
+                .properties
+                .insert(property.into(), Variant::Float32(native as f32));
+        }
+    }
+    Ok(())
 }

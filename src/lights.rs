@@ -171,14 +171,6 @@ fn value_of(database: &ReflectionDatabase, instance: &Instance, name: &str) -> O
         .or_else(|| default_of(database, &instance.class, name))
 }
 
-/// An enum property's value, or its default.
-pub fn enum_of(database: &ReflectionDatabase, instance: &Instance, name: &str) -> u32 {
-    match value_of(database, instance, name) {
-        Some(Variant::Enum(value)) => value.to_u32(),
-        _ => 0,
-    }
-}
-
 fn is_true(database: &ReflectionDatabase, instance: &Instance, name: &str) -> bool {
     matches!(
         value_of(database, instance, name),
@@ -371,7 +363,7 @@ pub fn camera_view(database: &ReflectionDatabase, instance: &Instance) -> (f64, 
     );
     (
         view,
-        enum_of(database, instance, "FieldOfViewMode") != VERTICAL,
+        looks::enum_of(database, instance, "FieldOfViewMode") != VERTICAL,
     )
 }
 

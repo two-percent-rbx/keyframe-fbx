@@ -32,6 +32,12 @@ pub enum Shape {
     /// A pyramid on the bottom face, its peak over the right front corner
     /// (+X, -Z).
     CornerWedge,
+    /// A triangle along Z, its ridge along X over the middle of the top: the
+    /// shape of a `SpecialMesh` of `MeshType` `Prism` (inferred).
+    Prism,
+    /// A square pyramid on the bottom face, its peak over the middle (a
+    /// `SpecialMesh` of `MeshType` `Pyramid`; inferred).
+    Pyramid,
 }
 
 /// The mesh the library makes for a part, and whether it is a `MeshPart`'s
@@ -235,6 +241,43 @@ pub fn make(shape: Shape, size: [f32; 3]) -> Mesh {
                 builder.flat(face.iter().map(|corner| first + corner).collect());
             }
         }
+        Shape::Prism => {
+            let first = builder.points(&[
+                [-x, -y, -z],
+                [-x, -y, z],
+                [-x, y, 0.0],
+                [x, -y, -z],
+                [x, -y, z],
+                [x, y, 0.0],
+            ]);
+            for face in [
+                &[0, 3, 4, 1][..],
+                &[0, 2, 5, 3],
+                &[1, 4, 5, 2],
+                &[0, 1, 2],
+                &[3, 5, 4],
+            ] {
+                builder.flat(face.iter().map(|corner| first + corner).collect());
+            }
+        }
+        Shape::Pyramid => {
+            let first = builder.points(&[
+                [-x, -y, -z],
+                [x, -y, -z],
+                [x, -y, z],
+                [-x, -y, z],
+                [0.0, y, 0.0],
+            ]);
+            for face in [
+                &[0, 1, 2, 3][..],
+                &[0, 4, 1],
+                &[1, 4, 2],
+                &[2, 4, 3],
+                &[3, 4, 0],
+            ] {
+                builder.flat(face.iter().map(|corner| first + corner).collect());
+            }
+        }
         Shape::Ball => {
             let angle = std::f64::consts::PI / RINGS as f64;
             let around = 2.0 * std::f64::consts::PI / SEGMENTS as f64;
@@ -416,12 +459,14 @@ pub fn hash(triangles: &[[(Vec3, [f64; 2]); 3]]) -> String {
 mod tests {
     use super::*;
 
-    const SHAPES: [Shape; 5] = [
+    const SHAPES: [Shape; 7] = [
         Shape::Block,
         Shape::Ball,
         Shape::Cylinder,
         Shape::Wedge,
         Shape::CornerWedge,
+        Shape::Prism,
+        Shape::Pyramid,
     ];
 
     fn bounds(mesh: &Mesh) -> (Vec3, Vec3) {

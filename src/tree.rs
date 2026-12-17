@@ -69,7 +69,9 @@ pub fn assets_needed(dom: &WeakDom, roots: &[Ref]) -> Vec<AssetRequest> {
         let instance = dom.get_by_ref(referent).unwrap();
         let is_file_mesh = matches!(
             plan.forms[index],
-            Some(looks::Form::Card(cards::Card::FileMesh))
+            Some(looks::Form::Card(
+                cards::Card::FileMesh | cards::Card::CharacterMesh
+            ))
         );
         if is_file_mesh || schema::is_a(database, &instance.class, "MeshPart") {
             let uri = generic::mesh_uri(instance);

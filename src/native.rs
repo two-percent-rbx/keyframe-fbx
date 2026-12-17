@@ -561,6 +561,11 @@ pub fn layout(
         bone_of[index] = Some(index);
     }
 
+    // A `CharacterMesh`'s card hangs from the part it replaces.
+    for (&card, &body) in &plan.body_of {
+        nodes[card].parent = Some(body);
+    }
+
     // What is under a material hangs from its parent's node.
     for index in 0..count {
         let mut parent = nodes[index].parent;
