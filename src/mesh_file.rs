@@ -5,8 +5,15 @@
 //! - 6.00 and 7.00, a list of chunks, here: `COREMESH` 1 holds the vertices
 //!   and faces as 2.00 does, and `COREMESH` 2, which every 7.00 Roblox
 //!   serves has, a Draco bitstream, which `draco-core` decodes; `LODS` says
-//!   which faces are the first level. The other chunks (`SKINNING`, `FACS`,
-//!   `HSRAVIS`, `LODMETA`, `UVDERIV`) aren't read.
+//!   which faces are the first level, and `SKINNING` the skin, laid out as
+//!   4.00's. The other chunks (`FACS`, `HSRAVIS`, `LODMETA`, `UVDERIV`)
+//!   aren't read.
+//!
+//! A skin (4.00 and up) is a list of bones, each with its name, its parent
+//! and its frame at bind, and up to four bones a vertex, whose weights add
+//! to 255. A vertex names its bones by their place among its subset's, a run
+//! of faces and vertices of at most 26 bones; here each names its bone by
+//! its place in the file's list.
 //!
 //! Each vertex's UV is as the file stores it, `v` running down from the top
 //! of the texture.
@@ -25,11 +32,39 @@ pub struct Mesh {
     pub colours: Vec<[u8; 4]>,
     /// The first level's faces, each counter-clockwise seen from the front.
     pub faces: Vec<[u32; 3]>,
-    /// Whether the file is skinned to bones, which the FBX doesn't hold yet.
+    /// Whether the file is skinned to bones.
     pub is_skinned: bool,
+    /// The skin of a skinned file, where it reads: `None` for one whose skin
+    /// has no bones or doesn't fit its vertices.
+    pub skin: Option<Skin>,
     /// The first level's faces left out as a vertex of each isn't a number.
     pub faces_left_out: usize,
 }
+
+/// A mesh file's skin: its bones, and each vertex's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Skin {
+    pub bones: Vec<Bone>,
+    /// Each vertex's bones, by their place in `bones`, and their weights,
+    /// which add to 255; an unused slot has a weight of 0.
+    pub weights: Vec<[(u16, u8); 4]>,
+}
+
+/// A bone of a skin.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Bone {
+    pub name: String,
+    /// Its parent's place in the skin's bones.
+    pub parent: Option<u16>,
+    pub cull_distance: f32,
+    /// Its frame at bind in the mesh's space, as a `CFrame`'s components:
+    /// the rotation by rows, then the position.
+    pub cframe: [f32; 12],
+}
+
+/// How many bones a subset of a skinned file holds at most: 4.00 lays a
+/// subset's bones out as 26 slots.
+pub const SUBSET_BONES: usize = 26;
 
 /// The versions read, as the first line of a file names them.
 pub const VERSIONS: [&str; 10] = [
@@ -151,15 +186,205 @@ fn read_plain(bytes: &[u8], version: &str) -> anyhow::Result<Mesh> {
             let lods: Vec<u32> = read.lods.iter().map(|lod| lod.0).collect();
             mesh.faces = first_level(&faces(&read.faces), &lods)?;
             mesh.is_skinned = !read.bones.is_empty();
+            mesh.skin = plain_skin(&Plain {
+                bones: &read.bones,
+                names: &read.bone_names,
+                subsets: &read.subsets,
+                envelopes: &read.envelopes,
+                vertex_count: read.vertices.len(),
+            });
         }
         Versioned::V5(read) => {
             push_full(&mut mesh, &read.vertices);
             let lods: Vec<u32> = read.lods.iter().map(|lod| lod.0).collect();
             mesh.faces = first_level(&faces(&read.faces), &lods)?;
             mesh.is_skinned = !read.bones.is_empty();
+            mesh.skin = plain_skin(&Plain {
+                bones: &read.bones,
+                names: &read.bone_names,
+                subsets: &read.subsets,
+                envelopes: &read.envelopes,
+                vertex_count: read.vertices.len(),
+            });
         }
     }
     Ok(mesh)
+}
+
+/// A 4.00 or 5.00 file's skin, as `rbx_mesh` reads it.
+struct Plain<'a> {
+    bones: &'a [rbx_mesh::mesh::Bone4],
+    names: &'a [u8],
+    subsets: &'a [rbx_mesh::mesh::Subset4],
+    envelopes: &'a [rbx_mesh::mesh::Envelope4],
+    vertex_count: usize,
+}
+
+fn plain_skin(plain: &Plain) -> Option<Skin> {
+    let bones: Vec<RawBone> = plain
+        .bones
+        .iter()
+        .map(|bone| {
+            let cframe = &bone.cframe;
+            RawBone {
+                name_at: bone.bone_name_pos,
+                parent: bone.parent.get(),
+                cull_distance: bone.cull_distance,
+                cframe: [
+                    cframe.r00, cframe.r01, cframe.r02, cframe.r10, cframe.r11, cframe.r12,
+                    cframe.r20, cframe.r21, cframe.r22, cframe.x, cframe.y, cframe.z,
+                ],
+            }
+        })
+        .collect();
+    let subsets: Vec<RawSubset> = plain
+        .subsets
+        .iter()
+        .map(|subset| RawSubset {
+            vertices_offset: subset.vertices_offset,
+            vertices_len: subset.vertices_len,
+            bone_count: subset.bone_count,
+            bones: std::array::from_fn(|at| subset.bones[at].get()),
+        })
+        .collect();
+    let envelopes: Vec<([u8; 4], [u8; 4])> = plain
+        .envelopes
+        .iter()
+        .map(|envelope| (envelope.bones, envelope.weights))
+        .collect();
+    skin_of(
+        &bones,
+        plain.names,
+        &subsets,
+        &envelopes,
+        plain.vertex_count,
+    )
+}
+
+/// A bone as a file lays it out.
+struct RawBone {
+    name_at: u32,
+    parent: Option<u16>,
+    cull_distance: f32,
+    cframe: [f32; 12],
+}
+
+/// A subset as a file lays it out: its vertices and its bones.
+struct RawSubset {
+    vertices_offset: u32,
+    vertices_len: u32,
+    bone_count: u32,
+    bones: [Option<u16>; SUBSET_BONES],
+}
+
+/// The skin of a file's bones, names, subsets and envelopes; `None` where it
+/// has no bones or doesn't fit its vertices.
+fn skin_of(
+    bones: &[RawBone],
+    names: &[u8],
+    subsets: &[RawSubset],
+    envelopes: &[([u8; 4], [u8; 4])],
+    vertex_count: usize,
+) -> Option<Skin> {
+    if bones.is_empty() || envelopes.len() != vertex_count {
+        return None;
+    }
+    let bone_count = bones.len();
+    let bones = bones
+        .iter()
+        .map(|bone| {
+            let name = names.get(bone.name_at as usize..)?;
+            let name = name.split(|&byte| byte == 0).next()?;
+            Some(Bone {
+                name: String::from_utf8_lossy(name).into_owned(),
+                parent: bone
+                    .parent
+                    .filter(|&parent| usize::from(parent) < bone_count),
+                cull_distance: bone.cull_distance,
+                cframe: bone.cframe,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let mut weights = vec![[(0u16, 0u8); 4]; vertex_count];
+    for subset in subsets {
+        let start = subset.vertices_offset as usize;
+        let end = start
+            .checked_add(subset.vertices_len as usize)?
+            .min(vertex_count);
+        let used = (subset.bone_count as usize).min(SUBSET_BONES);
+        for vertex in start..end {
+            let (slots, amounts) = envelopes[vertex];
+            for slot in 0..4 {
+                if amounts[slot] == 0 {
+                    continue;
+                }
+                let bone = subset.bones[..used]
+                    .get(usize::from(slots[slot]))
+                    .copied()
+                    .flatten()
+                    .filter(|&bone| usize::from(bone) < bone_count)?;
+                weights[vertex][slot] = (bone, amounts[slot]);
+            }
+        }
+    }
+    Some(Skin { bones, weights })
+}
+
+/// A `SKINNING` chunk: 4.00's skin, each part after its count.
+fn read_skinning(data: &[u8], vertex_count: usize) -> anyhow::Result<Option<Skin>> {
+    let mut reader = Bytes { bytes: data, at: 0 };
+    let envelope_count = reader.u32()? as usize;
+    let envelopes = (0..envelope_count)
+        .map(|_| {
+            let bytes = reader.take(8)?;
+            Ok((
+                bytes[..4].try_into().unwrap(),
+                bytes[4..].try_into().unwrap(),
+            ))
+        })
+        .collect::<anyhow::Result<Vec<([u8; 4], [u8; 4])>>>()?;
+    let bone_count = reader.u32()? as usize;
+    let bones = (0..bone_count)
+        .map(|_| {
+            let name_at = reader.u32()?;
+            let ids = reader.take(4)?;
+            let parent = u16::from_le_bytes([ids[0], ids[1]]);
+            let cull_distance = reader.f32()?;
+            let mut cframe = [0.0f32; 12];
+            for value in &mut cframe {
+                *value = reader.f32()?;
+            }
+            Ok(RawBone {
+                name_at,
+                parent: (parent != u16::MAX).then_some(parent),
+                cull_distance,
+                cframe,
+            })
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let names_len = reader.u32()? as usize;
+    let names = reader.take(names_len)?;
+    let subset_count = reader.u32()? as usize;
+    let subsets = (0..subset_count)
+        .map(|_| {
+            // The subset's faces.
+            reader.take(8)?;
+            let vertices_offset = reader.u32()?;
+            let vertices_len = reader.u32()?;
+            let bone_count = reader.u32()?;
+            let ids = reader.take(2 * SUBSET_BONES)?;
+            Ok(RawSubset {
+                vertices_offset,
+                vertices_len,
+                bone_count,
+                bones: std::array::from_fn(|at| {
+                    let id = u16::from_le_bytes([ids[2 * at], ids[2 * at + 1]]);
+                    (id != u16::MAX).then_some(id)
+                }),
+            })
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    Ok(skin_of(&bones, names, &subsets, &envelopes, vertex_count))
 }
 
 fn push_full(mesh: &mut Mesh, vertices: &[rbx_mesh::mesh::Vertex2]) {
@@ -224,6 +449,7 @@ fn read_chunks(bytes: &[u8], version: &str) -> anyhow::Result<Mesh> {
     let mut core = None;
     let mut offsets: Vec<u32> = Vec::new();
     let mut is_skinned = false;
+    let mut skinning = None;
     while reader.at < bytes.len() {
         let name = reader.take(8)?;
         let name = String::from_utf8_lossy(name)
@@ -240,7 +466,12 @@ fn read_chunks(bytes: &[u8], version: &str) -> anyhow::Result<Mesh> {
                 let count = lods.u32()?;
                 offsets = (0..count).map(|_| lods.u32()).collect::<Result<_, _>>()?;
             }
-            "SKINNING" => is_skinned = true,
+            "SKINNING" => {
+                is_skinned = true;
+                if chunk_version == 1 {
+                    skinning = Some(data);
+                }
+            }
             _ => {}
         }
     }
@@ -254,6 +485,11 @@ fn read_chunks(bytes: &[u8], version: &str) -> anyhow::Result<Mesh> {
     };
     mesh.faces = first_level(&mesh.faces, &offsets)?;
     mesh.is_skinned = is_skinned;
+    // A skin that doesn't read leaves the mesh skinned with no skin held.
+    mesh.skin = match skinning {
+        Some(data) => read_skinning(data, mesh.positions.len()).ok().flatten(),
+        None => None,
+    };
     Ok(mesh)
 }
 
@@ -292,6 +528,7 @@ fn empty() -> Mesh {
         colours: Vec::new(),
         faces: Vec::new(),
         is_skinned: false,
+        skin: None,
         faces_left_out: 0,
     }
 }

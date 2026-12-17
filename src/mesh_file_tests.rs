@@ -334,6 +334,157 @@ fn version_7_00_holds_a_draco_mesh() {
     assert!(mesh_file::read(&bytes).unwrap().is_skinned);
 }
 
+/// Two bones, the second the first's child, for a skin of the quad.
+fn skin_bones() -> Vec<mesh_file::Bone> {
+    vec![
+        mesh_file::Bone {
+            name: "Root".to_owned(),
+            parent: None,
+            cull_distance: 2.5,
+            cframe: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, -0.5, 0.0],
+        },
+        mesh_file::Bone {
+            name: "Tip".to_owned(),
+            parent: Some(0),
+            cull_distance: 1.25,
+            cframe: [0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.5, 0.25],
+        },
+    ]
+}
+
+/// The quad's two faces, each corner with its envelope: the bottom on the
+/// root, the top shared.
+fn skinned_quad() -> (Vec<[mesh::Corner; 3]>, Vec<[mesh::Envelope; 3]>) {
+    let corner = |at: usize| mesh::Corner {
+        position: POSITIONS[at].map(f64::from),
+        normal: Some(NORMAL.map(f64::from)),
+        uv: [f64::from(UVS[at][0]), 1.0 - f64::from(UVS[at][1])],
+        colour: [1.0; 4],
+    };
+    let envelope = |at: usize| match at {
+        0 | 1 => [(0, 255), (0, 0), (0, 0), (0, 0)],
+        _ => [(1, 191), (0, 64), (0, 0), (0, 0)],
+    };
+    let triangles = FACES[..2]
+        .iter()
+        .map(|face| face.map(|at| corner(at as usize)))
+        .collect();
+    let envelopes = FACES[..2]
+        .iter()
+        .map(|face| face.map(|at| envelope(at as usize)))
+        .collect();
+    (triangles, envelopes)
+}
+
+#[test]
+fn a_skinned_4_00_file_reads_back_as_written() {
+    let (triangles, envelopes) = skinned_quad();
+    let bytes = mesh::write_skinned(&triangles, &envelopes, &skin_bones());
+    let mesh = mesh_file::read(&bytes).unwrap();
+    assert_eq!(mesh.version, "4.00");
+    assert_eq!(mesh.positions, POSITIONS);
+    assert_eq!(mesh.faces, FACES[..2]);
+    assert!(mesh.is_skinned);
+    let skin = mesh.skin.unwrap();
+    assert_eq!(skin.bones, skin_bones());
+    assert_eq!(
+        skin.weights,
+        [0, 1, 2, 3].map(|at| match at {
+            0 | 1 => [(0, 255), (0, 0), (0, 0), (0, 0)],
+            _ => [(1, 191), (0, 64), (0, 0), (0, 0)],
+        })
+    );
+}
+
+#[test]
+fn a_subset_holds_at_most_26_bones() {
+    // A strip of 30 faces, each on bones of its own.
+    let bones: Vec<mesh_file::Bone> = (0..60)
+        .map(|at| mesh_file::Bone {
+            name: format!("Bone{at}"),
+            parent: None,
+            cull_distance: 0.0,
+            cframe: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+        })
+        .collect();
+    let mut triangles = Vec::new();
+    let mut envelopes = Vec::new();
+    for face in 0..30u16 {
+        let x = f64::from(face);
+        let corner = |position: [f64; 3]| mesh::Corner {
+            position,
+            normal: None,
+            uv: [0.0, 0.0],
+            colour: [1.0; 4],
+        };
+        triangles.push([
+            corner([x, 0.0, 0.0]),
+            corner([x + 1.0, 0.0, 0.0]),
+            corner([x, 1.0, 0.0]),
+        ]);
+        let envelope = [(2 * face, 128), (2 * face + 1, 127), (0, 0), (0, 0)];
+        envelopes.push([envelope; 3]);
+    }
+    let bytes = mesh::write_skinned(&triangles, &envelopes, &bones);
+    let mesh = mesh_file::read(&bytes).unwrap();
+    let skin = mesh.skin.unwrap();
+    assert_eq!(mesh.faces.len(), 30);
+    for (face, corners) in mesh.faces.iter().enumerate() {
+        for &vertex in corners {
+            let face = face as u16;
+            assert_eq!(
+                skin.weights[vertex as usize],
+                [(2 * face, 128), (2 * face + 1, 127), (0, 0), (0, 0)]
+            );
+        }
+    }
+    // Three subsets, as one holds 26 bones, 13 faces, and the faces need 60.
+    let subsets = u16::from_le_bytes([bytes[13 + 20], bytes[13 + 21]]);
+    assert_eq!(subsets, 3);
+}
+
+#[test]
+fn a_7_00_skinning_chunk_is_read_as_4_00_lays_it_out() {
+    let (triangles, envelopes) = skinned_quad();
+    let written = mesh::write_skinned(&triangles, &envelopes, &skin_bones());
+    let plain = mesh_file::read(&written).unwrap();
+    // The 4.00 file's envelopes, bones, names and subsets, each after its
+    // count, as the chunk holds them.
+    let header = &written[13..];
+    let vertex_count = u32::from_le_bytes(header[4..8].try_into().unwrap()) as usize;
+    let face_count = u32::from_le_bytes(header[8..12].try_into().unwrap()) as usize;
+    let bone_count = usize::from(u16::from_le_bytes([header[14], header[15]]));
+    let names_len = u32::from_le_bytes(header[16..20].try_into().unwrap()) as usize;
+    let subset_count = usize::from(u16::from_le_bytes([header[20], header[21]]));
+    let mut at = 24 + vertex_count * 40;
+    let mut part = |len: usize| {
+        let bytes = &header[at..at + len];
+        at += len;
+        bytes
+    };
+    let envelopes = part(vertex_count * 8).to_vec();
+    part(face_count * 12 + 2 * 4);
+    let bones = part(bone_count * 60).to_vec();
+    let names = part(names_len).to_vec();
+    let subsets = part(subset_count * 72).to_vec();
+    let mut data = Vec::new();
+    for (count, bytes) in [
+        (vertex_count, envelopes),
+        (bone_count, bones),
+        (names_len, names),
+        (subset_count, subsets),
+    ] {
+        data.extend_from_slice(&(count as u32).to_le_bytes());
+        data.extend(bytes);
+    }
+
+    let mut bytes = quad_7_00();
+    bytes.extend(chunk("SKINNING", 1, &data));
+    let mesh = mesh_file::read(&bytes).unwrap();
+    assert!(mesh.is_skinned);
+    assert_eq!(mesh.skin, plain.skin);
+}
+
 #[test]
 fn a_version_not_read_and_a_broken_file_are_errors() {
     let error = mesh_file::read(b"version 8.00\nCOREMESH").unwrap_err();
@@ -373,6 +524,15 @@ fn real_mesh_files_read() {
         match mesh_file::read(&bytes) {
             Ok(mesh) => {
                 assert!(!mesh.faces.is_empty(), "{}", path.display());
+                if mesh.is_skinned {
+                    match &mesh.skin {
+                        Some(skin) => {
+                            assert_eq!(skin.weights.len(), mesh.positions.len());
+                            *by_version.entry("skinned".to_owned()).or_default() += 1;
+                        }
+                        None => failures.push(format!("{}: its skin doesn't read", path.display())),
+                    }
+                }
                 *by_version.entry(mesh.version).or_default() += 1;
             }
             // A file all of whose vertices aren't numbers, which Roblox has

@@ -807,6 +807,7 @@ pub fn with_material_nodes<'a>(scene: &Objects<'a>) -> (Objects<'a>, Vec<Option<
             geometry: None,
             colour: None,
             is_skinned: false,
+            clusters: Vec::new(),
             bind: None,
             materials: Vec::new(),
         });

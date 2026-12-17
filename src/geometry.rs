@@ -10,6 +10,8 @@ use anyhow::{Context, bail};
 /// One corner of a triangle, in the mesh's own space.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Corner {
+    /// Its point, by its place in `Vertices`, as a skin's clusters name it.
+    pub vertex: usize,
     pub position: Vec3,
     pub normal: Option<Vec3>,
     pub uv: Option<[f64; 2]>,
@@ -168,6 +170,7 @@ pub fn read(node: &Node) -> anyhow::Result<Geometry> {
         .context("Failed to read the vertex colours")?;
 
     let corner = |index: usize| Corner {
+        vertex: corners.vertices[index],
         position: positions[corners.vertices[index]],
         normal: normals
             .as_ref()

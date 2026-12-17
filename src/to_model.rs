@@ -88,6 +88,9 @@ enum Joint {
 /// A mesh's triangles moved into its part's space, and where the part is.
 pub(super) struct Shape {
     pub triangles: Vec<[mesh::Corner; 3]>,
+    /// Each triangle's corners' points, by their place in the geometry's
+    /// `Vertices`.
+    pub points: Vec<[usize; 3]>,
     pub frame: Frame,
     pub size: Vec3,
     colour: Option<Vec3>,
@@ -155,6 +158,17 @@ pub(super) fn shape(object: &Object, world: &Affine) -> anyhow::Result<Option<Sh
             corners
         })
         .collect();
+    let points = geometry
+        .triangles
+        .iter()
+        .map(|triangle| {
+            let mut points = triangle.map(|corner| corner.vertex);
+            if is_mirrored {
+                points.swap(1, 2);
+            }
+            points
+        })
+        .collect();
 
     let mut low = [f64::INFINITY; 3];
     let mut high = [f64::NEG_INFINITY; 3];
@@ -170,6 +184,7 @@ pub(super) fn shape(object: &Object, world: &Affine) -> anyhow::Result<Option<Sh
     }
     Ok(Some(Shape {
         triangles,
+        points,
         frame: Frame {
             rotation: frame.rotation,
             position: math::add(&frame.position, &math::mul_vec(&frame.rotation, &centre)),
