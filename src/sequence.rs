@@ -405,7 +405,7 @@ pub fn read(data: &[u8]) -> anyhow::Result<Sequence> {
     from_instance(&dom, sequence)
 }
 
-fn from_instance(dom: &WeakDom, sequence: &Instance) -> anyhow::Result<Sequence> {
+pub fn from_instance(dom: &WeakDom, sequence: &Instance) -> anyhow::Result<Sequence> {
     let mut names: Vec<String> = Vec::new();
     let mut parents: Vec<Option<usize>> = Vec::new();
     let mut keyframes: Vec<(f64, BTreeMap<usize, RawPose>)> = Vec::new();

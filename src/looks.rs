@@ -797,6 +797,7 @@ pub fn with_material_nodes<'a>(scene: &Objects<'a>) -> (Objects<'a>, Vec<Option<
             continue;
         }
         objects.push(Object {
+            id: 0,
             name: material.name.clone(),
             kind: Kind::Null,
             parent: Some(user),

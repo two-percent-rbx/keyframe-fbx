@@ -18,6 +18,7 @@ const MAX_FPS: f64 = 1000.0;
 /// as the bones do, and are built and written by going down them.
 pub const MAX_DEPTH: usize = 256;
 
+#[derive(Clone)]
 pub struct Scene {
     pub fps: f64,
     /// Depth first, roots and each bone's children sorted by name.
@@ -31,6 +32,7 @@ pub struct Scene {
     pub is_nlerp: Option<bool>,
 }
 
+#[derive(Clone)]
 pub struct Bone {
     pub name: String,
     pub parent: Option<usize>,
@@ -44,16 +46,19 @@ pub struct Bone {
 
 /// One `Lcl` property: its static value, which is the rest, and on each axis
 /// either a curve or the value the axis holds without one.
+#[derive(Clone)]
 pub struct Channel {
     pub value: Vec3,
     pub axes: [Axis; 3],
 }
 
+#[derive(Clone)]
 pub enum Axis {
     Curve(Curve),
     Held(f64),
 }
 
+#[derive(Clone)]
 pub struct Curve {
     pub times: Vec<i64>,
     pub values: Vec<f32>,
@@ -329,6 +334,18 @@ fn read_held(property: &Property, bones: &[Bone]) -> anyhow::Result<Vec<usize>> 
 }
 
 pub fn read(nodes: &[Node]) -> anyhow::Result<Scene> {
+    read_filtered(nodes, None)
+}
+
+/// One take of a file of several: the curves of its layers, on the bones
+/// under its armature.
+pub struct Take<'a> {
+    pub layers: &'a [i64],
+    pub armature: i64,
+}
+
+/// The file as [`read`] reads it, or only the take `take`.
+pub fn read_filtered(nodes: &[Node], take: Option<&Take>) -> anyhow::Result<Scene> {
     let fps = frame_rate(nodes)?;
 
     let objects = nodes
@@ -388,6 +405,20 @@ pub fn read(nodes: &[Node]) -> anyhow::Result<Scene> {
     let mut axis_curves = BTreeMap::new();
 
     let connections = nodes.iter().find(|node| node.name == "Connections");
+    // The curve nodes of the take's layers.
+    let in_take: Option<std::collections::BTreeSet<i64>> = take.map(|take| {
+        connections
+            .iter()
+            .flat_map(|node| node.children_named("C"))
+            .filter_map(|connection| {
+                let kind = connection.props.first().and_then(Property::as_bytes)?;
+                let child = connection.props.get(1).and_then(Property::as_i64)?;
+                let parent = connection.props.get(2).and_then(Property::as_i64)?;
+                (kind == b"OO" && curve_nodes.contains_key(&child) && take.layers.contains(&parent))
+                    .then_some(child)
+            })
+            .collect()
+    });
     for connection in connections.iter().flat_map(|node| node.children_named("C")) {
         let kind = connection.props.first().and_then(Property::as_bytes);
         let child = connection.props.get(1).and_then(Property::as_i64);
@@ -396,6 +427,12 @@ pub fn read(nodes: &[Node]) -> anyhow::Result<Scene> {
         let (Some(kind), Some(child), Some(parent)) = (kind, child, parent) else {
             continue;
         };
+        if let Some(in_take) = &in_take
+            && curve_nodes.contains_key(&child)
+            && !in_take.contains(&child)
+        {
+            continue;
+        }
 
         match (kind, property) {
             (b"OO", _)
@@ -426,6 +463,29 @@ pub fn read(nodes: &[Node]) -> anyhow::Result<Scene> {
                 axis_curves.insert((parent, axis), child);
             }
             _ => {}
+        }
+    }
+
+    // Of a take, only the bones under its armature.
+    if let Some(take) = take {
+        let ids: Vec<i64> = models.keys().copied().collect();
+        for id in ids {
+            let mut at = model_parents.get(&id).copied();
+            let mut is_under = false;
+            let mut depth = 0;
+            while let Some(parent) = at
+                && depth <= models.len()
+            {
+                if parent == take.armature {
+                    is_under = true;
+                    break;
+                }
+                at = model_parents.get(&parent).copied();
+                depth += 1;
+            }
+            if !is_under {
+                models.get_mut(&id).unwrap().is_bone = false;
+            }
         }
     }
 
@@ -591,6 +651,8 @@ pub enum Kind {
 /// A `Model` of the file, for a model's instances.
 #[derive(Clone)]
 pub struct Object<'a> {
+    /// Its id in the file; 0 for a node the reader made.
+    pub id: i64,
     pub name: String,
     pub kind: Kind,
     /// The object it hangs from, by index.
@@ -1052,6 +1114,7 @@ pub fn read_objects(nodes: &[Node]) -> anyhow::Result<Objects<'_>> {
                 bail!("{}'s transform is not finite", model.name);
             }
             Ok(Object {
+                id: object_id(node)?,
                 kind: if kind == Kind::Mesh && model_geometry[index].is_none() {
                     Kind::Other
                 } else {
