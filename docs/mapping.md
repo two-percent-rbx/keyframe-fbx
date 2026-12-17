@@ -55,11 +55,12 @@ layer); any other is an empty, at its place where it has one (see Places). Each 
 | `roblox_parent` | `int` | the id of the instance's parent, 0 for none | where the parent isn't the instance of the node's FBX parent |
 | `roblox_order` | `int` | the instance's place among its siblings, from 0 | always |
 | `roblox_database` | `KString` | the reflection database's version, `0.728.0.7280895` | on each root |
+| `roblox_schema` | `KString` | the properties that database serialises for each class under the root, and their types (see Database versions) | on each root |
 | `roblox_tags` | `KString` | the instance's tags (see Tags) | where it has any |
 | `roblox_types` | `KString` | the types of attributes the rules today would read as another (see Attributes) | where one needs it |
 | `roblox_attributes` | `KString` | the attributes that can't be custom properties of their own | where one can't |
 | `roblox_properties` | `KString` | the properties the database doesn't know for the class (see Unknown properties) | where it has any |
-| `roblox_ids` | `KString` | the asset ids the native form holds the files of (see Assets and ids) | where it has any |
+| `roblox_ids` | `KString` | the asset ids the native form holds the files of, and each image's hash (see Assets and ids) | where it has any |
 | one per property | as Encodings says | a property's value, named after the property; every serialised property but `Name` | for each property the instance holds |
 | one per attribute | as Encodings says | an attribute's value, named after the attribute | for each attribute |
 
@@ -76,8 +77,8 @@ reflection database's defaults change between versions (from 700 to 728 `MeshPar
 instance of a class lacks from its own database's default, so a file holds the reader's default for some instances and
 Roblox's for others; leaving one out would let the next reader's database decide it. Coming back, a property with no
 custom property (one deleted in Blender, or an instance made there) is set from the reading library's database, so the
-file it writes holds every property; where `roblox_database` on the root isn't the reading library's database version,
-a warning names both.
+file it writes holds every property. The reader's database may be another version than the writer's, which Database
+versions covers.
 
 Custom properties are written sorted by name, bytes compared, so the same tree gives the same bytes (see
 [`conversion.md`](conversion.md), The same bytes every time).
@@ -278,7 +279,35 @@ whose name starts with `roblox_`, and one past 63 bytes, which Blender can't nam
 A property the database doesn't know for the class, as a file from a newer Roblox can hold, and every property of a
 class the database doesn't know, goes into `roblox_properties`, a list of items `name;Type;value` as `roblox_attributes`
 has. Decision: a key of its own, so that coming back an unknown property and an attribute of one name are never taken
-for each other.
+for each other. A reader whose database knows one reads it as Database versions says.
+
+### Database versions
+
+The library that reads a file may have another reflection database than the one that wrote it, and the databases
+differ: of the properties 700 serialises, 92 don't serialise as themselves in 728 (21 migrate to another, 3 stop
+serialising, 68 are removed), and of 728's, 36 in 741 (11 migrate, 2 stop, 23 are removed). Among them, 741 migrates
+`Shirt.ShirtTemplate` into `ShirtTemplateContent` and removes `StarterPlayer.GameSettingsAssetIDFace`. Counted with the
+program under Coverage, from the databases of `rbx_reflection_database` 2.0.2, 3.0.0 and 3.0.1.
+
+So each root carries the writer's version in `roblox_database`, and its list of properties in `roblox_schema`: an item
+for each class of an instance under the root, its fields the class name and then `name:Type` for each property the
+writer's database serialises for that class, inherited ones included, the type a `Variant` name or, for an enum,
+`Enum.` and the enum's name (`Material:Enum.Material`). Decision: without the writer's list, a property the reader's
+database has dropped can't be told from an attribute, as both are custom properties of their own name.
+
+Coming back, a custom property on a node is a property where `roblox_schema` or the reader's database has it for the
+node's class, and otherwise an attribute, as today (one added in Blender included), or a setting where its name starts
+with `roblox_`. A property is then read as `rbx_binary` reads a file with the reader's database:
+
+| In the reader's database | Comes back |
+|---|---|
+| serialised | the property |
+| migrated to another (`Migrate`) | the property the migration names, its value migrated, as `rbx_binary` does; where the node also has that property, the node's own value wins, as the `Content` does over the older `ContentId` |
+| known, not serialised | left out with a warning, as `rbx_binary` skips one; one `roblox_schema` doesn't list was added in Blender, and is an error, as today |
+| unknown, the writer's database older | removed since: left out with a warning that names it and both versions, never an attribute |
+| unknown, the writer's database newer | kept as a property the reader doesn't know, of the type `roblox_schema` gives, as `rbx_binary` keeps one, with a warning; an enum's value is kept by the number the reader's database gives its name, and left out with a warning where it has none |
+
+An item of `roblox_properties` is read by the same table. Where the versions differ at all, a warning names both.
 
 ## The native layer
 
@@ -746,6 +775,8 @@ Each is a warning unless it says otherwise, and the converter carries on.
   empties.
 - **A string edited in Blender**: Blender's custom property panel edits a string on one line, so a script's `Source` is
   carried but not edited there (not tried).
+- **A property the reader's database removed or stopped serialising** since the writer's: left out (see Database
+  versions).
 - **A `Variant` after `rbx_types` 3.1.0.** An error that names the type.
 
 ## Changes to the rules today
@@ -754,8 +785,10 @@ Each applies to an FBX with a node that has `roblox_class`; an FBX with none con
 
 - **A property the conversion sets.** `to-model` refuses a custom property named after a property it sets itself
   (`CFrame`, `Size`, `Part0` and the like), one scripts can't write, and a deprecated one. The generic layer writes all
-  of them, so the reader accepts every serialised property, and one the native form also holds is checked against it,
-  the native form winning where they disagree (see Conflicts). Only a property that isn't serialised is still an error.
+  of them, so the reader accepts every property the writer's database or its own serialises, migrating or leaving out
+  one its own no longer serialises (see Database versions), and one the native form also holds is checked against it,
+  the native form winning where they disagree (see Conflicts). Only a custom property added in Blender, named after a
+  property neither database serialises for the class, is still an error.
 - **`Color` against the material.** Today a `Color` custom property is taken over the material's `DiffuseColor`. Here
   the material wins where they disagree, as it is what Blender edits.
 - **A `Vector3` property.** `to-model` turns one into Roblox's axes, as a direction. The generic layer writes values in
@@ -777,7 +810,8 @@ Each applies to an FBX with a node that has `roblox_class`; an FBX with none con
 The design is built in slices, each one useful alone and tested before the next.
 
 1. **The generic layer.** Tree to FBX to tree, every instance an empty at its place (see Places); all 41 encodings,
-   names, ids, order, parents, tags, attributes, unknown properties and the database stamp; `assets_needed` returns
+   names, ids, order, parents, tags, attributes, unknown properties, the database stamp and `roblox_schema`, read
+   against another version's database as well (the 728 and 741 ones); `assets_needed` returns
    nothing yet. Tested by a mixed `.rbxm` (a `Model` with parts of each shape, a `MeshPart`, an `Attachment`, a
    `Script` with a long `Source`, a `Humanoid`, an `ObjectValue` pointing in and one pointing out, attributes of every
    type, tags with commas and spaces, two siblings of one name, a name past 63 bytes) through a headless Blender 5.3
