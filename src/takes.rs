@@ -19,6 +19,7 @@ use super::{
     scene::{self, Axis, Kind, Objects, Scene, TICKS_PER_SECOND},
     schema,
     sequence::{self, FRAME_RATES, Sequence},
+    to_model::CENTIMETRES_PER_STUD,
     write_keyframe_sequence,
 };
 use log::{debug, warn};
@@ -27,7 +28,7 @@ use rbx_dom_weak::{
     types::{Ref, Variant},
 };
 use rbx_reflection::ReflectionDatabase;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The custom property of a sequence's empty that holds the sequence, an
 /// `.rbxm` in base64.
@@ -494,7 +495,10 @@ struct TakeIn {
 
 /// A sequence's empty that stores its sequence.
 struct Empty {
-    referent: Ref,
+    /// Its node, by its index among the file's objects.
+    node: usize,
+    /// The name of its instance, as the generic layer reads it.
+    name: String,
     id: Option<i64>,
     stored: Vec<u8>,
     sequence: Sequence,
@@ -502,17 +506,29 @@ struct Empty {
     held: Vec<String>,
 }
 
-/// The takes of a tree's file, each a `KeyframeSequence` again: matched to
-/// the empty of the sequence it was (`docs/mapping.md`, Animations), which
-/// gets back the stored sequence where the take still plays it and a new fit
-/// where it doesn't; a take left over is a new sequence under its
-/// armature's instance, and an empty left over gets its stored sequence.
-pub fn read(nodes: &[ReaderNode], objects: &Objects, read: &mut Read) -> anyhow::Result<()> {
-    let takes = read_takes(nodes, objects)?;
-    let empties = read_empties(objects, read);
-    if takes.is_empty() && empties.is_empty() {
-        return Ok(());
+/// The takes of a tree's file and the empties of its sequences, each empty
+/// matched to one take at most (`docs/mapping.md`, Animations).
+pub struct Matched {
+    takes: Vec<TakeIn>,
+    empties: Vec<Empty>,
+    /// Each empty's take, by index; `None` where its take is gone.
+    take_of: Vec<Option<usize>>,
+    /// The empty matched as the last one left, which takes its take's name.
+    last: Option<usize>,
+}
+
+impl Matched {
+    fn is_taken(&self, take: usize) -> bool {
+        self.take_of.contains(&Some(take))
     }
+}
+
+/// The takes of a tree's file matched to the empties of the sequences they
+/// were, in the order `docs/mapping.md` gives (Animations): by id, through
+/// Blender's naming, by play, by name, and the last one left.
+pub fn matched(nodes: &[ReaderNode], objects: &Objects) -> anyhow::Result<Matched> {
+    let takes = read_takes(nodes, objects)?;
+    let empties = read_empties(objects);
     let mut take_of: Vec<Option<usize>> = vec![None; empties.len()];
     let is_taken = |take_of: &[Option<usize>], take: usize| take_of.contains(&Some(take));
 
@@ -547,12 +563,6 @@ pub fn read(nodes: &[ReaderNode], objects: &Objects, read: &mut Read) -> anyhow:
             take_of[empty] = Some(take);
         }
     }
-    let dom_name = |read: &Read, empty: usize| {
-        read.dom
-            .get_by_ref(empties[empty].referent)
-            .map(|instance| instance.name.clone())
-            .unwrap_or_default()
-    };
     // 3. By play.
     for (take, take_in) in takes.iter().enumerate() {
         if is_taken(&take_of, take) {
@@ -565,7 +575,7 @@ pub fn read(nodes: &[ReaderNode], objects: &Objects, read: &mut Read) -> anyhow:
         let found = playing
             .iter()
             .copied()
-            .find(|&empty| dom_name(read, empty) == name)
+            .find(|&empty| empties[empty].name == name)
             .or(playing.first().copied());
         if let Some(empty) = found {
             take_of[empty] = Some(take);
@@ -578,7 +588,7 @@ pub fn read(nodes: &[ReaderNode], objects: &Objects, read: &mut Read) -> anyhow:
         }
         let name = sequence_name(&take_in.name);
         if let Some(empty) = (0..empties.len())
-            .find(|&empty| take_of[empty].is_none() && dom_name(read, empty) == name)
+            .find(|&empty| take_of[empty].is_none() && empties[empty].name == name)
         {
             take_of[empty] = Some(take);
         }
@@ -590,32 +600,159 @@ pub fn read(nodes: &[ReaderNode], objects: &Objects, read: &mut Read) -> anyhow:
     let left_empties: Vec<usize> = (0..empties.len())
         .filter(|&empty| take_of[empty].is_none())
         .collect();
+    let mut last = None;
     if let ([take], [empty]) = (&left_takes[..], &left_empties[..]) {
         take_of[*empty] = Some(*take);
-        if let Some(instance) = read.dom.get_by_ref_mut(empties[*empty].referent) {
-            instance.name = sequence_name(&takes[*take].name);
+        last = Some(*empty);
+    }
+    Ok(Matched {
+        takes,
+        empties,
+        take_of,
+        last,
+    })
+}
+
+/// Each bone of an armature with takes at the rest its takes give, their
+/// frame 0, in place of its static `Lcl` values, which Blender writes at the
+/// scene's current frame: of the takes that key the bone, the first matched
+/// to an empty, else the first, with a warning where another puts it
+/// elsewhere. A bone no take keys keeps its static values, and its pose, if
+/// it is one, is read as the slice 2 rule reads it.
+pub fn put_at_rest(objects: &mut Objects, matched: &Matched) {
+    let studs = objects.unit_scale / CENTIMETRES_PER_STUD;
+    let mut order: Vec<usize> = (0..matched.takes.len()).collect();
+    order.sort_by_key(|&take| !matched.is_taken(take));
+    let mut rest_of: HashMap<usize, (usize, Vec3, Mat3)> = HashMap::new();
+    let mut elsewhere: BTreeMap<(usize, usize), Vec<String>> = BTreeMap::new();
+    for take in order {
+        let take_in = &matched.takes[take];
+        let bones = bones_under(objects, take_in.armature);
+        for bone in &take_in.scene.bones {
+            if !bone.is_animated() {
+                continue;
+            }
+            let Some(&node) = bones.get(bone.name.as_str()) else {
+                continue;
+            };
+            let translation = bone.translation.value;
+            let rotation = local_matrix(bone, &bone.rotation.value);
+            match rest_of.get(&node) {
+                Some((first, first_translation, first_rotation)) => {
+                    let is_same = math::length(&math::sub(&translation, first_translation)) * studs
+                        <= fit::TRANSLATION_TOLERANCE
+                        && math::angle_between(
+                            &math::quat_from_mat(&rotation),
+                            &math::quat_from_mat(first_rotation),
+                        ) <= fit::ROTATION_TOLERANCE;
+                    if !is_same {
+                        elsewhere
+                            .entry((*first, take))
+                            .or_default()
+                            .push(bone.name.clone());
+                    }
+                }
+                None => {
+                    let object = &mut objects.objects[node];
+                    object.local = scene::local_affine(&rotation, &object.scaling, translation);
+                    rest_of.insert(node, (take, translation, rotation));
+                }
+            }
         }
+    }
+    for ((first, other), bones) in elsewhere {
+        warn!(
+            "The takes {} and {} start {} at different rests; {}'s first frame is taken as the rest",
+            matched.takes[first].name,
+            matched.takes[other].name,
+            bones.join(", "),
+            matched.takes[first].name
+        );
+    }
+}
+
+/// The bones under an armature's node, by name; a name two of them have is
+/// left out.
+fn bones_under(objects: &Objects, armature: usize) -> HashMap<String, usize> {
+    let count = objects.objects.len();
+    let is_under = |index: usize| {
+        let mut at = objects.objects[index].parent;
+        let mut depth = 0;
+        while let Some(parent) = at
+            && depth <= count
+        {
+            if parent == armature {
+                return true;
+            }
+            at = objects.objects[parent].parent;
+            depth += 1;
+        }
+        false
+    };
+    let mut bones: HashMap<String, Option<usize>> = HashMap::new();
+    for (index, object) in objects.objects.iter().enumerate() {
+        if object.kind == Kind::Bone && is_under(index) {
+            bones
+                .entry(object.name.clone())
+                .and_modify(|found| *found = None)
+                .or_insert(Some(index));
+        }
+    }
+    bones
+        .into_iter()
+        .filter_map(|(name, index)| Some((name, index?)))
+        .collect()
+}
+
+/// The takes of a tree's file, each a `KeyframeSequence` again: each empty
+/// matched to a take gets back its stored sequence where the take still
+/// plays it and a new fit where it doesn't; a take left over is a new
+/// sequence under its armature's instance, and an empty left over gets its
+/// stored sequence.
+pub fn read(matched: &Matched, objects: &Objects, read: &mut Read) -> anyhow::Result<()> {
+    let Matched {
+        takes,
+        empties,
+        take_of,
+        last,
+    } = matched;
+    if takes.is_empty() && empties.is_empty() {
+        return Ok(());
+    }
+    if let Some(empty) = *last
+        && let Some(take) = take_of[empty]
+        && let Some(&referent) = read.instances.get(&empties[empty].node)
+        && let Some(instance) = read.dom.get_by_ref_mut(referent)
+    {
+        instance.name = sequence_name(&takes[take].name);
     }
 
     for (at, empty) in empties.iter().enumerate() {
-        let name = dom_name(read, at);
+        let Some(&referent) = read.instances.get(&empty.node) else {
+            continue;
+        };
+        let name = read
+            .dom
+            .get_by_ref(referent)
+            .map(|instance| instance.name.clone())
+            .unwrap_or_default();
         match take_of[at] {
             Some(take) => {
                 let take = &takes[take];
                 if plays(&take.scene, empty) {
-                    restore(&mut read.dom, empty)?;
-                } else if let Err(error) = refit(&mut read.dom, take, empty) {
+                    restore(&mut read.dom, referent, empty)?;
+                } else if let Err(error) = refit(&mut read.dom, referent, take, empty) {
                     warn!(
                         "The take {} of {name} was edited but can't be fitted again, so the edit \
                          is dropped and {name} is the sequence it stored: {error:#}",
                         take.name
                     );
-                    restore(&mut read.dom, empty)?;
+                    restore(&mut read.dom, referent, empty)?;
                 }
             }
             None => {
                 warn!("{name}'s take is gone, so it is the sequence it stored");
-                restore(&mut read.dom, empty)?;
+                restore(&mut read.dom, referent, empty)?;
             }
         }
     }
@@ -624,7 +761,7 @@ pub fn read(nodes: &[ReaderNode], objects: &Objects, read: &mut Read) -> anyhow:
         .map(|take| objects.objects[take.armature].name.as_str())
         .collect();
     for (at, take) in takes.iter().enumerate() {
-        if is_taken(&take_of, at) {
+        if matched.is_taken(at) {
             continue;
         }
         let copied = take_of
@@ -819,9 +956,9 @@ fn read_takes(nodes: &[ReaderNode], objects: &Objects) -> anyhow::Result<Vec<Tak
 }
 
 /// The empties that store a sequence, by id.
-fn read_empties(objects: &Objects, read: &Read) -> Vec<Empty> {
+fn read_empties(objects: &Objects) -> Vec<Empty> {
     let mut empties = Vec::new();
-    for (index, object) in objects.objects.iter().enumerate() {
+    for (node, object) in objects.objects.iter().enumerate() {
         let setting = |name: &str| {
             object
                 .properties
@@ -832,13 +969,8 @@ fn read_empties(objects: &Objects, read: &Read) -> Vec<Empty> {
         let Some(stored) = setting(SEQUENCE) else {
             continue;
         };
-        let Some(&referent) = read.instances.get(&index) else {
-            continue;
-        };
-        let is_sequence = read
-            .dom
-            .get_by_ref(referent)
-            .is_some_and(|instance| instance.class == "KeyframeSequence");
+        let is_sequence = setting(generic::CLASS)
+            .is_some_and(|raw| raw.text().is_ok_and(|class| class == "KeyframeSequence"));
         if !is_sequence {
             continue;
         }
@@ -855,8 +987,13 @@ fn read_empties(objects: &Objects, read: &Read) -> Vec<Empty> {
             );
             continue;
         };
+        let roblox_name = setting(generic::NAME);
         empties.push(Empty {
-            referent,
+            node,
+            name: generic::instance_name(
+                &object.name,
+                roblox_name.as_ref().and_then(|raw| raw.text().ok()),
+            ),
             id: setting(generic::ID).and_then(|raw| raw.int().ok()),
             stored,
             sequence,
@@ -1029,12 +1166,12 @@ fn bone_plays(sampler: &Sampler, bone: usize, expected: &dyn Fn(usize) -> (Vec3,
 
 /// The stored sequence's keyframes, markers and attributes, put under its
 /// empty's `KeyframeSequence`.
-fn restore(dom: &mut WeakDom, empty: &Empty) -> anyhow::Result<()> {
+fn restore(dom: &mut WeakDom, referent: Ref, empty: &Empty) -> anyhow::Result<()> {
     let mut stored = model::read(&empty.stored)?;
     let sequence = stored.root().children()[0];
     let children = stored.get_by_ref(sequence).unwrap().children().to_vec();
     for child in children {
-        stored.transfer(child, dom, empty.referent);
+        stored.transfer(child, dom, referent);
     }
     Ok(())
 }
@@ -1042,7 +1179,7 @@ fn restore(dom: &mut WeakDom, empty: &Empty) -> anyhow::Result<()> {
 /// The take fitted again under its empty's `KeyframeSequence`, with the
 /// empty's clip settings, and each marker and named keyframe of the stored
 /// sequence on the keyframe at its frame.
-fn refit(dom: &mut WeakDom, take: &TakeIn, empty: &Empty) -> anyhow::Result<()> {
+fn refit(dom: &mut WeakDom, referent: Ref, take: &TakeIn, empty: &Empty) -> anyhow::Result<()> {
     let mut scene = take.scene.clone();
     scene.is_nlerp = empty.is_nlerp;
     scene.held = empty
@@ -1060,7 +1197,7 @@ fn refit(dom: &mut WeakDom, take: &TakeIn, empty: &Empty) -> anyhow::Result<()> 
         .children()
         .to_vec();
     for keyframe in keyframes {
-        fitted.transfer(keyframe, dom, empty.referent);
+        fitted.transfer(keyframe, dom, referent);
     }
 
     let mut stored = model::read(&empty.stored)?;
@@ -1077,7 +1214,7 @@ fn refit(dom: &mut WeakDom, take: &TakeIn, empty: &Empty) -> anyhow::Result<()> 
             };
             has("Attributes") || has("Tags")
         });
-    let name = &dom.get_by_ref(empty.referent).unwrap().name;
+    let name = &dom.get_by_ref(referent).unwrap().name;
     if has_lost {
         warn!(
             "{name} was edited and is fitted again, so the attributes and tags of its Keyframes \
@@ -1113,7 +1250,7 @@ fn refit(dom: &mut WeakDom, take: &TakeIn, empty: &Empty) -> anyhow::Result<()> 
         let frame = frame_of(f64::from(model::number(instance, "Time")? as f32));
         let keyframe_name = instance.name.clone();
         let target = dom
-            .get_by_ref(empty.referent)
+            .get_by_ref(referent)
             .unwrap()
             .children()
             .iter()
@@ -1128,7 +1265,7 @@ fn refit(dom: &mut WeakDom, take: &TakeIn, empty: &Empty) -> anyhow::Result<()> 
         let target = match target {
             Some(target) => target,
             None => dom.insert(
-                empty.referent,
+                referent,
                 InstanceBuilder::new("Keyframe")
                     .with_name("Keyframe")
                     .with_property("Time", (frame as f64 / fps) as f32),

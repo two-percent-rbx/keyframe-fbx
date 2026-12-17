@@ -5,7 +5,7 @@
 use super::{
     Assets, compare_models, export, fbx_to_tree, generic, model, reader, scene,
     takes::{self, escape, id_of, is_cut, is_named_through_blender, sequence_name, unescape},
-    tree_tests::{bundled, differences},
+    tree_tests::{bundled, child, differences},
     tree_to_fbx,
     writer::{self, Node, Value},
 };
@@ -180,53 +180,138 @@ fn rename_take(nodes: &mut [Node], from: &str, to: &str) {
 
 /// Moves the middle key of each curve of the take by `by`.
 fn move_keys(nodes: &mut [Node], take: &str, by: f32) {
-    let id = |node: &Node| match node.props[0] {
-        Value::I64(id) => id,
-        _ => panic!("an object has an id"),
-    };
-    let stack = objects(nodes)
-        .children
-        .iter()
-        .find(|node| node.name == "AnimationStack" && stack_name(node) == take)
-        .map(id)
-        .unwrap();
-    let connections: Vec<(i64, i64)> = nodes
-        .iter()
-        .find(|node| node.name == "Connections")
-        .unwrap()
-        .children
-        .iter()
-        .map(|c| match (&c.props[1], &c.props[2]) {
-            (Value::I64(child), Value::I64(parent)) => (*child, *parent),
-            _ => panic!("a connection has ids"),
-        })
-        .collect();
-    let children_of = |parent: i64| -> Vec<i64> {
-        connections
-            .iter()
-            .filter(|(_, p)| *p == parent)
-            .map(|(c, _)| *c)
-            .collect()
-    };
-    let curves: Vec<i64> = children_of(stack)
+    move_key(nodes, take, &|count| count / 2, by);
+}
+
+/// Moves the key `at` gives of each curve of the take, of its count of
+/// keys, by `by`.
+fn move_key(nodes: &mut [Node], take: &str, at: &dyn Fn(usize) -> usize, by: f32) {
+    let curves: Vec<i64> = curves_of(nodes, take)
         .into_iter()
-        .flat_map(children_of)
-        .flat_map(children_of)
+        .flat_map(|(_, _, curves)| curves.into_iter().map(|(_, curve)| curve))
         .collect();
     assert!(!curves.is_empty());
     for node in &mut objects(nodes).children {
-        if node.name == "AnimationCurve" && curves.contains(&id(node)) {
+        if node.name == "AnimationCurve" && curves.contains(&object_id(node)) {
             let values = node
                 .children
                 .iter_mut()
                 .find(|child| child.name == "KeyValueFloat")
                 .unwrap();
             if let Value::F32Array(values) = &mut values.props[0] {
-                let middle = values.len() / 2;
-                values[middle] += by;
+                let key = at(values.len());
+                values[key] += by;
             }
         }
     }
+}
+
+/// Each curve node of the take: the model it animates, the property it
+/// animates, and its curves with the axis each is on.
+fn curves_of(nodes: &[Node], take: &str) -> Vec<(i64, String, Vec<(usize, i64)>)> {
+    let all = &nodes
+        .iter()
+        .find(|node| node.name == "Objects")
+        .unwrap()
+        .children;
+    let stack = all
+        .iter()
+        .find(|node| node.name == "AnimationStack" && stack_name(node) == take)
+        .map(object_id)
+        .unwrap_or_else(|| panic!("no take {take}"));
+    let links: Vec<(i64, i64, Option<String>)> = nodes
+        .iter()
+        .find(|node| node.name == "Connections")
+        .unwrap()
+        .children
+        .iter()
+        .map(|c| match (&c.props[1], &c.props[2]) {
+            (Value::I64(child), Value::I64(parent)) => (
+                *child,
+                *parent,
+                c.props.get(3).map(|property| match property {
+                    Value::String(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+                    _ => panic!("a connection's property is a string"),
+                }),
+            ),
+            _ => panic!("a connection has ids"),
+        })
+        .collect();
+    let children_of = |parent: i64| -> Vec<(i64, Option<String>)> {
+        links
+            .iter()
+            .filter(|(_, p, _)| *p == parent)
+            .map(|(c, _, property)| (*c, property.clone()))
+            .collect()
+    };
+    children_of(stack)
+        .into_iter()
+        .flat_map(|(layer, _)| children_of(layer))
+        .map(|(curve_node, _)| {
+            let (model, property) = links
+                .iter()
+                .find(|(child, _, property)| *child == curve_node && property.is_some())
+                .map(|(_, parent, property)| (*parent, property.clone().unwrap()))
+                .unwrap();
+            let curves = children_of(curve_node)
+                .into_iter()
+                .map(|(curve, axis)| {
+                    let axis = match axis.as_deref() {
+                        Some("d|X") => 0,
+                        Some("d|Y") => 1,
+                        Some("d|Z") => 2,
+                        other => panic!("a curve on {other:?}"),
+                    };
+                    (axis, curve)
+                })
+                .collect();
+            (model, property, curves)
+        })
+        .collect()
+}
+
+/// Sets the static `Lcl` values of each bone the take moves to its curves'
+/// values at their key `key`, as Blender writes them with the scene on a
+/// frame of the take's.
+fn pose_at_key(nodes: &mut [Node], take: &str, key: usize) {
+    let animated = curves_of(nodes, take);
+    let value_of = |nodes: &[Node], curve: i64| -> f64 {
+        let node = nodes
+            .iter()
+            .find(|node| node.name == "Objects")
+            .unwrap()
+            .children
+            .iter()
+            .find(|node| node.name == "AnimationCurve" && object_id(node) == curve)
+            .unwrap();
+        let values = node
+            .children
+            .iter()
+            .find(|child| child.name == "KeyValueFloat")
+            .unwrap();
+        match &values.props[0] {
+            Value::F32Array(values) => f64::from(values[key]),
+            _ => panic!("a curve's values are f32"),
+        }
+    };
+    let mut posed = 0;
+    for (model, property, curves) in animated {
+        let values: Vec<(usize, f64)> = curves
+            .iter()
+            .map(|&(axis, curve)| (axis, value_of(nodes, curve)))
+            .collect();
+        let node = objects(nodes)
+            .children
+            .iter_mut()
+            .find(|node| node.name == "Model" && object_id(node) == model)
+            .unwrap();
+        let p = super::tree_tests::property(node, &property);
+        for (axis, value) in values {
+            p.props[4 + axis] = Value::F64(value);
+        }
+        posed += 1;
+    }
+    assert!(posed > 0, "the take {take} moves no bone");
 }
 
 fn assert_same(expected: &WeakDom, root: Ref, tree: &super::Tree) {
@@ -1154,6 +1239,157 @@ fn frames_blenders_default_export_leaves_out_are_no_edit() {
     let expected = sequence_named(&dom, model, "Drift")[0];
     let back = sequence_named(tree.dom(), tree.roots()[0], "Drift")[0];
     assert!(!differences(&dom, expected, tree.dom(), back).is_empty());
+}
+
+#[test]
+fn a_rig_exported_on_another_frame_than_its_rest_comes_back_at_its_rest() {
+    let (dom, model) = rig(vec![sequence("Walk", &WALK), marked("Wave")]);
+    // As Blender writes the bones with the scene on a frame of Wave's.
+    let tree = edited(&dom, model, |nodes| pose_at_key(nodes, "Wave", 2));
+    assert_same(&dom, model, &tree);
+}
+
+#[test]
+fn the_rest_is_a_matched_take_s_before_a_new_one_s() {
+    let (dom, model) = rig(vec![sequence("Walk", &WALK)]);
+    // A take made in Blender, named before Walk, that starts posed.
+    let tree = edited(&dom, model, |nodes| {
+        pose_at_key(nodes, "Walk", 2);
+        copy_take(nodes, "Walk", "R15", "Aaa");
+        move_key(nodes, "Aaa", &|_| 0, 0.5);
+    });
+    let root = tree.roots()[0];
+    assert_eq!(sequence_named(tree.dom(), root, "Aaa").len(), 1);
+    for part in ["LowerTorso", "UpperTorso", "Head"] {
+        let found = differences(
+            &dom,
+            child(&dom, model, &[part]),
+            tree.dom(),
+            child(tree.dom(), root, &[part]),
+        );
+        assert!(found.is_empty(), "{}", found.join("\n"));
+    }
+    let expected = sequence_named(&dom, model, "Walk")[0];
+    let back = sequence_named(tree.dom(), root, "Walk")[0];
+    assert!(differences(&dom, expected, tree.dom(), back).is_empty());
+}
+
+/// Puts the scene on frame 10, inside each take, as it is after editing an
+/// animation.
+const ON_FRAME_10: &str = r#"
+bpy.context.scene.frame_set(10)
+"#;
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn a_rig_exported_on_another_frame_comes_back_at_its_rest_from_blender() {
+    let (dom, model) = rig(vec![sequence("Walk", &WALK), marked("Wave")]);
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    assert_same(
+        &dom,
+        model,
+        &fbx_to_tree(
+            &through_blender_takes(&fbx, ON_FRAME_10),
+            &BTreeMap::new(),
+            "unused",
+        )
+        .unwrap(),
+    );
+    assert_same(
+        &dom,
+        model,
+        &fbx_to_tree(
+            &super::parts_tests::through_blender_with(&fbx, ON_FRAME_10),
+            &BTreeMap::new(),
+            "unused",
+        )
+        .unwrap(),
+    );
+}
+
+/// Moves the R15's `UpperTorso` bone up in edit mode, which moves the waist
+/// and the parts it carries, and exports on frame 10.
+const REST_EDITED: &str = r#"
+rig = bpy.data.objects["R15"]
+bpy.context.view_layer.objects.active = rig
+bpy.ops.object.mode_set(mode="EDIT")
+bone = rig.data.edit_bones["UpperTorso"]
+bone.head.z += 0.1
+bone.tail.z += 0.1
+bpy.ops.object.mode_set(mode="OBJECT")
+bpy.context.scene.frame_set(10)
+"#;
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn a_rest_edited_in_blender_on_an_animated_rig_comes_back() {
+    use super::parts_tests::{cframe_of, near, through_blender_with};
+    // The same edit on the rig with no takes, which slice 2 reads.
+    let (bare, bare_model) = rig(vec![]);
+    let bare_fbx = tree_to_fbx(&bare, &[bare_model], &Assets::new()).unwrap();
+    let expected = fbx_to_tree(
+        &through_blender_with(&bare_fbx, REST_EDITED),
+        &BTreeMap::new(),
+        "unused",
+    )
+    .unwrap();
+    let (dom, model) = rig(vec![sequence("Walk", &WALK), marked("Wave")]);
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    for again in [
+        through_blender_takes(&fbx, REST_EDITED),
+        through_blender_with(&fbx, REST_EDITED),
+    ] {
+        let tree = fbx_to_tree(&again, &BTreeMap::new(), "unused").unwrap();
+        let root = tree.roots()[0];
+        let joint = |dom: &WeakDom, root: Ref, path: &[&str], name: &str| match dom
+            .get_by_ref(child(dom, root, path))
+            .unwrap()
+            .properties
+            .get(&name.into())
+        {
+            Some(Variant::CFrame(cframe)) => *cframe,
+            other => panic!("{path:?}.{name} is {other:?}"),
+        };
+        let waist = ["UpperTorso", "Waist"];
+        assert!(!near(
+            &joint(tree.dom(), root, &waist, "C0"),
+            &joint(&dom, model, &waist, "C0")
+        ));
+        let expected_root = expected.roots()[0];
+        for (path, property) in [
+            (&waist[..], "C0"),
+            (&waist[..], "C1"),
+            (&["Head", "Neck"][..], "C0"),
+            (&["LeftUpperArm", "LeftShoulder"][..], "C0"),
+        ] {
+            let (found, wanted) = (
+                joint(tree.dom(), root, path, property),
+                joint(expected.dom(), expected_root, path, property),
+            );
+            assert!(
+                near(&found, &wanted),
+                "{path:?}.{property}: {found:?}, not {wanted:?}"
+            );
+        }
+        for path in [
+            &["UpperTorso"][..],
+            &["LowerTorso"],
+            &["Head"],
+            &["LeftHand"],
+        ] {
+            let (found, wanted) = (
+                cframe_of(tree.dom(), root, path),
+                cframe_of(expected.dom(), expected_root, path),
+            );
+            assert!(near(&found, &wanted), "{path:?}: {found:?}, not {wanted:?}");
+        }
+        for name in ["Walk", "Wave"] {
+            let expected = sequence_named(&dom, model, name)[0];
+            let back = sequence_named(tree.dom(), root, name)[0];
+            let found = differences(&dom, expected, tree.dom(), back);
+            assert!(found.is_empty(), "{}", found.join("\n"));
+        }
+    }
 }
 
 #[test]

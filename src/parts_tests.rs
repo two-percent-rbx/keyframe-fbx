@@ -752,7 +752,7 @@ fn a_model_to_model_builds_comes_back_the_same() {
     assert!(comparison.is_match(), "{:#?}", comparison.differences);
 }
 
-fn cframe_of(dom: &WeakDom, root: Ref, path: &[&str]) -> CFrame {
+pub(super) fn cframe_of(dom: &WeakDom, root: Ref, path: &[&str]) -> CFrame {
     match dom
         .get_by_ref(child(dom, root, path))
         .unwrap()
@@ -764,7 +764,7 @@ fn cframe_of(dom: &WeakDom, root: Ref, path: &[&str]) -> CFrame {
     }
 }
 
-fn near(a: &CFrame, b: &CFrame) -> bool {
+pub(super) fn near(a: &CFrame, b: &CFrame) -> bool {
     let (a, b) = (frame(a), frame(b));
     let position = (0..3).all(|axis| (a.position[axis] - b.position[axis]).abs() < 1e-4);
     let turn = (0..3)

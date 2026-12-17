@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub const CLASS: &str = "roblox_class";
 pub const ID: &str = "roblox_id";
-const NAME: &str = "roblox_name";
+pub const NAME: &str = "roblox_name";
 pub const PARENT: &str = "roblox_parent";
 const ORDER: &str = "roblox_order";
 const DATABASE: &str = "roblox_database";
@@ -1634,6 +1634,17 @@ struct Info {
     values: Vec<(String, Raw)>,
 }
 
+/// The name of the instance a node stands for, where the node is no joint's
+/// bone: its `roblox_name` where the node's name is one Blender made of it,
+/// else the node's name. A `.001` the instance's name hasn't is Blender's,
+/// which adds one where the scene imported into already has the name.
+pub fn instance_name(name: &str, roblox_name: Option<&str>) -> String {
+    match roblox_name {
+        Some(roblox_name) if names::is_made_by_blender(name, roblox_name) => roblox_name.to_owned(),
+        _ => names::without_number(name).to_owned(),
+    }
+}
+
 /// The tree an FBX of the generic layer holds, read with the reflection
 /// database `database`.
 pub fn read(
@@ -2084,14 +2095,13 @@ pub fn read(
                 _ => names::without_number(name).to_owned(),
             };
         }
-        match infos[index].settings.get(NAME).map(Raw::text) {
-            Some(Ok(roblox_name)) if names::is_made_by_blender(name, roblox_name) => {
-                roblox_name.to_owned()
-            }
-            // A `.001` the instance's name hasn't is Blender's, which adds
-            // one where the scene imported into already has the name.
-            _ => names::without_number(name).to_owned(),
-        }
+        instance_name(
+            name,
+            infos[index]
+                .settings
+                .get(NAME)
+                .and_then(|raw| raw.text().ok()),
+        )
     };
     let order_of = |index: usize| -> i64 {
         infos[index]

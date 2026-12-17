@@ -660,6 +660,8 @@ pub struct Object<'a> {
     /// Its transform in its parent's space: `Lcl Translation`, then its
     /// rotation as under Pose, then `Lcl Scaling`.
     pub local: math::Affine,
+    /// `Lcl Scaling`.
+    pub scaling: Vec3,
     /// The custom properties, `Properties70` entries flagged `U`, in order.
     pub properties: Vec<UserProperty<'a>>,
     /// A mesh's `Geometry`.
@@ -870,12 +872,21 @@ fn local_transform(model: &Model) -> anyhow::Result<math::Affine> {
     } else {
         rotation
     };
-    let scaling = model.vector("Lcl Scaling", [1.0; 3])?;
-    let linear = [0, 1, 2].map(|row| [0, 1, 2].map(|col| rotation[row][col] * scaling[col]));
-    Ok(math::Affine {
-        linear,
-        translation: model.vector("Lcl Translation", [0.0; 3])?,
-    })
+    Ok(local_affine(
+        &rotation,
+        &model.vector("Lcl Scaling", [1.0; 3])?,
+        model.vector("Lcl Translation", [0.0; 3])?,
+    ))
+}
+
+/// The transform of an object with the rotation `rotation`, its `Lcl
+/// Rotation` with any pre- and post-rotation, the `Lcl Scaling` `scaling`
+/// and the `Lcl Translation` `translation`.
+pub fn local_affine(rotation: &Mat3, scaling: &Vec3, translation: Vec3) -> math::Affine {
+    math::Affine {
+        linear: [0, 1, 2].map(|row| [0, 1, 2].map(|col| rotation[row][col] * scaling[col])),
+        translation,
+    }
 }
 
 /// Reads every `Model` in the file, with how they hang from each other, their
@@ -1113,6 +1124,7 @@ pub fn read_objects(nodes: &[Node]) -> anyhow::Result<Objects<'_>> {
             if !local.linear.iter().flatten().all(|value| value.is_finite()) {
                 bail!("{}'s transform is not finite", model.name);
             }
+            let scaling = model.vector("Lcl Scaling", [1.0; 3])?;
             Ok(Object {
                 id: object_id(node)?,
                 kind: if kind == Kind::Mesh && model_geometry[index].is_none() {
@@ -1123,6 +1135,7 @@ pub fn read_objects(nodes: &[Node]) -> anyhow::Result<Objects<'_>> {
                 name: model.name,
                 parent: parents[index],
                 local,
+                scaling,
                 properties: user_properties(node),
                 geometry: model_geometry[index].map(|(_, geometry)| geometry),
                 colour: model_colour[index].flatten(),

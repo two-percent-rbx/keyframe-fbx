@@ -802,6 +802,7 @@ pub fn with_material_nodes<'a>(scene: &Objects<'a>) -> (Objects<'a>, Vec<Option<
             kind: Kind::Null,
             parent: Some(user),
             local: Affine::IDENTITY,
+            scaling: [1.0; 3],
             properties: material.properties.clone(),
             geometry: None,
             colour: None,

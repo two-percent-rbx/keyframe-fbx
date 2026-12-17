@@ -189,10 +189,12 @@ pub(crate) fn read_tree(
     database: &ReflectionDatabase,
 ) -> anyhow::Result<Tree> {
     let nodes = reader::read(fbx).context("Failed to read the FBX")?;
-    let objects = scene::read_objects(&nodes)?;
+    let mut objects = scene::read_objects(&nodes)?;
     if generic::is_tree(&objects) {
+        let matched = takes::matched(&nodes, &objects)?;
+        takes::put_at_rest(&mut objects, &matched);
         let mut read = generic::read(&objects, beside, database)?;
-        takes::read(&nodes, &objects, &mut read)?;
+        takes::read(&matched, &objects, &mut read)?;
         return Ok(Tree {
             dom: read.dom,
             roots: read.roots,
