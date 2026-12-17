@@ -894,7 +894,7 @@ fn a_measured_model_is_where_its_measurements_say() {
 /// Checks the model of a model FBX outside the repository against the model
 /// beside it, `<name>.rbxm`, which it replaces: Roblox's own import of the
 /// FBX, or the model the game had. Run with `RBX_FBX_REPLACED` set to the
-/// FBX: `cargo test replaced -- --ignored`.
+/// FBX: `cargo test model_it_replaces -- --ignored`.
 #[test]
 #[ignore = "needs RBX_FBX_REPLACED, an FBX and its model outside the repository"]
 fn a_built_model_is_the_model_it_replaces() {

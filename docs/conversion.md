@@ -762,7 +762,8 @@ places, to the 0.0001 studs that file is rounded to.
 rbx-fbx built is the one it replaces: Roblox's own import of the same FBX, or a model made by hand. The two are `.rbxm`
 or `.rbxmx` files of one model each, or trees `compare_models` is given the root of. The command prints what differs,
 the instance and the property with both values, and exits with 1 if anything does; the library returns the list, with
-how many instances and values it compared and the furthest any matched value was off.
+how many instances and values it compared and the furthest any value that matched was off, which shows how much of its
+tolerance a passing build used (a value that differs is listed, not counted there).
 
 **Pairing.** An instance is its names from the model down, `WristDevice.WristDial` (the model itself is `model`), and
 two models hold the same instances where their paths are the same. Of instances that share a path, the first is that
@@ -780,18 +781,19 @@ a model after its file, so a built model is named as the one it replaces.
 studs apart. An orientation is the same within `ANGLE_TOLERANCE`, 0.1 degrees of turn between the two, measured by the
 turn's sine and its cosine both, as a stored rotation is a little off square, and its cosine alone, near 1 for a small
 turn, reads that as a turn of its own. Any other float, and each channel of a colour from 0 to 1 (a `Color3uint8` is
-its byte over 255, so one compares with a `Color3`), is the same within `VALUE_TOLERANCE`, 0.000001. Everything else is
-exact.
+its byte over 255, so one compares with a `Color3`), is the same within `VALUE_TOLERANCE`, 0.000001, so a colour of 0.5 in memory doesn't
+match a file's byte 128, which is 0.50196: compare the model as written. Everything else is exact.
 
 **Left out.** `SKIPPED` and `SKIPPED_PREFIXES` list each with why; the command prints them. The meshes' shapes aren't
 compared either, only the properties above.
 
 | Property | Why it is left out |
 |---|---|
-| `MeshId`, `MeshContent` | rbx-fbx writes no mesh id, and the caller gives each part its own (see MeshIds) |
+| `MeshId`, `MeshContent` | the id names where the mesh lives, an upload's `rbxassetid` or a local `rbxasset` path, so it never matches between two models; the caller gives each part its own (see MeshIds) |
 | `InitialSize` | the size of the mesh `MeshId` names, which Roblox's upload set; the caller sets it from that model (`set_initial_size`) |
 | `PhysicalConfigData`, `PhysicsData`, `InertiaMigrated`, `Unscaled*` | physics data and its migration flag, which Roblox makes from the mesh it uploads |
 | `UniqueId`, `HistoryId` | each instance's own id, never the same in two files |
+| `SerializedOverrides` | Studio's record of an instance's overrides, an empty one on every instance it saves, which a built model has none of; the database `rbx_reflection_database` 3.0.1 declares it, 3.0.0 doesn't |
 
 `WorldPivotData` was on this list while rbx-fbx wrote no pivot; it is compared now. Roblox's import writes the other
 properties of a mesh upload, such as `AeroMeshData`, `VertexCount` and `SlimHash`, at their class's default (checked on

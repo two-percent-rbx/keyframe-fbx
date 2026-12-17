@@ -462,7 +462,7 @@ fn compare_passes_the_same_model_and_leaves_out_what_an_upload_makes() {
     let stdout = String::from_utf8(output.get_output().stdout.clone()).unwrap();
     assert!(stdout.contains("compared 26 instances"), "{stdout}");
     assert!(
-        stdout.contains("MeshId (rbx-fbx writes no mesh id"),
+        stdout.contains("MeshId (names where the mesh lives"),
         "{stdout}"
     );
     assert!(

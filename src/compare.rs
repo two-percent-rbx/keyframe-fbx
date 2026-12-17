@@ -29,12 +29,13 @@ pub const VALUE_TOLERANCE: f64 = 0.000_001;
 /// The properties left out of the comparison, each with why.
 ///
 /// A property that Roblox's import writes, or makes from the mesh it uploads,
-/// and that rbx-fbx doesn't write: the caller gives each part its `MeshId`, and
-/// everything that depends on the mesh it names follows from that.
+/// and that rbx-fbx doesn't write, or that is never the same in two files: the
+/// caller gives each part its `MeshId`, and everything that depends on the
+/// mesh it names follows from that.
 pub const SKIPPED: &[(&str, &str)] = &[
     (
         "MeshId",
-        "rbx-fbx writes no mesh id; the caller gives each part its own",
+        "names where the mesh lives, an upload's rbxassetid or a local rbxasset path, so it never matches between two models",
     ),
     ("MeshContent", "MeshId's content"),
     (
@@ -54,6 +55,10 @@ pub const SKIPPED: &[(&str, &str)] = &[
     (
         "HistoryId",
         "each instance's own id, never the same in two files",
+    ),
+    (
+        "SerializedOverrides",
+        "Studio's record of an instance's overrides, an empty one on every instance it saves, which a built model has none of",
     ),
 ];
 
@@ -127,8 +132,9 @@ pub struct Comparison {
     pub instances: usize,
     /// The properties, attributes and tags compared.
     pub values: usize,
-    /// How far off the values that matched were, which says how much of its
-    /// tolerance each kind used.
+    /// How far off the values that matched were, the most of each kind, which
+    /// says how much of its tolerance a passing build used. A value that
+    /// differs is in `differences`, not here.
     pub furthest: Furthest,
 }
 
@@ -197,8 +203,8 @@ pub fn compare_models(
             comparer.differ(
                 path,
                 None,
-                Some(format!("a {}", expected_instance.class)),
-                Some(format!("a {}", built_instance.class)),
+                Some(with_article(&expected_instance.class)),
+                Some(with_article(&built_instance.class)),
             );
             continue;
         }
@@ -222,6 +228,15 @@ pub fn compare_models(
         values: comparer.values,
         furthest: comparer.furthest,
     }
+}
+
+fn with_article(class: &str) -> String {
+    let article = if class.starts_with(['A', 'E', 'I', 'O', 'U']) {
+        "an"
+    } else {
+        "a"
+    };
+    format!("{article} {class}")
 }
 
 fn describe(instance: &Instance) -> String {
@@ -277,7 +292,8 @@ struct Comparer<'a> {
     differences: Vec<Difference>,
     values: usize,
     furthest: Furthest,
-    /// The properties of each class, which are looked up once.
+    /// The properties of each class the database has, which are looked up
+    /// once.
     properties: HashMap<Ustr, Vec<Ustr>>,
 }
 
@@ -298,11 +314,14 @@ impl Comparer<'_> {
     }
 
     fn compare_properties(&mut self, path: &str, expected: &Instance, built: &Instance) {
-        let names = self
-            .properties
-            .entry(expected.class)
-            .or_insert_with(|| properties_of(expected, built))
-            .clone();
+        let names = if is_known_class(expected) {
+            self.properties
+                .entry(expected.class)
+                .or_insert_with(|| properties_of(expected, built))
+                .clone()
+        } else {
+            properties_of(expected, built)
+        };
         for name in names {
             let expected_value = value_of(expected, &name);
             let built_value = value_of(built, &name);
@@ -364,23 +383,34 @@ impl Comparer<'_> {
         }
     }
 
-    /// Whether two values are the same, within the tolerances.
+    /// Whether two values are the same, within the tolerances. How far off
+    /// they were is kept only where they are.
     fn is_same(&mut self, expected: &Variant, built: &Variant) -> bool {
+        let mut measured = Furthest::default();
+        let is_same = self.measure(expected, built, &mut measured);
+        if is_same {
+            self.furthest.position = self.furthest.position.max(measured.position);
+            self.furthest.angle = self.furthest.angle.max(measured.angle);
+            self.furthest.value = self.furthest.value.max(measured.value);
+        }
+        is_same
+    }
+
+    fn measure(&self, expected: &Variant, built: &Variant, measured: &mut Furthest) -> bool {
         match (expected, built) {
-            (Variant::CFrame(a), Variant::CFrame(b)) => self.is_same_frame(a, b),
+            (Variant::CFrame(a), Variant::CFrame(b)) => is_same_frame(a, b, measured),
             (Variant::OptionalCFrame(a), Variant::OptionalCFrame(b)) => match (a, b) {
-                (Some(a), Some(b)) => self.is_same_frame(a, b),
+                (Some(a), Some(b)) => is_same_frame(a, b, measured),
                 (None, None) => true,
                 _ => false,
             },
             (Variant::Vector3(a), Variant::Vector3(b)) => {
-                let distance = length_of(&[
+                measured.position = length_of(&[
                     f64::from(a.x) - f64::from(b.x),
                     f64::from(a.y) - f64::from(b.y),
                     f64::from(a.z) - f64::from(b.z),
                 ]);
-                self.furthest.position = self.furthest.position.max(distance);
-                distance <= POSITION_TOLERANCE
+                measured.position <= POSITION_TOLERANCE
             }
             (Variant::Ref(a), Variant::Ref(b)) => {
                 let path_of = |referent: &Ref, tree: &Tree| tree.path_of.get(referent).cloned();
@@ -393,40 +423,32 @@ impl Comparer<'_> {
             }
             (a, b) => {
                 if let (Some(a), Some(b)) = (number_of(a), number_of(b)) {
-                    return self.is_same_number(a, b);
+                    measured.value = (a - b).abs();
+                    return measured.value <= VALUE_TOLERANCE;
                 }
                 if let (Some(a), Some(b)) = (colour_of(a), colour_of(b)) {
-                    let difference = a
+                    measured.value = a
                         .iter()
                         .zip(&b)
                         .map(|(a, b)| (a - b).abs())
                         .fold(0.0, f64::max);
-                    self.furthest.value = self.furthest.value.max(difference);
-                    return difference <= VALUE_TOLERANCE;
+                    return measured.value <= VALUE_TOLERANCE;
                 }
                 a == b
             }
         }
     }
+}
 
-    fn is_same_number(&mut self, a: f64, b: f64) -> bool {
-        let difference = (a - b).abs();
-        self.furthest.value = self.furthest.value.max(difference);
-        difference <= VALUE_TOLERANCE
-    }
-
-    fn is_same_frame(&mut self, a: &CFrame, b: &CFrame) -> bool {
-        let (a, b) = (model::frame_of(a), model::frame_of(b));
-        let distance = length_of(&[
-            a.position[0] - b.position[0],
-            a.position[1] - b.position[1],
-            a.position[2] - b.position[2],
-        ]);
-        let angle = angle_between(&a.rotation, &b.rotation);
-        self.furthest.position = self.furthest.position.max(distance);
-        self.furthest.angle = self.furthest.angle.max(angle);
-        distance <= POSITION_TOLERANCE && angle <= ANGLE_TOLERANCE
-    }
+fn is_same_frame(a: &CFrame, b: &CFrame, measured: &mut Furthest) -> bool {
+    let (a, b) = (model::frame_of(a), model::frame_of(b));
+    measured.position = length_of(&[
+        a.position[0] - b.position[0],
+        a.position[1] - b.position[1],
+        a.position[2] - b.position[2],
+    ]);
+    measured.angle = angle_between(&a.rotation, &b.rotation);
+    measured.position <= POSITION_TOLERANCE && measured.angle <= ANGLE_TOLERANCE
 }
 
 fn length_of(vector: &[f64; 3]) -> f64 {
@@ -464,6 +486,12 @@ fn colour_of(value: &Variant) -> Option<[f64; 3]> {
         }
         _ => None,
     }
+}
+
+fn is_known_class(instance: &Instance) -> bool {
+    rbx_reflection_database::get_bundled()
+        .classes
+        .contains_key(instance.class.as_str())
 }
 
 fn is_skipped(name: &str) -> bool {
@@ -784,7 +812,7 @@ mod tests {
             .with_child(InstanceBuilder::new("Attachment").with_name("Face"));
         assert_eq!(
             differences(expected, built),
-            ["Dial.Face: is a Weld, not a Attachment"]
+            ["Dial.Face: is a Weld, not an Attachment"]
         );
     }
 
@@ -804,7 +832,52 @@ mod tests {
             .with_property("UnscaledVolume", 12.0_f32)
             .with_property("UnscaledCofm", Vector3::new(1.0, 1.0, 1.0));
         assert_eq!(differences(uploaded, part()), Vec::<String>::new());
-        assert_eq!(SKIPPED.len(), 8);
+        assert_eq!(SKIPPED.len(), 9);
+    }
+
+    #[test]
+    fn studios_overrides_are_left_out_whatever_the_database_declares() {
+        let overrides = || rbx_dom_weak::types::BinaryString::from(Vec::<u8>::new());
+        let expected = part().with_property("SerializedOverrides", overrides());
+        assert_eq!(differences(expected, part()), Vec::<String>::new());
+        let model_with = |has_overrides: bool| {
+            let mut model = InstanceBuilder::new("Model").with_name("watch");
+            if has_overrides {
+                model = model.with_property("SerializedOverrides", overrides());
+            }
+            tree(model)
+        };
+        let (expected, expected_root) = model_with(true);
+        let (built, built_root) = model_with(false);
+        assert!(compare_models(&expected, expected_root, &built, built_root).is_match());
+        // A class the database doesn't have is compared by what its
+        // instances hold, which the skip list still applies to.
+        let unknown = |has_overrides: bool| {
+            let mut mystery = InstanceBuilder::new("Mystery").with_name("A");
+            if has_overrides {
+                mystery = mystery.with_property("SerializedOverrides", overrides());
+            }
+            model(mystery)
+        };
+        let (expected, expected_root) = unknown(true);
+        let (built, built_root) = unknown(false);
+        assert!(compare_models(&expected, expected_root, &built, built_root).is_match());
+        assert!(
+            SKIPPED
+                .iter()
+                .any(|(name, _)| *name == "SerializedOverrides")
+        );
+    }
+
+    #[test]
+    fn a_class_the_database_doesnt_have_is_compared_by_each_instances_properties() {
+        let mystery = |name: &str| InstanceBuilder::new("Mystery").with_name(name);
+        let expected = mystery("A").with_child(mystery("B").with_property("Glow", 1.0_f32));
+        let built = mystery("A").with_child(mystery("B"));
+        assert_eq!(
+            differences(expected, built),
+            ["A.B: Glow is nothing, not 1"]
+        );
     }
 
     #[test]
@@ -923,6 +996,24 @@ mod tests {
         assert!((comparison.furthest.position - 0.0005).abs() < 0.0001);
         assert!((comparison.furthest.angle - 0.05).abs() < 0.001);
         assert_eq!(comparison.furthest.value, 0.0);
+    }
+
+    #[test]
+    fn a_value_that_differs_is_not_in_the_furthest() {
+        let (expected, expected_root) = model(part());
+        let off = part()
+            .with_property(
+                "CFrame",
+                CFrame::new(Vector3::new(1.0, 2.0, 3.0), turned(30.0)),
+            )
+            .with_property("Transparency", 0.75_f32)
+            .with_property("Size", Vector3::new(1.0005, 2.0, 3.0));
+        let (built, built_root) = model(off);
+        let comparison = compare_models(&expected, expected_root, &built, built_root);
+        assert_eq!(comparison.differences.len(), 2);
+        assert_eq!(comparison.furthest.angle, 0.0);
+        assert_eq!(comparison.furthest.value, 0.0);
+        assert!((comparison.furthest.position - 0.0005).abs() < 0.0001);
     }
 
     #[test]
