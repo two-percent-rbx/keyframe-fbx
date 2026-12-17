@@ -28,7 +28,7 @@ Words used here:
 | `MeshPart` | a mesh, from the mesh file the caller supplies for its `MeshContent` | `MeshPart`, a new `.mesh` file where the mesh changed | `to-model` |
 | `Part` (`Block`, `Ball`, `Cylinder`, `Wedge`, `CornerWedge`), `WedgePart`, `CornerWedgePart`, `TrussPart` | a generated mesh, `roblox_class` and `Shape` | the class, sized from the mesh's bounds, its geometry ignored; a `MeshPart` once `roblox_class` is deleted | no |
 | `UnionOperation`, `NegateOperation` | a mesh, from the mesh file the caller supplies | a `MeshPart`, with a warning: Roblox can't rebuild a union | no |
-| `Motor6D` | a bone, its part's mesh parented to it | `Motor6D` | `to-model`, `to-fbx` |
+| `Motor6D` | a bone, its part's mesh parented to it unless the part is skinned | `Motor6D` | `to-model`, `to-fbx` |
 | `AnimationConstraint` | a bone between its two attachments | `AnimationConstraint` | `to-fbx` |
 | `Weld`, `ManualWeld`, `Snap`, `WeldConstraint`, `RigidConstraint` | the welded part's mesh parented to the other's, and an empty for the weld | the joint | `to-model` (`Weld`) |
 | `Attachment` | an empty under its part's mesh | `Attachment` | `to-model` |
@@ -124,7 +124,8 @@ whatever is written survives Blender as written; a value in another type would c
 The reader also takes a `ColorRGB` or `Color` where it takes a `Vector`, as today.
 
 A property's type isn't written beside it: it is the reflection database's type for the class and the name, and the
-reader turns the custom property back into that type.
+reader turns the custom property back into that type. The writer's types are listed once, on each root, for a reader
+whose database lacks a property (see Database versions).
 
 ### Encodings
 
@@ -195,7 +196,8 @@ sorts before its original `Door`. Of the nodes of one id, the id stays with, in 
 1. the node whose transform still agrees with its instance's generic place (see Places and Conflicts), as a copy is
    usually moved off it;
 2. of meshes, the one whose geometry still has the name the library gave it, `#` and the id (`#12`): Blender names a
-   copy's geometry with `.001` (run), though a linked duplicate shares its original's;
+   copy's geometry with `.001` (run). This says nothing of a linked duplicate, which shares its original's, or of a
+   mesh with a modifier, which Blender exports as a new geometry named `.002` and on (run);
 3. the first by name, bytes compared.
 
 Each other is given an id after the highest in the file, in name order, and loses its `UniqueId` and `HistoryId`, as
@@ -280,8 +282,8 @@ Each attribute is a custom property named after it, as today, and `roblox_types`
 would read as another (an `int` named `is_` is a bool, three numbers named `_color` a `Color3`; see
 [`conversion.md`](conversion.md), Properties and attributes). Its types are the `Variant` names (`CFrame`, `UDim2`),
 with today's `bool`, `number`, `string`, `Vector3` and `Color3` kept: `bool` is `Bool`, `number` is `Float64` and
-`string` is `String`. An attribute's string is a `BinaryString` in `rbx_types`, as the file stores it: it is written as its text
-where that is UTF-8, as a game sets it, and as base64 with the type `BinaryString` otherwise.
+`string` is `String`. An attribute's string is a `BinaryString` in `rbx_types`, as the file stores it: it is written as
+its text where that is UTF-8, as a game sets it, and as base64 with the type `BinaryString` otherwise.
 
 An attribute that can't be a custom property of its own name goes into `roblox_attributes`, a list of items
 `name;Type;value`, the value encoded as its type's row of Encodings says: one named after a property of its class, one
@@ -299,8 +301,8 @@ for each other. A reader whose database knows one reads it as Database versions 
 The library that reads a file may have another reflection database than the one that wrote it, and the databases
 differ: of the properties 700 serialises, 92 don't serialise as themselves in 728 (21 migrate to another, 3 stop
 serialising, 68 are removed), and of 728's, 36 in 741 (11 migrate, 2 stop, 23 are removed). Among them, 741 migrates
-`Shirt.ShirtTemplate` into `ShirtTemplateContent` and removes `StarterPlayer.GameSettingsAssetIDFace`. Counted with the
-program under Coverage, from the databases of `rbx_reflection_database` 2.0.2, 3.0.0 and 3.0.1.
+`Shirt.ShirtTemplate` into `ShirtTemplateContent` and removes `StarterPlayer.GameSettingsAssetIDFace`. Counted with a
+program that reads the databases of `rbx_reflection_database` 2.0.2, 3.0.0 and 3.0.1 and isn't in the repository.
 
 So each root carries the writer's version in `roblox_database`, and its list of properties in `roblox_schema`: an item
 for each class of an instance under the root, its fields the class name and then `name:Type` for each property the
@@ -308,17 +310,21 @@ writer's database serialises for that class, inherited ones included, the type a
 `Enum.` and the enum's name (`Material:Enum.Material`). Decision: without the writer's list, a property the reader's
 database has dropped can't be told from an attribute, as both are custom properties of their own name.
 
-Coming back, a custom property on a node is a property where `roblox_schema` or the reader's database has it for the
-node's class, and otherwise an attribute, as today (one added in Blender included), or a setting where its name starts
-with `roblox_`. A property is then read as `rbx_binary` reads a file with the reader's database:
+Coming back, a custom property on a node whose class `roblox_schema` lists is a property where the list has it, a
+setting where its name starts with `roblox_`, and otherwise an attribute, as today, one added in Blender included. Two
+names the list lacks are read by the reader's database instead: one named after a property it has for the class and
+doesn't serialise is an error, as today, and one named after a property it serialises, newer than the writer's
+database, is an attribute, as the writer wrote it, with a warning. On a node whose class the list lacks, an instance
+made in Blender of a class not in the tree before, the reader's database decides, as today. A property is then read as
+`rbx_binary` reads a file with the reader's database:
 
 | In the reader's database | Comes back |
 |---|---|
 | serialised | the property |
 | migrated to another (`Migrate`) | the property the migration names, its value migrated, as `rbx_binary` does; where the node also has that property, the node's own value wins, as the `Content` does over the older `ContentId` |
-| known, not serialised | left out with a warning, as `rbx_binary` skips one; one `roblox_schema` doesn't list was added in Blender, and is an error, as today |
+| known, not serialised | left out with a warning, as `rbx_binary` skips one |
 | unknown, the writer's database older | removed since: left out with a warning that names it and both versions, never an attribute |
-| unknown, the writer's database newer | kept as a property the reader doesn't know, of the type `roblox_schema` gives, as `rbx_binary` keeps one, with a warning; an enum's value is kept by the number the reader's database gives its name, and left out with a warning where it has none |
+| unknown, the writer's database newer | kept as a property the reader doesn't know, of the type `roblox_schema` gives, as `rbx_binary` keeps one, with a warning; an enum's value, written as its item's name, is kept as the number the reader's database gives that item, and left out with a warning where the reader's database doesn't have it |
 
 An item of `roblox_properties` is read by the same table. Where the versions differ at all, a warning names both.
 
@@ -373,15 +379,15 @@ A `MeshPart` whose mesh is skinned (`HasSkinnedMesh`) is a mesh node with an FBX
   part's joint (the root's container bone for the root part), with `roblox_parent` naming its part. It is at its place:
   its parent's frame times its `CFrame`.
 - The mesh hangs from its armature's node, not from a bone, at its part's place. Posed, the armature moves its vertices
-  once, through the skin. A mesh that hung from its joint's bone as well would move twice: in Blender, a mesh parented to
-  a bone of the armature that deforms it, posed 60 degrees, was 2.0 studs off (run). Blender's importer parents a
+  once, through the skin. A mesh that hung from its joint's bone as well would move twice: in Blender, a mesh parented
+  to a bone of the armature that deforms it, posed 60 degrees, was 2.0 studs off (run). Blender's importer parents a
   skinned mesh to the armature object with an armature modifier whatever the FBX hangs it from, a bone, the armature's
   `Null` or the root, and its exporter writes one at the scene root (run). So coming back a skinned mesh's FBX parent
   says nothing: its parent is `roblox_parent`, or without one the instance of its armature.
 - The mesh has a `Skin` deformer with a `Cluster` for each bone its mesh file names: the cluster's `Indexes` and
   `Weights` are the vertices that bone moves and by how much. The weights are in the mesh file the caller supplies
-  (version 4.00 and up: a bone list, subsets of bones, up to four bones a vertex). A bone name is the `Bone` of that name
-  in the assembly or, where there is none, the part of that name, whose joint's bone the cluster is on: an R15 body
+  (version 4.00 and up: a bone list, subsets of bones, up to four bones a vertex). A bone name is the `Bone` of that
+  name in the assembly or, where there is none, the part of that name, whose joint's bone the cluster is on: an R15 body
   is skinned so, its mesh bones named after its parts, and its parts jointed by `Motor6D`s (see Open questions, To
   check). A name that is neither is an error.
 - **The bind pose** is the mesh file's: each bone's record, its frame in the mesh's space taken to the part's place as
@@ -409,7 +415,8 @@ the part with them, but not the mesh object, which stays at the part's place.
 ### Joints
 
 The FBX hierarchy of parts is their joints', as `to-model` reads it: a part's mesh hangs from what it is jointed to, so
-moving a part in Blender moves what is jointed to it, as in Roblox.
+moving a part in Blender moves what is jointed to it, as in Roblox. A skinned part's mesh is the exception (see Skinned
+meshes).
 
 **Assemblies and their roots.** Parts joined by joints are an assembly. Its root is found as `rig.rs` finds a rig's:
 a part that is the `Part1` of no `Motor6D` or `AnimationConstraint`, and of a welded group, the `PrimaryPart` where it
@@ -429,9 +436,9 @@ root part: `HumanoidRootPart` has no joint, but an animation can pose it (see [`
 
 - **`Motor6D`**: a bone (`LimbNode`) named after the part it moves, under the bone of the part it hangs from, at the
   joint's frame, its rest; the moved part's mesh is parented to it, unless the part is skinned (see Skinned meshes).
-  That is the convention of
-  [`conversion.md`](conversion.md) (The convention the FBX follows, and Rigs under KeyframeSequence to FBX): a pose's
-  name is its bone's, so animations play. The bone's custom properties are the joint's (see Names for its name).
+  That is the convention of [`conversion.md`](conversion.md) (The convention the FBX follows, and Rigs under
+  KeyframeSequence to FBX): a pose's name is its bone's, so animations play. The bone's custom properties are the
+  joint's (see Names for its name).
 - **`AnimationConstraint`**: a bone as a `Motor6D`'s, at `Attachment0`'s frame. It has no `C0`, `C1`, `Part0` or
   `Part1`: its rest is its two attachments' `CFrame`s, each an empty under its part's mesh, and its serialised
   `Transform` (the pose it was saved in) stays generic. Coming back, the attachments are read from their empties, and
@@ -471,11 +478,11 @@ their attributes, as an `.rbxm`, in base64.
 
 **The take's name** is the sequence's name with `%`, `#` and `|` written `%25`, `%23` and `%7C`, as a URL escapes them,
 and `#` and its id after it where another sequence in the tree has the same name. So the name holds no `|` and no `#`
-but the id's: a sequence named `Combo#7` is the take `Combo%237`, which no reader takes for id 7. Blender changes a take's
-name on each trip (run, see The Blender round trip): its importer names an action `<object>|<take>` and its exporter
-writes the take as `<object>|<action>`, so each import and each export adds the armature's name in front; and its
-importer cuts a take's name past 63 bytes to its first 55 bytes, `_` and seven hex digits of the SHA-1 of the whole, so
-the end of the name, the sequence's own and its id, is what goes. With the armature `Hero_Character_Rig`, the take
+but the id's: a sequence named `Combo#7` is the take `Combo%237`, which no reader takes for id 7. Blender changes a
+take's name on each trip (run, see The Blender round trip): its importer names an action `<object>|<take>` and its
+exporter writes the take as `<object>|<action>`, so each import and each export adds the armature's name in front; and
+its importer cuts a take's name past 63 bytes to its first 55 bytes, `_` and seven hex digits of the SHA-1 of the whole,
+so the end of the name, the sequence's own and its id, is what goes. With the armature `Hero_Character_Rig`, the take
 `Run#12` comes back from two trips whole, 82 bytes long, and is cut on the third import.
 
 Coming back, the takes are matched to the sequence empties in this order, each empty to one take at most, the takes in
@@ -514,7 +521,7 @@ Where a `KeyframeSequence` can't be a take, as when its poses name no bone of th
 0 and 1, or it holds a `NumberPose` (a face's FACS value), it and every instance under it are generic empties, with a
 warning.
 
-An FBX with no node that has `roblox_class` is a file of today, a clip or a model, and converts as today.
+An FBX with no node that has `roblox_class` is a file of today, a clip or a model, and converts as today (see API).
 
 ### Materials
 
@@ -637,9 +644,9 @@ and each image as its bytes. Files are named after the instance's id and the pro
 `40.ColorMapContent.png`). For each file the library reports the instance, the property, the URI `roblox_ids` held for
 it, if any, and whether it is unchanged: a mesh whose hash is the one written out (see Mesh hashes), an image whose
 SHA-256 is the one in `roblox_ids`. Blender keeps an embedded image's bytes (see The Blender round trip), so an image
-not touched there is unchanged. The caller fills every empty
-property: the URI it had where the file is unchanged, as asphalt keys its uploads by what a file holds, or a new
-upload's. The library fills none, so the caller decides every id.
+not touched there is unchanged. The caller fills every empty property: the URI it had where the file is unchanged, as
+asphalt keys its uploads by what a file holds, or a new upload's. The library fills none, so the caller decides every
+id.
 
 So each content property comes back one of three ways:
 
@@ -660,10 +667,10 @@ part, and dropping it, warned of or not, would lose work; the caller, told the o
 tell by its bytes that it is the same. The library writes, on each mesh node, `roblox_mesh_hash`: the SHA-256 of the
 `.mesh` it would build from the node's geometry, its positions scaled on each axis to fit a box of 1 stud centred on
 the origin, an axis with no extent (a card, a flat plane) left at 0, so that resizing a part in Blender isn't a new
-mesh. Coming back, a mesh whose hash is the same is reported unchanged, and
-keeps its `InitialSize` and physics data. The library writes every vertex as a double that is exactly a float32, which
-Blender keeps (its meshes are float32): in the probes below, Blender exported the geometry it had imported with every
-array the same. That wasn't tried on an FBX the library wrote.
+mesh. Coming back, a mesh whose hash is the same is reported unchanged, and keeps its `InitialSize` and physics data.
+The library writes every vertex as a double that is exactly a float32, which Blender keeps (its meshes are float32): in
+the probes below, Blender exported the geometry it had imported with every array the same. That wasn't tried on an FBX
+the library wrote.
 
 ## API
 
@@ -770,6 +777,9 @@ and `import_fbx.py`'s `blen_read_custom_properties`) and not run.
 - Run: Shift+D on a cube `Door` whose mesh data is `Door` (the duplicate operator alone, not moved) gives `Door.001` at
   the original's place, its mesh data `Door.001`; renamed `Alpha`, the copy sorts before `Door`. Renamed back to
   `Door`, the copy is the one Blender names `Door.001`. Duplicated and moved, the copy is off the original's place.
+- Run: a cube `Door` with mesh data `#12`, duplicated and the copy renamed `Alpha`, exports geometries `#12` and
+  `#12.001`, which import as the two objects' mesh data. With a Bevel modifier on the original (and so the copy), the
+  export applies it and writes `#12.002` and `#12.003`.
 
 **Custom property values**, each through an export, an import, an export and an import:
 
@@ -807,13 +817,13 @@ and, through a Normal Map node, Normal:
   off), imported, exported and imported: the file has a `Skin`, a `Cluster` per bone with `Indexes`, `Weights`,
   `Transform` and `TransformLink`, and a `BindPose`, both times; every weight above 0 came back exactly, the mesh kept
   its armature modifier and parent, and a pose bone's `roblox_class` came back. A weight of 0 isn't written.
-- Run: an armature of three bones in a chain and a box of 20 vertices skinned to the second and third, posed 60
-  degrees at the second. Parented to the armature object, the mesh's vertices moved once (as the bone's turn moves
-  them, to 0.000001 studs); parented to the second bone (Blender's bone parent) as well, they moved twice, up to 2.0
-  studs off. Each exported: Blender wrote the mesh at the scene root in the first case and under the bone's `LimbNode`
-  in the second, its `Lcl` values its place in the world in both. Imported, each was parented to the armature object
-  with an armature modifier, at rest where it was and posed 60 degrees within 0.000001 studs of moving once. So was the
-  second file edited (with `fbx2json.py` and `json2fbx.py`) to hang the mesh from the armature's `Null`, its `Lcl` the
+- Run: an armature of three bones in a chain and a box of 20 vertices skinned to the second and third, posed 60 degrees
+  at the second. Parented to the armature object, the mesh's vertices moved once, within 0.000001 studs of where the
+  bone's turn puts them; parented to the second bone (Blender's bone parent) as well, they moved twice, up to 2.0 studs
+  off. Each exported: Blender wrote the mesh at the scene root in the first case and under the bone's `LimbNode` in the
+  second, its `Lcl` values its place in the world in both. Imported, each was parented to the armature object with an
+  armature modifier, at rest where it was and posed 60 degrees within 0.000001 studs of moving once. So was the second
+  file edited (with `fbx2json.py` and `json2fbx.py`) to hang the mesh from the armature's `Null`, its `Lcl` the
   identity.
 - Run: the same armature, the mesh parented to the armature object, exported posed 30 degrees: imported, the bone
   rests where it rested before (the bind), its pose 30 degrees, the mesh where it was exported; with the pose cleared,
@@ -861,7 +871,7 @@ noise. Where they don't, the rule for the property decides:
 | a `Bone`'s `CFrame` | the bone's `Lcl` values | native, except where they are its bind and the generic value isn't, as an export with the armature at rest writes: then generic |
 | a part's `Size` | the mesh's bounds | native |
 | `MeshPart.InitialSize` and the physics data | the mesh | generic while `roblox_mesh_hash` matches; otherwise the new mesh's bounds and no physics data |
-| a joint's `Part0`, `Part1`, `C0`, `C1` (`Motor6D` and the welds) | the bone or the mesh's parent, and the place it gives | generic where the native form joins the same two parts, either way round, a welded group counting as one part (as `rig.rs` moves one, so a `Motor6D` whose `Part0` is welded to the part its bone hangs from joins the same two), and `C0` times `C1` inverted agrees; the `Part1` of a skinned part's joint, whose bone carries no mesh, is generic; native otherwise |
+| a joint's `Part0`, `Part1`, `C0`, `C1` (`Motor6D` and the welds) | the bone or the mesh's parent, and the place it gives | generic where the native form joins the same two parts, either way round, a welded group counting as one part (as `rig.rs` moves one, so a `Motor6D` whose `Part0` is welded to the part whose bone its bone hangs from still joins the same two), and `C0` times `C1` inverted agrees; the `Part1` of a skinned part's joint, whose bone carries no mesh, is generic; native otherwise |
 | an `AnimationConstraint`'s attachments | their empties | the attachments; the bone is checked against them |
 | a part's `Color`, `Transparency` | its look's `DiffuseColor`, `TransparencyFactor` | native |
 | content (`MeshContent`, `TextureContent`, maps) | the files | see Assets and ids, In |
@@ -906,7 +916,7 @@ Each applies to an FBX with a node that has `roblox_class`; an FBX with none con
   of them, so the reader accepts every property the writer's database or its own serialises, migrating or leaving out
   one its own no longer serialises (see Database versions), and one the native form also holds is checked against it,
   the native form winning where they disagree (see Conflicts). Only a custom property added in Blender, named after a
-  property neither database serialises for the class, is still an error.
+  property the reader's database has for the class and serialises in neither database, is still an error.
 - **`Color` against the material.** Today a `Color` custom property is taken over the material's `DiffuseColor`. Here
   the material wins where they disagree, as it is what Blender edits.
 - **A `Vector3` property.** `to-model` turns one into Roblox's axes, as a direction. The generic layer writes values in
@@ -929,11 +939,11 @@ The design is built in slices, each one useful alone and tested before the next.
 
 1. **The generic layer.** Tree to FBX to tree, every instance an empty at its place (see Places); all 41 encodings,
    names, ids, order, parents, tags, attributes, unknown properties, the database stamp and `roblox_schema`, read
-   against another version's database as well (the 728 and 741 ones); `assets_needed` returns
-   nothing yet. Tested by a mixed `.rbxm` (a `Model` with parts of each shape, a `MeshPart`, an `Attachment`, a
-   `Script` with a long `Source`, a `Humanoid`, an `ObjectValue` pointing in and one pointing out, attributes of every
-   type, tags with commas and spaces, two siblings of one name, a name past 63 bytes) through a headless Blender 5.3
-   import and export, coming back the same instance for instance and property for property.
+   against another version's database as well (the 728 and 741 ones); `assets_needed` returns nothing yet. Tested by a
+   mixed `.rbxm` (a `Model` with parts of each shape, a `MeshPart`, an `Attachment`, a `Script` with a long `Source`, a
+   `Humanoid`, an `ObjectValue` pointing in and one pointing out, attributes of every type, tags with commas and spaces,
+   two siblings of one name, a name past 63 bytes) through a headless Blender 5.3 import and export, coming back the
+   same instance for instance and property for property.
 2. **Parts and joints without assets.** Generated meshes for the shape classes, the welds, `Motor6D` bones and
    armatures, `MeshPart`s as placeholders. Tested on `rigs/R15.rbxmx` and the welded model of
    `tests/fixtures/rigged_watch.fbx`, through Blender, and against `to-model` for the joints.
@@ -941,7 +951,8 @@ The design is built in slices, each one useful alone and tested before the next.
    and the command line.
 4. **Materials and images.** Looks, `SurfaceAppearance`s and cards.
 5. **Animations.** Takes on the tree's armatures, the stored sequence, the matching of takes.
-6. **Skins.** `Bone`s, skinned `.mesh` files and FBX skins.
+6. **Skins.** `Bone`s, skinned `.mesh` files and FBX skins, hung from the armature. Tested on a skinned R15 body
+   through Blender, posed off rest.
 7. **Unions.** Once Open questions settles how a caller gets a union's mesh.
 
 ## Open questions
@@ -966,6 +977,9 @@ To check when built:
   Draco-compressed, which needs a decoder. Which a caller will hand in, and how many bones a skinned subset may hold.
 - **Physics data.** That Roblox works a `MeshPart`'s physics data out again on load when it is left out (a Studio
   check).
+- **Skinned bones.** How Roblox finds the bone a skinned mesh's bone name means (a `Bone`, or a part, as an R15 body's
+  are taken to be), which frame it bends a part's vertices by, and how a mesh's bone records sit against its part's
+  `Size` over `InitialSize` (Studio checks, before slice 6).
 - **The corner wedge.** Which corner the `CornerWedge` Roblox draws rises to (a Studio check).
 - **Emission and normal maps.** Whether Blender's exporter writes Emission Strength on `EmissiveFactor` and reads it
   back, and whether Roblox's normal maps are OpenGL's, as Blender's are.
