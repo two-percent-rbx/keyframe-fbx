@@ -991,6 +991,7 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
     }
 
     // Joints' bones.
+    let mut moved_joints = Vec::new();
     for bone in 0..hierarchy.kinds.len() {
         if !hierarchy.is_joint_bone[bone] {
             continue;
@@ -1040,23 +1041,49 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
         if is_kept {
             continue;
         }
+        // The bone's rest on each part; a side whose part and frame are
+        // still the generic ones keeps its generic value.
+        let generic_parts = (
+            node_named(dom, bone, "Part0"),
+            node_named(dom, bone, "Part1"),
+        );
+        let side = |dom: &WeakDom, part: usize, generic_part: Option<usize>, property: &str| {
+            let native = world(part).inverse().mul(&joint);
+            let generic = generic_frame(dom, bone, property);
+            let is_generic = generic_part == Some(part)
+                && generic::agree_at(&world(part).mul(&generic), &joint, scale(&[part, bone]));
+            (!is_generic).then_some(native)
+        };
+        let c1 = side(dom, part1, generic_parts.1, "C1");
+        let c0 = part0.and_then(|part0| side(dom, part0, generic_parts.0, "C0"));
+        moved_joints.push(name.clone());
         let instance = dom.get_by_ref_mut(referent).unwrap();
         instance
             .properties
             .insert("Part1".into(), Variant::Ref(scene.referents[&part1]));
-        instance.properties.insert(
-            "C1".into(),
-            Variant::CFrame(to_model::cframe(&world(part1).inverse().mul(&joint))),
-        );
+        if let Some(c1) = c1 {
+            instance
+                .properties
+                .insert("C1".into(), Variant::CFrame(to_model::cframe(&c1)));
+        }
         if let Some(part0) = part0 {
             instance
                 .properties
                 .insert("Part0".into(), Variant::Ref(scene.referents[&part0]));
-            instance.properties.insert(
-                "C0".into(),
-                Variant::CFrame(to_model::cframe(&world(part0).inverse().mul(&joint))),
-            );
+            if let Some(c0) = c0 {
+                instance
+                    .properties
+                    .insert("C0".into(), Variant::CFrame(to_model::cframe(&c0)));
+            }
         }
+    }
+    if !moved_joints.is_empty() {
+        log::warn!(
+            "The joints {} aren't at their rest: their bones were moved in Blender, or the file was \
+             exported posed, which Blender writes as the bones' rest. Their C0 and C1 are taken \
+             from the bones, so a pose is kept as the joints' rest",
+            moved_joints.join(", ")
+        );
     }
 
     // Welds: a mesh under a mesh, its weld's empty under it.

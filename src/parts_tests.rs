@@ -1123,3 +1123,81 @@ fn a_disabled_joint_places_nothing_and_stays_generic() {
         &fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap(),
     );
 }
+
+/// Poses the R15's waist and exports it posed.
+const POSED: &str = r#"
+rig = bpy.data.objects["R15"]
+rig.pose.bones["UpperTorso"].rotation_mode = "XYZ"
+rig.pose.bones["UpperTorso"].rotation_euler = (0.5, 0.0, 0.0)
+bpy.context.view_layer.update()
+"#;
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn an_export_made_posed_keeps_the_pose_as_the_joints_rest() {
+    let (dom, model) = r15();
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    let tree = fbx_to_tree(
+        &through_blender_with(&fbx, POSED),
+        &BTreeMap::new(),
+        "unused",
+    )
+    .unwrap();
+    let root = tree.roots()[0];
+    let value = |dom: &WeakDom, root: Ref, path: &[&str], name: &str| match dom
+        .get_by_ref(child(dom, root, path))
+        .unwrap()
+        .properties
+        .get(&name.into())
+    {
+        Some(Variant::CFrame(cframe)) => *cframe,
+        other => panic!("{path:?}.{name} is {other:?}"),
+    };
+    let waist = ["UpperTorso", "Waist"];
+    // C0 is the old one turned by the pose, half a radian about its own
+    // origin, and C1 is as it was.
+    let turn = frame(&inverse(&value(&dom, model, &waist, "C0"))).mul(&frame(&value(
+        tree.dom(),
+        root,
+        &waist,
+        "C0",
+    )));
+    assert!(
+        turn.position.iter().all(|value| value.abs() < 1e-5),
+        "{turn:?}"
+    );
+    let rotation = &turn.rotation;
+    let angle = ((rotation[0][0] + rotation[1][1] + rotation[2][2] - 1.0) / 2.0).acos();
+    assert!((angle - 0.5).abs() < 1e-5, "{angle}");
+    assert_eq!(
+        value(tree.dom(), root, &waist, "C1"),
+        value(&dom, model, &waist, "C1")
+    );
+    // The parts above the waist moved, the rest didn't, and the joints
+    // still hold them.
+    for path in [&["UpperTorso"][..], &["Head"], &["LeftHand"]] {
+        let moved = cframe_of(tree.dom(), root, path);
+        assert!(!near(&moved, &cframe_of(&dom, model, path)), "{path:?}");
+    }
+    for path in [&["LowerTorso"][..], &["LeftFoot"], &["HumanoidRootPart"]] {
+        assert_eq!(
+            cframe_of(tree.dom(), root, path),
+            cframe_of(&dom, model, path)
+        );
+    }
+    let held = times(
+        &times(
+            &cframe_of(tree.dom(), root, &["LowerTorso"]),
+            &value(tree.dom(), root, &waist, "C0"),
+        ),
+        &inverse(&value(tree.dom(), root, &waist, "C1")),
+    );
+    assert!(near(&held, &cframe_of(tree.dom(), root, &["UpperTorso"])));
+    let neck = ["Head", "Neck"];
+    for property in ["C0", "C1"] {
+        assert_eq!(
+            value(tree.dom(), root, &neck, property),
+            value(&dom, model, &neck, property)
+        );
+    }
+}
