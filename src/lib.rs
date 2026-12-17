@@ -56,15 +56,18 @@ use rbx_dom_weak::{
 use std::fmt;
 
 mod compare;
+mod encoding;
 mod export;
 mod fit;
 mod geometry;
 mod math;
 mod mesh;
 mod model;
+mod names;
 mod reader;
 mod rig;
 mod scene;
+mod schema;
 mod sequence;
 mod to_model;
 mod writer;
@@ -671,6 +674,8 @@ fn write_keyframe_sequence(clip: &Clip, name: &str) -> anyhow::Result<Vec<u8>> {
     model::write_binary(&dom, &[sequence]).context("Failed to write the KeyframeSequence")
 }
 
+#[cfg(test)]
+mod encoding_tests;
 #[cfg(test)]
 mod model_tests;
 #[cfg(test)]

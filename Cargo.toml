@@ -31,6 +31,7 @@ required-features = ["cli"]
 
 [dependencies]
 anyhow = "1.0.102"
+base64 = "0.13.1"
 clap = { version = "4.6.1", features = ["derive"], optional = true }
 env_logger = { version = "0.11.10", optional = true }
 flate2 = "1.1.9"
