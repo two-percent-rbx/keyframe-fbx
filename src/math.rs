@@ -260,8 +260,35 @@ pub fn inverse(m: &Mat3) -> Mat3 {
 /// picks them: of the matrix's two solutions, each moved by whole turns
 /// towards `previous`, the one nearer it.
 pub fn euler_xyz(m: &Mat3, previous: Option<&Vec3>) -> Vec3 {
+    let (first, second) = euler_xyz_radians(m);
+    let Some(previous) = previous else {
+        return first.map(f64::to_degrees);
+    };
+    let previous = previous.map(f64::to_radians);
+    let first = compatible_euler(first, &previous);
+    let second = compatible_euler(second, &previous);
+    let apart = |angles: &Vec3| -> f64 { (0..3).map(|i| (angles[i] - previous[i]).abs()).sum() };
+    let nearer = if apart(&first) > apart(&second) {
+        second
+    } else {
+        first
+    };
+    nearer.map(f64::to_degrees)
+}
+
+/// The two solutions of a rotation's XYZ Euler angles in degrees, as
+/// Blender's `mat3_normalized_to_eul2` gives them: the first with its Y
+/// angle within a quarter turn, the second its X and Z half a turn on and
+/// its Y the first's reflected about a quarter turn, each angle within half
+/// a turn. Near the gimbal lock both are the one solution with no Z angle.
+pub fn euler_xyz_solutions(m: &Mat3) -> [Vec3; 2] {
+    let (first, second) = euler_xyz_radians(m);
+    [first, second].map(|angles| angles.map(f64::to_degrees))
+}
+
+fn euler_xyz_radians(m: &Mat3) -> (Vec3, Vec3) {
     let cy = m[0][0].hypot(m[1][0]);
-    let (first, second) = if cy > 16.0 * f64::from(f32::EPSILON) {
+    if cy > 16.0 * f64::from(f32::EPSILON) {
         (
             [
                 m[2][1].atan2(m[2][2]),
@@ -277,20 +304,7 @@ pub fn euler_xyz(m: &Mat3, previous: Option<&Vec3>) -> Vec3 {
     } else {
         let only = [(-m[1][2]).atan2(m[1][1]), (-m[2][0]).atan2(cy), 0.0];
         (only, only)
-    };
-    let Some(previous) = previous else {
-        return first.map(f64::to_degrees);
-    };
-    let previous = previous.map(f64::to_radians);
-    let first = compatible_euler(first, &previous);
-    let second = compatible_euler(second, &previous);
-    let apart = |angles: &Vec3| -> f64 { (0..3).map(|i| (angles[i] - previous[i]).abs()).sum() };
-    let nearer = if apart(&first) > apart(&second) {
-        second
-    } else {
-        first
-    };
-    nearer.map(f64::to_degrees)
+    }
 }
 
 /// Blender's `compatible_eul`: each angle moved by whole turns towards the

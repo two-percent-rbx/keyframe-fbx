@@ -267,13 +267,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A take Blender's default export thinned comes back as its stored sequence
   from a second trip too, and far from the origin: the reader allows the
   straight line a first thinning leaves, which a second trip keys, the Euler
-  angles Blender turns a whole turn where it starts an axis's curve at ±180
-  degrees, and the float32 noise of a key far out, within the unedited level.
-  Speed's tail sequences, refitted after a second trip or far out, come back
-  exact; an edited key is still a new fit. An axis whose curve Blender starts
-  elsewhere is thinned in its own branch only, even where it passes ±180
-  later, so a small sway flattened to a straight line is a new fit, not read
-  as thinned and dropped.
+  angles Blender starts a bone's curves at a whole turn away, or in the other
+  solution, where it exports on a frame whose pose (the armature's active
+  take's) is more than half a turn from the bone's rest, and the float32 noise
+  of a key far out, within the unedited level. Speed's tail sequences,
+  refitted after a second trip or far out, come back exact, and so does a take
+  turning on past half a turn from its rest, with a take beside it, exported
+  on frame 10 and then on either frame; an edited key is still a new fit. A
+  curve whose rest is within half a turn of every take's pose on the armature
+  is thinned in its own branch only, however far it turns later, so a small
+  sway flattened to a straight line is a new fit, not read as thinned and
+  dropped. Where a take's pose is more than half a turn from the rest, an edit
+  of the curve as small as Blender's threshold a turn away (0.72 degrees near
+  0) can't be told from a trip's thinning, and is read as the stored sequence
+  with no warning (see `docs/mapping.md`).
 - A bone's rest far from the origin, rebuilt by Blender from its head and
   tail in float32, is no edit within the turn that noise allows over its
   length, so a rig exported on frame 10 comes back unposed from a second trip

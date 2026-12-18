@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 const WALK: [(f32, f32, f32); 3] = [(0.0, 0.0, 0.0), (0.1, 0.3, -0.2), (0.25, 0.1, 0.4)];
 
 /// Far from the origin, where float32 is noisy.
-const FAR: [f32; 3] = [5000.0, 50.0, 3500.0];
+pub(super) const FAR: [f32; 3] = [5000.0, 50.0, 3500.0];
 
 /// The joints of the R15 that a mixed rig makes `AnimationConstraint`s.
 const MIXED: [&str; 4] = ["Waist", "Neck", "LeftShoulder", "RightHip"];
@@ -168,7 +168,7 @@ fn with_physics(dom: &WeakDom, root: Ref) -> (WeakDom, Ref) {
 }
 
 /// The tree moved by `by`: each part's `CFrame` and each model's pivot.
-fn moved_by(dom: &WeakDom, root: Ref, by: [f32; 3]) -> (WeakDom, Ref) {
+pub(super) fn moved_by(dom: &WeakDom, root: Ref, by: [f32; 3]) -> (WeakDom, Ref) {
     let mut dom = model::read(&model::write_binary(dom, &[root]).unwrap()).unwrap();
     let root = dom.root().children()[0];
     let shift = |cframe: &CFrame| {
@@ -674,7 +674,7 @@ fn a_bone_moved_in_edit_mode_on_an_animated_rig_comes_back_in_its_attachments() 
 
 /// The Blender trips a test makes: the default export and the takes'
 /// (the fixtures'), each on frame 0 and on frame 10, after `edit`.
-fn trips(fbx: &[u8], edit: &str) -> Vec<(String, Vec<u8>)> {
+pub(super) fn trips(fbx: &[u8], edit: &str) -> Vec<(String, Vec<u8>)> {
     let on_frame_10 = format!("{edit}\n{ON_FRAME_10}");
     vec![
         ("default export".to_owned(), through_blender_with(fbx, edit)),

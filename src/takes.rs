@@ -891,7 +891,7 @@ pub fn matched(nodes: &[ReaderNode], objects: &Objects) -> anyhow::Result<Matche
         }
         let name = sequence_name(&take_in.name);
         let playing: Vec<usize> = (0..empties.len())
-            .filter(|&empty| take_of[empty].is_none() && plays(take_in, &empties[empty]))
+            .filter(|&empty| take_of[empty].is_none() && plays(&takes, take, &empties[empty]))
             .collect();
         let found = playing
             .iter()
@@ -1123,9 +1123,9 @@ pub fn read(matched: &Matched, objects: &Objects, read: &mut Read) -> anyhow::Re
             .map(|instance| instance.name.clone())
             .unwrap_or_default();
         match take_of[at] {
-            Some(take) => {
-                let take = &takes[take];
-                if plays(take, empty) {
+            Some(at) => {
+                let take = &takes[at];
+                if plays(takes, at, empty) {
                     restore(&mut read.dom, referent, empty)?;
                 } else if let Err(error) = refit(&mut read.dom, referent, take, empty) {
                     warn!(
@@ -1469,11 +1469,19 @@ fn read_empties(objects: &Objects) -> Vec<Empty> {
     empties
 }
 
-/// Whether a take still plays an empty's stored sequence: its frames at
-/// the take's frame rate, its length, every pose at every frame within the
-/// unedited level, and its held joints the empty's. A frame Blender's export
-/// left out of a curve is the one exception (see `bone_plays`).
-fn plays(take: &TakeIn, empty: &Empty) -> bool {
+/// Whether a take, `takes[at]`, still plays an empty's stored sequence: its
+/// frames at the take's frame rate, its length, every pose at every frame
+/// within the unedited level, and its held joints the empty's. A frame
+/// Blender's export left out of a curve is the one exception (see
+/// `bone_plays`), where the poses of the armature's other takes count too.
+fn plays(takes: &[TakeIn], at: usize, empty: &Empty) -> bool {
+    let take = &takes[at];
+    let others: Vec<&Scene> = takes
+        .iter()
+        .enumerate()
+        .filter(|&(other, other_take)| other != at && other_take.armature == take.armature)
+        .map(|(_, other_take)| &other_take.scene)
+        .collect();
     let scene = &take.scene;
     let rate = scene.fps.round();
     if (scene.fps - rate).abs() > 1e-9 || !(1.0..=1000.0).contains(&rate) {
@@ -1512,29 +1520,47 @@ fn plays(take: &TakeIn, empty: &Empty) -> bool {
                 .names
                 .iter()
                 .position(|name| *name == scene.bones[bone].name);
-            bone_plays(&sampler, bone, take.tolerances[bone], &|sample| {
-                pose.and_then(|pose| framed.sample(pose, sample as f64 / f64::from(rate)))
-                    .unwrap_or(sequence::REST)
-            })
+            bone_plays(
+                &sampler,
+                bone,
+                take.tolerances[bone],
+                &|sample| {
+                    pose.and_then(|pose| framed.sample(pose, sample as f64 / f64::from(rate)))
+                        .unwrap_or(sequence::REST)
+                },
+                &others,
+            )
         });
-    is_body_played && faces_play(take, &sampler, &framed, rate)
+    is_body_played && faces_play(take, &sampler, &framed, rate, &others)
 }
 
 /// Whether a take's face control bones play a stored sequence's face: each
 /// control it keys off neutral by its bone, within the bone's tolerance or
 /// as Blender's export leaves frames out (see `bone_plays`), and every other
 /// control bone still or neutral.
-fn faces_play(take: &TakeIn, sampler: &Sampler, framed: &Sequence, rate: u32) -> bool {
+fn faces_play(
+    take: &TakeIn,
+    sampler: &Sampler,
+    framed: &Sequence,
+    rate: u32,
+    others: &[&Scene],
+) -> bool {
     let used: Vec<usize> = (0..framed.faces.len())
         .filter(|&face| framed.face_leaves_rest(face))
         .collect();
     let control_plays = |control: &Control, face: Option<usize>| {
-        bone_plays(sampler, control.bone, control.tolerance, &|sample| {
-            let value = face
-                .and_then(|face| framed.face_sample(face, sample as f64 / f64::from(rate)))
-                .unwrap_or(0.0);
-            ([value, 0.0, 0.0], math::NO_TURN)
-        })
+        bone_plays(
+            sampler,
+            control.bone,
+            control.tolerance,
+            &|sample| {
+                let value = face
+                    .and_then(|face| framed.face_sample(face, sample as f64 / f64::from(rate)))
+                    .unwrap_or(0.0);
+                ([value, 0.0, 0.0], math::NO_TURN)
+            },
+            others,
+        )
     };
     let are_used_played = used.iter().all(|&face| {
         take.controls
@@ -1546,7 +1572,15 @@ fn faces_play(take: &TakeIn, sampler: &Sampler, framed: &Sequence, rate: u32) ->
         .face_bones
         .iter()
         .filter(|&&bone| !take.controls.iter().any(|control| control.bone == bone))
-        .all(|&bone| bone_plays(sampler, bone, take.tolerances[bone], &|_| sequence::REST));
+        .all(|&bone| {
+            bone_plays(
+                sampler,
+                bone,
+                take.tolerances[bone],
+                &|_| sequence::REST,
+                others,
+            )
+        });
     are_used_played
         && are_folders_still
         && take
@@ -1627,38 +1661,169 @@ pub fn blender_thinned(values: &[f64]) -> Vec<f64> {
     thinned
 }
 
-/// The turns, in degrees, by which the Euler angles an earlier trip through
-/// Blender gave an axis's curve, `curve` as the file's angles give it from
-/// frame 0 (the rest) on, can differ from the file's, so that its thinning
-/// was of angles of another size: none, and a whole turn back where Blender
-/// starts the curve at 180 degrees, or on where it starts it at -180: its
-/// first two values that far within `noise`. Blender's exporter starts an
-/// axis's curve at the scene's pose's Euler angle, within half a turn
-/// (`fbx_utils.py`'s `fbx_object_tx`), and keeps each frame compatible with
-/// the one before (`export_fbx_bin.py`'s bake), so only a curve it starts
-/// at ±180 can start on the other side on another trip: speed's `Tail01`,
-/// its Y angle starting at 180 and running to 195.5 degrees in a file, -180
-/// to -164.5 in the one before. A curve started elsewhere is in its branch
-/// on every trip, even where it passes ±180 later, and is taken in it only.
-/// Turned, its angles would have Blender's threshold, a thousandth of their
-/// size, of angles near 360 degrees: 0.72 degrees in place of a
-/// ten-thousandth near 0, and an edit that size would read as thinned.
-pub fn euler_branches(curve: &[f64], noise: f64) -> Vec<f64> {
-    const HALF_TURN: f64 = 180.0;
-    let start = &curve[..curve.len().min(2)];
-    let mut branches = vec![0.0];
-    if start.iter().any(|&angle| angle >= HALF_TURN - noise) {
-        branches.push(-2.0 * HALF_TURN);
+/// How far, in degrees, the angles Blender's float32 work gives a pose can
+/// be from the pose's own, where it turns one side of half a turn or the
+/// other (`blender_eulers` and `blender_starts`): about eight times the
+/// float32 noise Blender's re-bake left in a turn (0.00012 degrees, see
+/// `docs/mapping.md`, Animations), a sixth of the unedited level.
+pub const EULER_NOISE: f64 = 0.001;
+
+/// The Euler angles, in degrees, Blender's `to_euler('XYZ')` can give a
+/// rotation, as `fbx_utils.py`'s `fbx_object_tx` calls it for the pose an
+/// export starts its curves compatible with (`mathutils`'
+/// `mat3_normalized_to_eul`): of the rotation's two solutions, the one whose
+/// angles' sizes sum less, the first where they tie. `margin` is how far the
+/// angles Blender had may be from the rotation's: within it the other
+/// solution too, and an angle at ±180 on either side.
+fn blender_eulers(rotation: &Mat3, margin: f64) -> Vec<Vec3> {
+    let [first, second] = math::euler_xyz_solutions(rotation);
+    let size = |angles: &Vec3| angles.iter().map(|angle| angle.abs()).sum::<f64>();
+    let mut eulers: Vec<Vec3> = vec![];
+    for (angles, other) in [(first, second), (second, first)] {
+        if size(&angles) <= size(&other) + 6.0 * margin {
+            eulers.push(angles);
+        }
     }
-    if start.iter().any(|&angle| angle <= noise - HALF_TURN) {
-        branches.push(2.0 * HALF_TURN);
+    for axis in 0..3 {
+        for at in 0..eulers.len() {
+            let angle = eulers[at][axis];
+            if angle.abs() >= 180.0 - margin {
+                let mut other = eulers[at];
+                other[axis] = angle - 360.0 * angle.signum();
+                eulers.push(other);
+            }
+        }
+    }
+    eulers
+}
+
+/// The Euler angles, in degrees, Blender 5.3's exporter can start a bone's
+/// `Lcl Rotation` curves at, the bone at `rest` (its two solutions, as
+/// `math::euler_xyz_solutions` gives them) on their first frame, compatible
+/// with the angles `reference` (`fbx_object_tx`'s `rot_euler_compat`,
+/// `mathutils`' `to_euler('XYZ', compat)`): each solution with each angle
+/// moved by whole turns where it is more than half a turn from the
+/// reference's, to within half a turn of it, and of the two the one nearer
+/// it, summing the angles' distances, the first where they tie. Within
+/// `margin` of half a turn an angle is taken either way, and within it of
+/// each other both solutions.
+fn blender_starts(rest: &[Vec3; 2], reference: &Vec3, margin: f64) -> Vec<Vec3> {
+    let mut found: Vec<(Vec3, f64)> = vec![];
+    for solution in rest {
+        let ways = [0, 1, 2].map(|axis| {
+            let apart = solution[axis] - reference[axis];
+            let turns = if apart.abs() > 180.0 {
+                (apart.abs() / 360.0 + 0.5).floor() * apart.signum()
+            } else {
+                0.0
+            };
+            let angle = solution[axis] - 360.0 * turns;
+            let apart = angle - reference[axis];
+            let mut ways = vec![angle];
+            if apart.abs() >= 180.0 - margin {
+                ways.push(angle - 360.0 * apart.signum());
+            }
+            ways
+        });
+        for &x in &ways[0] {
+            for &y in &ways[1] {
+                for &z in &ways[2] {
+                    let angles = [x, y, z];
+                    let distance = (0..3)
+                        .map(|axis| (angles[axis] - reference[axis]).abs())
+                        .sum();
+                    found.push((angles, distance));
+                }
+            }
+        }
+    }
+    let nearest = found
+        .iter()
+        .map(|&(_, distance)| distance)
+        .fold(f64::INFINITY, f64::min);
+    found
+        .into_iter()
+        .filter(|&(_, distance)| distance <= nearest + 6.0 * margin)
+        .map(|(angles, _)| angles)
+        .collect()
+}
+
+/// How a curve Blender started at `begun` is thinned as against one started
+/// at `start`, the same rotation's angles: each axis's branch, the turn by
+/// which its curve is moved from the other's (`thinnings`). Started a whole
+/// number of turns away on each axis, it is those turns. Started in the
+/// other solution, its X and Z angles are half a turn and some turns away,
+/// and its Y angle the other's reflected, `k - y` for some `k` half a turn
+/// and some turns, which Blender thins as it thins `y - k` (its threshold is
+/// of the angles' size, and a line reflected is a line): the branch `-k`.
+/// Near the gimbal lock, where neither holds, `None`.
+fn branch_between(start: &Vec3, begun: &Vec3) -> Option<Vec3> {
+    /// How far the two may be from that apart, in degrees: they are worked
+    /// out of one rotation in f64.
+    const NEAR: f64 = 0.01;
+    let off = |apart: f64, by: f64| {
+        let turns = ((apart - by) / 360.0).round();
+        ((apart - by - 360.0 * turns).abs() <= NEAR).then_some(by + 360.0 * turns)
+    };
+    let turned = (0..3)
+        .map(|axis| off(begun[axis] - start[axis], 0.0))
+        .collect::<Option<Vec<f64>>>();
+    if let Some(turned) = turned {
+        return Some([turned[0], turned[1], turned[2]]);
+    }
+    let x = off(begun[0] - start[0], 180.0)?;
+    let reflected = off(begun[1] + start[1], 180.0)?;
+    let z = off(begun[2] - start[2], 180.0)?;
+    Some([x, -reflected, z])
+}
+
+/// The branches, in degrees, in which an earlier trip through Blender can
+/// have thinned each axis of a bone's `Lcl Rotation` curves, as against the
+/// file's, whose curves start (frame 0, the rest) at `start`: none, and
+/// each turn, or half turn, by which Blender can have started them away
+/// from the file's (`branch_between`). Blender's exporter starts a bone's
+/// curves compatible with the pose the bone has with the scene on the
+/// frame it exports on (`fbx_utils.py`'s `fbx_object_tx`, called by
+/// `export_fbx_bin.py`'s `fbx_animations_do` before its bake) and keeps each
+/// frame compatible with the one before (the bake), so a curve keeps its
+/// branch from its start on. That pose is the armature's active action's,
+/// whatever action it bakes: the importer makes the first take of a file
+/// active, and the exporter puts it back before each action. So the start
+/// depends on the pose at the export frame of any take on the armature, and
+/// `exports` is each pose that can be, its rotation and how far its angles
+/// may be from Blender's (as for `blender_eulers`); each gives Blender's
+/// `to_euler` of it (`blender_eulers`) and the start compatible with that
+/// (`blender_starts`). Blender exported on frame 0 starts at the rest's own
+/// angles, and on frame 10 of a take at 195 degrees (-165) about X a rest of
+/// 30 degrees starts at -330; a curve whose rest is within half a turn of
+/// every take's pose starts in its branch on every trip, however far it
+/// turns later. Turned, its angles would have Blender's threshold of angles
+/// a turn (or half one) from them, a thousandth of their size: 0.72 degrees
+/// near 360 in place of a ten-thousandth near 0, and an edit that size
+/// would read as thinned.
+pub fn euler_branches(start: &Vec3, exports: &[(Mat3, f64)]) -> [Vec<f64>; 3] {
+    let rest = math::euler_xyz_solutions(&math::euler([0, 1, 2], start));
+    let mut branches = [vec![0.0], vec![0.0], vec![0.0]];
+    for (rotation, margin) in exports {
+        for reference in blender_eulers(rotation, *margin) {
+            for begun in blender_starts(&rest, &reference, *margin) {
+                let Some(turned) = branch_between(start, &begun) else {
+                    continue;
+                };
+                for (axis, branch) in turned.into_iter().enumerate() {
+                    if !branches[axis].contains(&branch) {
+                        branches[axis].push(branch);
+                    }
+                }
+            }
+        }
     }
     branches
 }
 
 /// An axis's curve as one and two of Blender's default exports thin it
-/// (`blender_thinned`): the first in each of `branches`, turns of the
-/// curve's angles (`euler_branches`), and the second in the file's.
+/// (`blender_thinned`): the first in each of `branches`, turns or half turns
+/// of the curve's angles (`euler_branches`), and the second in the file's.
 pub fn thinnings(curve: &[f64], branches: &[f64]) -> Vec<Vec<f64>> {
     branches
         .iter()
@@ -1688,38 +1853,46 @@ struct Wanted {
 }
 
 impl Wanted {
-    /// `angle_noise` is how far, in degrees, a rotation axis may be from a
-    /// value Blender held.
+    /// `others` are the scenes of the armature's other takes, whose poses
+    /// can start the bone's curves (`euler_branches`).
     fn new(
         sampler: &Sampler,
         bone: usize,
         expected: &dyn Fn(usize) -> (Vec3, Quat),
-        angle_noise: f64,
+        others: &[&Scene],
     ) -> Self {
         let scene_bone = &sampler.scene.bones[bone];
         let rest_rotation = local_matrix(scene_bone, &scene_bone.rotation.value);
-        let values: Vec<[Vec3; 2]> =
-            std::iter::once([scene_bone.translation.value, scene_bone.rotation.value])
-                .chain((0..sampler.count).map(|sample| {
-                    let (translation, turn) = expected(sample);
-                    let tick = frame_tick(sample + 1, sampler.scene.fps) as f64;
-                    let rotation = math::mul(&rest_rotation, &math::mat_from_quat(&turn));
-                    [
-                        math::add(
-                            &scene_bone.translation.value,
-                            &math::mul_vec(&rest_rotation, &translation),
-                        ),
-                        math::euler_xyz(&rotation, Some(&scene_bone.rotation.sample(tick))),
-                    ]
-                }))
-                .collect();
+        // The pose at each frame, its rotation as `expected` gives it: what
+        // Blender had, to its float32 noise.
+        let mut exports = vec![(rest_rotation, EULER_NOISE)];
+        let mut values = vec![[scene_bone.translation.value, scene_bone.rotation.value]];
+        for sample in 0..sampler.count {
+            let (translation, turn) = expected(sample);
+            let tick = frame_tick(sample + 1, sampler.scene.fps) as f64;
+            let rotation = math::mul(&rest_rotation, &math::mat_from_quat(&turn));
+            values.push([
+                math::add(
+                    &scene_bone.translation.value,
+                    &math::mul_vec(&rest_rotation, &translation),
+                ),
+                math::euler_xyz(&rotation, Some(&scene_bone.rotation.sample(tick))),
+            ]);
+            exports.push((rotation, EULER_NOISE));
+        }
+        exports.extend(
+            others
+                .iter()
+                .flat_map(|scene| poses_of(scene, &scene_bone.name)),
+        );
+        let branches = euler_branches(&scene_bone.rotation.value, &exports);
         let thinned = [0, 1].map(|channel| {
             [0, 1, 2].map(|axis| {
                 let curve: Vec<f64> = values.iter().map(|value| value[channel][axis]).collect();
                 let branches = if channel == 0 {
                     vec![0.0]
                 } else {
-                    euler_branches(&curve, angle_noise)
+                    branches[axis].clone()
                 };
                 thinnings(&curve, &branches)
             })
@@ -1743,6 +1916,39 @@ impl Wanted {
     }
 }
 
+/// The rotation of the bone named `name` at each frame of another take's
+/// scene, as its `Lcl Rotation` curves give it, and how far Blender's pose
+/// may be from it (for `euler_branches`): its float32 noise, and two of
+/// Blender's thresholds on each axis, as far as a thinned curve can be from
+/// the frames it left out over two trips (see `bone_plays`). None where the
+/// bone isn't one Blender's rotation order reads so.
+fn poses_of(scene: &Scene, name: &str) -> Vec<(Mat3, f64)> {
+    let Some(bone) = scene.bones.iter().find(|bone| bone.name == name) else {
+        return vec![];
+    };
+    if bone.pre_post.is_some() || bone.rotation_order != [0, 1, 2] {
+        return vec![];
+    }
+    let last = bone
+        .rotation
+        .curves()
+        .filter_map(|curve| curve.times.last())
+        .max()
+        .map_or(0, |&end| {
+            (end as f64 * scene.fps / TICKS_PER_SECOND).round() as usize
+        });
+    (0..=last)
+        .map(|frame| {
+            let angles = bone.rotation.sample(frame_tick(frame, scene.fps) as f64);
+            let thinning: f64 = angles
+                .iter()
+                .map(|&angle| 2.0 * blender_threshold(angle, angle))
+                .sum();
+            (local_matrix(bone, &angles), EULER_NOISE + thinning)
+        })
+        .collect()
+}
+
 /// Whether a bone of a take plays `expected`, the pose at each sample: at
 /// every frame within the unedited level (its translation within
 /// `translation_tolerance`), where each axis of its `Lcl` curves holds a
@@ -1756,12 +1962,14 @@ impl Wanted {
 /// once or twice as Blender thins it (`blender_thinned`); an axis with no
 /// key at the frame is one Blender would have left out beside the key
 /// before it, from any of those values. Only a bone with Blender's rotation
-/// order and no pre- or post-rotation is read so.
+/// order and no pre- or post-rotation is read so. `others` are the scenes of
+/// the armature's other takes (see `euler_branches`).
 fn bone_plays(
     sampler: &Sampler,
     bone: usize,
     translation_tolerance: f64,
     expected: &dyn Fn(usize) -> (Vec3, Quat),
+    others: &[&Scene],
 ) -> bool {
     let scene_bone = &sampler.scene.bones[bone];
     let fps = sampler.scene.fps;
@@ -1788,7 +1996,7 @@ fn bone_plays(
         if !can_be_left_out {
             return false;
         }
-        let wanted = wanted.get_or_insert_with(|| Wanted::new(sampler, bone, expected, noises[1]));
+        let wanted = wanted.get_or_insert_with(|| Wanted::new(sampler, bone, expected, others));
         let frame = sample + 1;
         let tick = frame_tick(frame, fps) as f64;
         let mut values = [[0.0; 3]; 2];

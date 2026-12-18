@@ -1547,43 +1547,119 @@ fn blender_thinned_keeps_the_frames_blender_s_simplify_keeps() {
     }
 }
 
+/// The branches `euler_branches` allows a bone whose `Lcl Rotation` curves
+/// start at `start`, Blender's pose at the export frame any of `poses`, each
+/// XYZ Euler angles in degrees Blender had to its float32 noise.
+fn branches_from(start: [f64; 3], poses: &[[f64; 3]]) -> [Vec<f64>; 3] {
+    let exports: Vec<_> = poses
+        .iter()
+        .map(|pose| (super::math::euler([0, 1, 2], pose), takes::EULER_NOISE))
+        .collect();
+    takes::euler_branches(&start, &exports).map(|mut branches| {
+        branches.sort_by(f64::total_cmp);
+        branches
+    })
+}
+
+/// The branches `euler_branches` allows the X axis of a bone turned about X
+/// alone through `curve`'s angles, frame 0 its rest and the curve's start,
+/// Blender exporting on any of its frames.
+fn x_branches(curve: &[f64]) -> Vec<f64> {
+    let poses: Vec<[f64; 3]> = curve.iter().map(|&angle| [angle, 0.0, 0.0]).collect();
+    let [x, y, z] = branches_from([curve[0], 0.0, 0.0], &poses);
+    assert_eq!((y, z), (vec![0.0], vec![0.0]));
+    x
+}
+
 #[test]
-fn blender_thinned_turns_a_curve_only_where_blender_starts_it_at_180_degrees() {
+fn blender_starts_a_curve_compatible_with_the_pose_at_the_export_frame() {
+    // As Blender 5.3's `to_euler('XYZ', compat)` starts a rest about X
+    // compatible with the pose it exports on: 30 degrees with the pose at
+    // -170 starts at -330, 100 with -100 at -260, and 30 with -140 at 30.
+    // Read from a file a trip on the rest's own frame wrote, that is a turn
+    // back; from the turned trip's, a turn on.
+    for (rest, pose, turned) in [
+        (30.0, -170.0, true),
+        (100.0, -100.0, true),
+        (30.0, -140.0, false),
+    ] {
+        let poses = [[rest, 0.0, 0.0], [pose, 0.0, 0.0]];
+        let [x, y, z] = branches_from([rest, 0.0, 0.0], &poses);
+        let wanted = if turned { vec![-360.0, 0.0] } else { vec![0.0] };
+        assert_eq!(
+            (&x, &y, &z),
+            (&wanted, &vec![0.0], &vec![0.0]),
+            "{rest} {pose}"
+        );
+        if turned {
+            let [x, _, _] = branches_from([rest - 360.0, 0.0, 0.0], &poses);
+            assert_eq!(x, [0.0, 360.0], "{rest} {pose}");
+        }
+    }
+    // Half a turn from the pose is the edge: at 179.99 degrees Blender keeps
+    // the rest's angle, at 180.01 it turns it.
+    assert_eq!(x_branches(&[10.0, 10.0 - 179.99]), [0.0]);
+    assert_eq!(x_branches(&[10.0, 10.0 - 180.01]), [-360.0, 0.0]);
+    // Blender starts the rest of 100 degrees about X compatible with a pose
+    // of 175 about Y in the other solution, at (-80, 180, 180): its X and Z
+    // half a turn away, its Y reflected, thinned as itself half a turn back.
+    assert_eq!(
+        branches_from([100.0, 0.0, 0.0], &[[100.0, 0.0, 0.0], [0.0, 175.0, 0.0]]),
+        [
+            vec![-180.0, 0.0],
+            vec![-180.0, 0.0],
+            vec![-180.0, 0.0, 180.0]
+        ]
+    );
+}
+
+#[test]
+fn blender_thinned_turns_a_curve_only_where_blender_can_start_it_a_turn_away() {
     let noise = super::fit::ROTATION_TOLERANCE.to_degrees();
     // A small sway is in one branch on every trip, so it is thinned in the
     // file's only, at its own threshold.
     let sway = sway_curve();
-    assert_eq!(takes::euler_branches(&sway, noise), [0.0]);
+    assert_eq!(x_branches(&sway), [0.0]);
     // Through 180, another trip can have started on the other side.
     let up: Vec<f64> = (0..=30)
         .map(|frame| 179.8 + 15.7 * f64::from(frame) / 30.0)
         .collect();
-    assert_eq!(takes::euler_branches(&up, noise), [0.0, -360.0]);
+    assert_eq!(x_branches(&up), [-360.0, 0.0]);
     let down: Vec<f64> = up.iter().map(|angle| -angle).collect();
-    assert_eq!(takes::euler_branches(&down, noise), [0.0, 360.0]);
-    // Started near 0, reaching 180 only later: one branch, as Blender keeps
-    // it compatible from frame to frame on every trip.
+    assert_eq!(x_branches(&down), [0.0, 360.0]);
+    // Started near 0, reaching 180 only later: one branch, as each pose is
+    // within half a turn of the rest.
     let later: Vec<f64> = (0..=30)
         .map(|frame| 190.0 * f64::from(frame) / 30.0)
         .collect();
-    assert_eq!(takes::euler_branches(&later, noise), [0.0]);
+    assert_eq!(x_branches(&later), [0.0]);
     let later: Vec<f64> = later.iter().map(|angle| -angle).collect();
-    assert_eq!(takes::euler_branches(&later, noise), [0.0]);
+    assert_eq!(x_branches(&later), [0.0]);
     // Near 180 but not reaching it, as near -180: one branch.
     let near: Vec<f64> = up.iter().map(|angle| angle - 16.0).collect();
-    assert_eq!(takes::euler_branches(&near, noise), [0.0]);
+    assert_eq!(x_branches(&near), [0.0]);
     let near: Vec<f64> = near.iter().map(|angle| -angle).collect();
-    assert_eq!(takes::euler_branches(&near, noise), [0.0]);
-    // Started at 180 within the noise, as atan2 gives it on either side,
-    // at the rest or at the first frame after it.
+    assert_eq!(x_branches(&near), [0.0]);
+    // Started at 180 within Blender's float32 noise, as atan2 gives it on
+    // either side, exported on the rest: a turn back too. So too a rest
+    // short of it with the frame after it at 180 within the noise.
     let touching: Vec<f64> = (0..=30)
+        .map(|frame| 180.0 - takes::EULER_NOISE / 2.0 - f64::from(frame))
+        .collect();
+    assert_eq!(x_branches(&touching), [-360.0, 0.0]);
+    let after: Vec<f64> = std::iter::once(179.9912).chain(touching).collect();
+    assert_eq!(x_branches(&after), [-360.0, 0.0]);
+    // Short of 180 by more than that noise, though within the unedited
+    // level, Blender can't give it the other side, and it and the frames
+    // after it, all short of 180, start in their branch.
+    let short: Vec<f64> = (0..=30)
         .map(|frame| 180.0 - noise / 2.0 - f64::from(frame))
         .collect();
-    assert_eq!(takes::euler_branches(&touching, noise), [0.0, -360.0]);
-    let second: Vec<f64> = std::iter::once(179.9912).chain(touching).collect();
-    assert_eq!(takes::euler_branches(&second, noise), [0.0, -360.0]);
+    assert_eq!(x_branches(&short), [0.0]);
+    let second: Vec<f64> = std::iter::once(179.9912).chain(short).collect();
+    assert_eq!(x_branches(&second), [0.0]);
     let third: Vec<f64> = std::iter::once(179.9).chain(second).collect();
-    assert_eq!(takes::euler_branches(&third, noise), [0.0]);
+    assert_eq!(x_branches(&third), [0.0]);
 
     // The sway flattened to the line from its first frame to its last,
     // 0.45 degrees off at frame 15, is no thinning of it in the branches
@@ -1596,7 +1672,7 @@ fn blender_thinned_turns_a_curve_only_where_blender_starts_it_at_180_degrees() {
             .iter()
             .any(|curve| (0..=30).all(|frame| (curve[frame] - line[frame]).abs() <= noise))
     };
-    let thinned = takes::thinnings(&sway, &takes::euler_branches(&sway, noise));
+    let thinned = takes::thinnings(&sway, &x_branches(&sway));
     assert!(!is_thinning(&thinned));
     assert!(
         thinned
@@ -1607,6 +1683,114 @@ fn blender_thinned_turns_a_curve_only_where_blender_starts_it_at_180_degrees() {
     // 360 degrees, it would be the very line, and dropped.
     for far in [360.0, -360.0] {
         assert!(is_thinning(&takes::thinnings(&sway, &[far])), "{far}");
+    }
+}
+
+/// The R15 with its `Root` joint's rest turned `degrees` about X, `C0` and
+/// `C1` both, so that its parts are where they were and `LowerTorso`'s bone
+/// rests turned so.
+fn turned_root_rig(degrees: f32, sequences: Vec<InstanceBuilder>) -> (WeakDom, Ref) {
+    let (mut dom, model) = rig(sequences);
+    let root = dom
+        .descendants_of(model)
+        .find(|instance| instance.class == "Motor6D" && instance.name == "Root")
+        .unwrap()
+        .referent();
+    let turn = turned_x(degrees.to_radians()).orientation;
+    let rows = |m: &Matrix3| [m.x, m.y, m.z].map(|row| [row.x, row.y, row.z]);
+    let properties = &mut dom.get_by_ref_mut(root).unwrap().properties;
+    for name in ["C0", "C1"] {
+        let Some(&Variant::CFrame(cframe)) = properties.get(&name.into()) else {
+            panic!("the Root joint has a {name}");
+        };
+        let (a, b) = (rows(&cframe.orientation), rows(&turn));
+        let row = |i: usize| {
+            let at = |j: usize| (0..3).map(|k| a[i][k] * b[k][j]).sum::<f32>();
+            Vector3::new(at(0), at(1), at(2))
+        };
+        let orientation = Matrix3 {
+            x: row(0),
+            y: row(1),
+            z: row(2),
+        };
+        properties.insert(
+            name.into(),
+            Variant::CFrame(CFrame::new(cframe.position, orientation)),
+        );
+    }
+    super::parts_tests::as_read(&dom, model)
+}
+
+/// On `turned_root_rig`'s 30 degrees: `LowerTorso` on about X from its rest
+/// to 195 degrees (-165) from 0.1 to 0.2 seconds, so that frame 10 is
+/// there, back to 90 and to 0, then a sway near 0, 0.6 degrees and back to
+/// 0.3.
+fn round_the_turn(name: &str) -> InstanceBuilder {
+    let degrees = |angle: f32| angle.to_radians();
+    sequence(
+        name,
+        &[
+            (0.0, 0.0, 0.0),
+            (0.1, degrees(165.0), 0.0),
+            (0.2, degrees(165.0), 0.0),
+            (0.4, degrees(60.0), 0.0),
+            (0.6, degrees(-30.0), 0.0),
+            (1.1, degrees(-29.4), 0.0),
+            (1.6, degrees(-29.7), 0.0),
+        ],
+    )
+}
+
+#[test]
+fn a_take_another_take_s_pose_starts_a_turn_away_is_thinned_there() {
+    // On the rig resting 30 degrees about X, Blender exporting on frame 10
+    // with Turn the active action starts Sway's curve compatible with
+    // Turn's pose there, -165 degrees, at -330, where its threshold
+    // flattens the sway to the line from the rest to its end, 0.45 degrees
+    // off at half a second: Sway as stored, and an edit that flattens it so
+    // is lost to it.
+    let (dom, model) = turned_root_rig(30.0, vec![round_the_turn("Turn"), sway("Sway")]);
+    let tree = edited(&dom, model, |nodes| flatten(nodes, "Sway", 1.0));
+    assert_same(&dom, model, &tree);
+    // With no take's pose half a turn from the rest, it is an edit.
+    let (dom, model) = turned_root_rig(30.0, vec![sway("Sway"), sequence("Walk", &WALK)]);
+    let tree = edited(&dom, model, |_| ());
+    assert_same(&dom, model, &tree);
+    let tree = edited(&dom, model, |nodes| flatten(nodes, "Sway", 1.0));
+    let expected = sequence_named(&dom, model, "Sway")[0];
+    let back = sequence_named(tree.dom(), tree.roots()[0], "Sway")[0];
+    assert!(!differences(&dom, expected, tree.dom(), back).is_empty());
+}
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn takes_round_a_turn_come_back_whole_from_two_trips_on_either_frame() {
+    use super::animation_constraints_tests::{FAR, moved_by, trips};
+    use super::parts_tests::through_blender_with;
+    // Exported on frame 10 with Turn active, Blender starts both takes'
+    // `LowerTorso` X a turn back of where it starts them on frame 0, and
+    // thins them there; then on frame 0 in their own branch, and so the
+    // other way.
+    for at in [[0.0; 3], FAR] {
+        let (dom, model) = turned_root_rig(30.0, vec![round_the_turn("Turn"), sway("Sway")]);
+        let (dom, model) = moved_by(&dom, model, at);
+        let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+        for (what, once) in trips(&fbx, "") {
+            let what = format!("{at:?} {what}");
+            let tree = fbx_to_tree(&once, &BTreeMap::new(), "unused").unwrap();
+            let found = differences(&dom, model, tree.dom(), tree.roots()[0]);
+            assert!(found.is_empty(), "{what}:\n{}", found.join("\n"));
+            for (frame, edit) in [("frame 0", ""), ("frame 10", ON_FRAME_10)] {
+                let twice = through_blender_with(&once, edit);
+                let tree = fbx_to_tree(&twice, &BTreeMap::new(), "unused").unwrap();
+                let found = differences(&dom, model, tree.dom(), tree.roots()[0]);
+                assert!(
+                    found.is_empty(),
+                    "{what}, then the default export on {frame}:\n{}",
+                    found.join("\n")
+                );
+            }
+        }
     }
 }
 
