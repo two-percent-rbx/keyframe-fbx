@@ -46,16 +46,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Layered clothing's cages, slice 8 of `docs/mapping.md`: in `tree_to_fbx` a
   `WrapLayer`, `WrapTarget` or `WrapDeformer` on a part is an empty under the
-  part's mesh, with each cage it has a file for as a mesh at its origin,
-  scaled with its part's `Size` against `InitialSize`,
+  part's mesh, scaled along the part's axes by its `Size` against
+  `InitialSize`, with each cage it has a file for as a mesh at its origin,
   named as Roblox's importer names cages (`<part>_InnerCage`,
   `<part>_OuterCage`, `<part>_Cage`); `assets_needed` asks for the cages'
   files. `fbx_to_tree` gives each cage back as a file for its property,
   `is_unchanged` where its triangles are as written, and otherwise a new
   version 2.00 file, warning where its points or UVs changed and of a skin
   or FACS data the given file had; a cage moved or turned changes its
-  `CageOrigin` or `ReferenceOrigin` component by component. A cage whose file
-  wasn't given keeps its URI, as `rbx-fbx export`'s warning says.
+  `CageOrigin` or `ReferenceOrigin` component by component. The wrap's world
+  scale is divided out coming back, so a part scaled in Blender is no edit
+  of its cages, only of its `Size`; a `Part`, which has no `InitialSize`,
+  warns that the scale won't carry to its cages. A cage whose file wasn't
+  given keeps its URI, as `rbx-fbx export`'s warning says.
 - Lights, the camera, the mesh classes, ribbons and `CharacterMesh`, slice 7
   of `docs/mapping.md`: in `tree_to_fbx` a `PointLight`, `SpotLight` and
   `SurfaceLight` are FBX lights (a spot out of its `Face`, a surface light at
