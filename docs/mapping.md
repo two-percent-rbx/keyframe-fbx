@@ -1393,8 +1393,8 @@ writes every action as a take, writes no shape key animation (see The face, Blen
 FACS display and `CurveAnimation` aren't built. Code: `src/sequence.rs`, `src/takes.rs`, `src/lib.rs`, `src/generic.rs`;
 tests: `src/face_tests.rs`.
 
-- **What a face value is.** A `NumberPose` is read where Roblox's Animation Editor puts one (read: the sequences it
-  saves, as remembered; to check on a saved file): in a `Folder` named `FaceControls` under a `Pose`, named after a
+- **What a face value is.** A `NumberPose` is read where Roblox's Animation Editor puts one (inferred, from the
+  sequences it saves as remembered; to check against a face animation saved from Roblox's editor): in a `Folder` named `FaceControls` under a `Pose`, named after a
   FACS control, a `Float32` property of `FaceControls` in the bundled database (`JawDrop`, `LeftEyeClosed`). Its
   `Value` is the control's value at that keyframe, its `EasingStyle` and `EasingDirection` the segment after it, as a
   `Pose`'s (assumed: Roblox's playback of a `NumberPose` isn't measured); its `Weight` is kept in the stored sequence
