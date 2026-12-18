@@ -286,7 +286,7 @@ pub fn choose(
         }
         if let Some(tick) = curves.as_ref().and_then(curves::Clip::off_frame_tick) {
             warn!(
-                "The CurveAnimation {name} has a key at tick {tick} ({}s), on no frame of 60, \
+                "The CurveAnimation {name} has a key at tick {tick} ({:.5}s), on no frame of 60, \
                  120, 300 or 600 frames a second, so its take is at 600: unedited it comes back \
                  as stored, but an edited take is fitted on its frames, 4 ticks apart, so a key \
                  there comes back up to 3 ticks from where it was",

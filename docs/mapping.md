@@ -1698,6 +1698,9 @@ curves); tests: `src/curves_tests.rs`, `src/curve_animation_tests.rs`.
   plays only so, the take warns that an edit up to that size there can't be told from Blender's float32 noise (the
   tests' chest, 0.0003 radians off its lock, a Y of 89.98281 degrees: 0.063 degrees; an edit of 0.02 degrees comes back
   as stored with the warning, one of 0.08 is fitted, and 0.01 at the lock itself or 0.02 away from it is fitted). A
+  clean trip of a pose this near the lock warns too, as it must: Blender's float32 Euler noise there, about 0.0006
+  radians, is past the unedited level, so the allowance is needed and an edit as small can't be told from it (run: the
+  tests' chest warns on every clean trip through Blender, at the default and the Fixture's settings, near and far). A
   pose within about 0.0001 radians of the lock in its `Lcl Rotation` (not at it) comes back past that and is fitted
   again.
 - **Not built.** A root folder matching part of a rig (above), `to-fbx` of a curve clip (it takes a `KeyframeSequence`),

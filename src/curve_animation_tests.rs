@@ -842,6 +842,124 @@ fn a_sequence_edit_past_blender_s_gimbal_noise_or_away_from_the_lock_is_fitted()
     assert!(noise_warnings("AwayLock").is_empty());
 }
 
+/// A clip of the waist's position along X, its keys at `times`.
+fn waist_moved(name: &str, times: &[f32]) -> InstanceBuilder {
+    let keys: Vec<Key> = times
+        .iter()
+        .enumerate()
+        .map(|(at, &time)| (time, 0.05 * at as f32, Linear, None, None))
+        .collect();
+    InstanceBuilder::new("CurveAnimation")
+        .with_name(name)
+        .with_property("Loop", false)
+        .with_property("Priority", Enum::from_u32(2))
+        .with_child(
+            folder("HumanoidRootPart").with_child(folder("LowerTorso").with_child(xyz(
+                "Vector3Curve",
+                "Position",
+                [&keys, &[], &[]],
+            ))),
+        )
+}
+
+#[test]
+fn a_key_on_no_frame_puts_the_take_at_600_with_a_warning_and_comes_back_whole() {
+    let _ = log::set_logger(&Capture);
+    log::set_max_level(log::LevelFilter::Warn);
+    let (dom, model) = rig(vec![waist_moved("OffTick", &[0.0, 1.0 / 2400.0, 0.1])]);
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    let nodes = super::reader::read(&fbx).unwrap();
+    let take = super::scene::Take {
+        layers: &[],
+        armature: 0,
+    };
+    assert_eq!(
+        super::scene::read_filtered(&nodes, Some(&take))
+            .unwrap()
+            .fps,
+        600.0
+    );
+    let warned = warnings_about("The CurveAnimation OffTick has a key at tick 1 (0.00042s)");
+    assert_eq!(warned.len(), 1, "{:?}", warnings_about("OffTick"));
+    assert!(warned[0].contains("its take is at 600"), "{}", warned[0]);
+    let tree = fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap();
+    assert_same(&dom, model, &tree);
+    assert_eq!(
+        clip_bytes(&dom, model, "OffTick"),
+        clip_bytes(tree.dom(), tree.roots()[0], "OffTick")
+    );
+}
+
+#[test]
+fn a_clip_whose_folders_are_no_joints_of_its_rig_is_generic_and_comes_back_whole() {
+    let _ = log::set_logger(&Capture);
+    log::set_max_level(log::LevelFilter::Warn);
+    let position = || {
+        xyz(
+            "Vector3Curve",
+            "Position",
+            [
+                &[
+                    (0.0, 0.0, Linear, None, None),
+                    (0.5, 0.2, Linear, None, None),
+                ],
+                &[],
+                &[],
+            ],
+        )
+    };
+    let clip = |name: &str| {
+        InstanceBuilder::new("CurveAnimation")
+            .with_name(name)
+            .with_property("Loop", false)
+            .with_property("Priority", Enum::from_u32(2))
+    };
+    let cases = [
+        (
+            curvy("FolderNotABone", 0).with_child(folder("NotABone").with_child(position())),
+            "its folder NotABone is no joint of its rig: the rig has no bone of that name",
+        ),
+        (
+            clip("FolderMisnested").with_child(
+                folder("HumanoidRootPart").with_child(folder("UpperTorso").with_child(position())),
+            ),
+            "its folder UpperTorso is under the folder HumanoidRootPart, but its joint's bone is \
+             under the bone LowerTorso",
+        ),
+        (
+            clip("FolderSubRoot").with_child(folder("UpperTorso").with_child(position())),
+            "its folder UpperTorso is under the clip itself, but its joint's bone is under the \
+             bone LowerTorso",
+        ),
+        (
+            curvy("FolderStray", 0).with_child(folder("Stray")),
+            "its folder Stray is no joint of its rig: the rig has no bone of that name",
+        ),
+    ];
+    let names = [
+        "FolderNotABone",
+        "FolderMisnested",
+        "FolderSubRoot",
+        "FolderStray",
+    ];
+    let messages: Vec<&str> = cases.iter().map(|&(_, message)| message).collect();
+    let (dom, model) = rig(cases.into_iter().map(|(clip, _)| clip).collect());
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    assert!(take_names(&fbx).is_empty(), "{:?}", take_names(&fbx));
+    let tree = fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap();
+    assert_same(&dom, model, &tree);
+    for (name, message) in names.iter().zip(messages) {
+        let warned = warnings_about(&format!("The CurveAnimation {name} is a generic empty"));
+        assert_eq!(warned.len(), 1, "{name}: {warned:?}");
+        assert!(warned[0].ends_with(message), "{name}: {}", warned[0]);
+        assert_eq!(
+            clip_bytes(&dom, model, name),
+            clip_bytes(tree.dom(), tree.roots()[0], name),
+            "{name}"
+        );
+    }
+}
+
 // Through Blender.
 
 /// The rig with each of its parts moved by `by`, as a file gives it.
