@@ -932,59 +932,79 @@ An FBX with no node that has `roblox_class` is a file of today, a clip or a mode
   `Lcl` curves takes a value Blender can have given it there: the value the stored sequence gives it, or that value as
   one or two default exports thin the axis (`blender_thinned`, the second in the file's branch of the angles and the
   first in it too or in each branch Blender can have started the curves in on the trip before: `euler_branches`), within
-  the unedited level where the axis is keyed at the frame, and one Blender would have left out beside the key before it
-  where it isn't. The branches are the starts Blender gives compatible with its angles for the pose at every frame of
-  every take on the armature, the take's own as its stored sequence gives it, to Blender's float32 noise of 0.001
-  degrees (eight times the noise measured in a turn, above; within it an angle at ±180 is taken on either side, an angle
-  half a turn from the pose's either way, and the two solutions where they are that near), and another take's as its
-  stored sequence gives it, to the same noise, where it plays that sequence on its own, and otherwise as the file's
-  curves give it, to that noise on a frame an axis's curve keys and, on a frame it leaves out, two of Blender's
-  thresholds on that axis more, as far as a curve thinned twice is from the frames it left out (run, in Blender 5.3's
-  Python: a rest of 0 about X with the pose at 179, 179.5, 179.9, 180, 180.5 or -179.5 degrees starts at 0, the pose at
-  180 coming out -179.99999; so beside a take turning `LowerTorso` on to 179, 179.5, 179.9 or 180.5 degrees a sway
-  flattened 0.45 degrees off is a new fit, and beside one to 180, which Blender's float32 noise can start either way, it
-  is read as stored, with a warning). A start a whole number of turns from the file's start is thinned in those turns,
-  and one in the other solution half a turn and some turns on X and Z, and on Y, reflected, half a turn and some the
-  other way, as Blender's threshold is of the angles' size and a line reflected is a line; near the gimbal lock, where
-  neither solution is the file's start turned, none is allowed. A curve whose rest is within half a turn of every take's
-  pose at every frame is in its branch on every trip, however far it turns later, and is thinned in it only: turned, its
-  threshold would be that of angles near 360 degrees, 0.72 degrees where near 0 it is a ten-thousandth, and an edit that
-  size would read as thinned (run: a sway of `LowerTorso` about X through 0, 0.6 degrees at half a second and 0.3 at a
-  second, its curve in the file made the straight line from 0 to 0.3, 0.45 degrees off, came back as the stored sequence
-  when every rotation curve was thinned a whole turn away too, and so did the same sway turning on to 181 or 190 degrees
-  by two seconds when a curve was thinned a turn away wherever it reached ±180; each is a new fit that holds the line,
-  as is the sway on the R15 resting at 30 degrees where no take's pose is more than half a turn from it). Decision:
-  where a take's pose is more than half a turn from a rest, an edit of a curve from that rest no larger than Blender's
-  threshold a turn away, 0.72 degrees near 0 and 0.66 near 30, can't be told from a trip's thinning, and is read as the
-  stored sequence with a warning that names the take, the bone, the axis and how far the curve is off the stored
-  sequence, as an edit up to that size there can't be told from Blender's thinning: a trip exported on that frame with
-  that take active thins the curve as the edit does, and an unedited take must come back as it was from any frame. The
-  warning is given only where a rotation axis is held at some frame only by a thinning in a branch a turn or half a turn
-  from the file's that left out, past the unedited level, a frame the file's own branch would have kept (`past_own`):
-  one that differs from the frame before or after it, or from the key kept before it, by more than Blender's threshold
-  at the file's own angles; or, where that branch's threshold is the narrower, as on the side of ±180 the file's angles
-  are past it, and every frame it leaves out the file's own leaves out too, where a second trip, in the file's branch,
-  left out a frame the first kept that the file's own threshold would have left out, and with it the frames between the
-  second's keys either side, which differ from the key before by more than the file's threshold. Its size is how far the
-  curve is off the stored sequence over the frames read so. A thinning that leaves out only frames the file's own branch
-  would leave out beside the same keys is no edit (run: speed's `Tail01` Y, thinned from -180 to -164.5 and then from
-  180 to 195.5, came back at most 0.64 degrees off with no warning, every frame the first trip left out within the
-  file's threshold; on TailRun the first kept frame 60, 0.374 degrees up from frame 57, where the file's threshold of
-  0.390 keeps 61, and the second left 60 out and the top with it, 195.5 degrees at frame 61, on the line from frame 57
-  to 69, 0.105 past the file's threshold from 57, but frames 58 to 68 are left out of the file, and there the first
-  trip's line, within the file's threshold of the key at 57, holds them). Where the turned threshold is the wider, a
-  sway it leaves out past the file's is warned of by its size (run: on the R15 resting at 30 degrees with the take on to
-  195 by frame 10, a sway at a level of 90 degrees, -270 a turn back and its threshold 0.54 against 0.18, flattened in
-  the file 0.30, 0.35 or 0.50 degrees off, and one at 45, 0.63 against 0.09, 0.17 off, each came back as stored with a
-  warning of that size, where allowing two of the file's thresholds, 0.36 and 0.18, would give one only for 0.50; at
-  144, 0.432 against 0.288, 0.25 and 0.28 came back with no warning, 0.30 and 0.42 with one, and 0.45 as a new fit; at
-  175, 0.37 against 0.35, 0.355, within the unedited level of the file's threshold, with none and 0.36 with one; past
-  ±180, at 185, -175 a turn back and 0.35 against 0.37, 0.36 came back with none, 0.38 to 0.69, each first trip keeping
-  a frame of the sway's rise the file's threshold leaves out and the second leaving it out with the sway, with one, and
-  0.70 as a new fit, and at 216, -144 and 0.288 against 0.432, 0.43 with none, 0.57 with one and 0.58 as a new fit; a
-  sway flattened at each level from 90 to 239 degrees, by hundredths of a degree, came back with no warning only within
-  the file's own threshold, and, rising over 3 to 120 frames at levels from 90 to 242 by half degrees, at most 0.0057
-  degrees past it, the unedited level, the sway's frames keyed in the file each time). So a file whose trips each
+  the unedited level where the axis is keyed at the frame, and where it isn't, one Blender would have left out beside
+  the key before it, thinned in the file's branch, or the file's line there to the unedited level, thinned in another:
+  that branch's threshold isn't the file's, and any value within the file's of the key before would hide an edit it left
+  out (run: below, through Blender). The branches are the starts Blender gives compatible with its angles for the pose
+  at every frame of every take on the armature, the take's own as its stored sequence gives it, to Blender's float32
+  noise of 0.001 degrees (eight times the noise measured in a turn, above; within it an angle at ±180 is taken on either
+  side, an angle half a turn from the pose's either way, and the two solutions where they are that near), and another
+  take's as its stored sequence gives it, to the same noise, where it plays that sequence on its own, and otherwise as
+  the file's curves give it, to that noise on a frame an axis's curve keys and, on a frame it leaves out, two of
+  Blender's thresholds on that axis more, as far as a curve thinned twice is from the frames it left out (run, in
+  Blender 5.3's Python: a rest of 0 about X with the pose at 179, 179.5, 179.9, 180, 180.5 or -179.5 degrees starts at
+  0, the pose at 180 coming out -179.99999; so beside a take turning `LowerTorso` on to 179, 179.5, 179.9 or 180.5
+  degrees a sway flattened 0.45 degrees off is a new fit, and beside one to 180, which Blender's float32 noise can start
+  either way, it is read as stored, with a warning). A start a whole number of turns from the file's start is thinned in
+  those turns, and one in the other solution half a turn and some turns on X and Z, and on Y, reflected, half a turn and
+  some the other way, as Blender's threshold is of the angles' size and a line reflected is a line; near the gimbal
+  lock, where neither solution is the file's start turned, none is allowed. A curve whose rest is within half a turn of
+  every take's pose at every frame is in its branch on every trip, however far it turns later, and is thinned in it
+  only: turned, its threshold would be that of angles near 360 degrees, 0.72 degrees where near 0 it is a
+  ten-thousandth, and an edit that size would read as thinned (run: a sway of `LowerTorso` about X through 0, 0.6
+  degrees at half a second and 0.3 at a second, its curve in the file made the straight line from 0 to 0.3, 0.45 degrees
+  off, came back as the stored sequence when every rotation curve was thinned a whole turn away too, and so did the same
+  sway turning on to 181 or 190 degrees by two seconds when a curve was thinned a turn away wherever it reached ±180;
+  each is a new fit that holds the line, as is the sway on the R15 resting at 30 degrees where no take's pose is more
+  than half a turn from it). Decision: where a take's pose is more than half a turn from a rest, an edit of a curve from
+  that rest no larger than Blender's threshold a turn away, 0.72 degrees near 0 and 0.66 near 30, can't be told from a
+  trip's thinning, and is read as the stored sequence with a warning that names the take, the bone, the axis and how far
+  the curve is off the stored sequence, as an edit up to that size there can't be told from Blender's thinning: a trip
+  exported on that frame with that take active thins the curve as the edit does, and an unedited take must come back as
+  it was from any frame. The warning is given only where a rotation axis is held at some frame only by a thinning in a
+  branch a turn or half a turn from the file's that left out, past the unedited level, a frame the file's own branch
+  would have kept (`past_own`): one that differs from the frame before or after it, or from the key kept before it, by
+  more than Blender's threshold at the file's own angles; or, where that branch's threshold is the narrower, as on the
+  side of ±180 the file's angles are past it, and every frame it leaves out the file's own leaves out too, where a
+  second trip, in the file's branch, left out a frame the first kept that the file's own threshold would have left out,
+  and with it the frames between the second's keys either side, which differ from the key before by more than the file's
+  threshold. Its size is how far the curve is off the stored sequence over the frames read so. A thinning that leaves
+  out only frames the file's own branch would leave out beside the same keys is no edit (run: speed's `Tail01` Y,
+  thinned from -180 to -164.5 and then from 180 to 195.5, came back at most 0.64 degrees off, every frame the first trip
+  left out within the file's threshold; on TailRun the first kept frame 60, 0.374 degrees up from frame 57, where the
+  file's threshold of 0.390 keeps 61, and the second left 60 out and the top with it, 195.5 degrees at frame 61, on the
+  line from frame 57 to 69, 0.105 past the file's threshold from 57, and it is read with no warning only as near half a
+  turn, below). Where the turned threshold is the wider, a sway it leaves out past the file's is warned of by its size
+  (run: on the R15 resting at 30 degrees with the take on to 195 by frame 10, its sway's keys flattened in the file to a
+  line with every frame keyed: at a level of 90 degrees, -270 a turn back and its threshold 0.54 against 0.18, flattened
+  0.30, 0.35 or 0.50 degrees off, and at 45, 0.63 against 0.09, 0.17 off, each came back as stored with a warning of
+  that size, where allowing two of the file's thresholds, 0.36 and 0.18, would give one only for 0.50; at 140, 0.44
+  against 0.28, 0.28 came back with no warning, 0.29 and 0.43 with one, and 0.44 as a new fit; and at 220, -140 a turn
+  back and 0.28 against 0.44, each first trip keeping a frame of the sway's rise the file's threshold leaves out and the
+  second leaving it out with the sway, 0.44 with none, 0.45 and 0.55 with one, and 0.56 as a new fit; keyed so, at 22
+  levels from 90 to 239 degrees by hundredths of a degree, and rising over 3 to 120 frames at levels from 90 to 242 by
+  half degrees, but for the allowance near half a turn below, a sway came back with no warning at most 0.0057 degrees
+  past the file's own threshold, the unedited level). Decision: within 36 degrees of ±180, where an axis is held only by
+  a thinning in a branch a turn or half a turn from the file's, frames it left out up to 0.2 degrees past the file's own
+  threshold are read with no warning, and only those past it with one, as there the two branches' thresholds are near
+  alike, and a file's two trips from two starts leave frames out past the file's threshold unedited (`Tail01`'s TailRun,
+  above, 0.105 past): so an edit there up to 0.2 degrees past the file's threshold, 0.288 to 0.432 degrees near ±180,
+  that a turned thinning can leave is read as the stored sequence with no warning (run: keyed so, at 150 degrees, 0.42
+  against 0.30 a turn back, a sway flattened 0.41 off came back with no warning and 0.42 as a new fit; at 175, 0.36 with
+  none; at 185, -175 a turn back and 0.35 against 0.37, 0.57, 0.199 past, with none, 0.58 and 0.69 with one, and 0.70 as
+  a new fit; at 200, 0.60 with none and 0.61 with one; and through Blender, the sway flattened in the file and the file
+  exported once on frame 0, its frames left out of the file's curve: at 185, 0.39, 0.50 and 0.54, 0.02 to 0.17 past,
+  came back with none, and 0.60 and 0.68, 0.23 and 0.31 past, with one; at 200, 0.59 with none and 0.62 with one; before
+  a thinning in another branch had to be the file's line there, each came back with none). Known limit: a frame the file
+  leaves out is held in the file's own branch by any value the stored sequence or its thinning there, once or twice,
+  gives that Blender would leave out beside the key before it, so an edit flattening a sway that Blender's thinning then
+  leaves out is read as stored with no warning up to about two of the file's thresholds, turned or not (run: the sway
+  flattened in the file and taken once through Blender on frame 0 came back with no warning up to 0.36 degrees off at a
+  level of 90, threshold 0.18, up to 0.57 at 144, threshold 0.288, and up to 0.70 at 175, threshold 0.35, in a take with
+  no turn; through Blender at 185 as above, 0.61, 0.62, 0.65, 0.66, 0.69 and 0.70 came back with none, the file's own
+  branch holding every frame). It was so before this reader warned of turned thinnings (5b82536 read such a sway as
+  stored up to 0.90 degrees off), and the slack can't simply go, as Blender keeps one of two frames near alike where a
+  thinning of the stored sequence keeps the other; narrowing it is planned as a follow-up. So a file whose trips each
   started its curves in one branch reads with none; Blender makes a file's first take active and writes its takes in
   name order, so two trips on one frame can start them in two (run: on the R15 resting at 30 degrees, the take on to 195
   degrees and back to sway near 0, exported on frame 10 and then on frame 0, came back with its sway the straight line,

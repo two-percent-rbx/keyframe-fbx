@@ -2075,43 +2075,143 @@ fn a_sway_only_a_turned_threshold_leaves_out_is_read_as_stored_with_a_warning() 
 }
 
 #[test]
-fn near_half_a_turn_a_flattened_sway_is_warned_of_only_past_the_file_s_own_threshold() {
+fn a_flattened_sway_near_half_a_turn_is_warned_of_a_fifth_of_a_degree_past_the_file_s_threshold() {
     let _ = log::set_logger(&Capture);
     log::set_max_level(log::LevelFilter::Warn);
-    // At 144 degrees the curve's threshold a turn back, at -216, is half as
-    // wide again as the file's own, 0.432 degrees against 0.288. A sway the
-    // file's own threshold leaves out too, 0.25 or 0.28, is Blender's
-    // thinning in the file's own branch, read as stored with no warning; one
-    // only the turned threshold leaves out, 0.30 or 0.42, is read as stored
-    // with a warning; one neither leaves out, 0.45, is a new fit. Nearer 180
-    // the two near alike: at 175, 0.37 against 0.35, a sway of 0.36 is
-    // warned of, and one of 0.355, within the unedited level of the file's
-    // own threshold, isn't. Past 180, at 185, -175 a turn back, the turned
-    // threshold is the narrower, 0.35 against 0.37, and a sway it leaves out
-    // the file's own leaves out too: 0.36 is read as stored with no warning.
-    // But a trip there keeps a frame of the sway's rise the file's own
-    // threshold leaves out, and a trip after it in the file's branch leaves
-    // that out with the sway, up to two of the turned thresholds: 0.38 to
-    // 0.69 is past the file's own threshold and warned of, and 0.70 is a new
-    // fit. So at 216, -144 a turn back, 0.288 against 0.432: 0.43 is read
-    // with no warning, 0.57 with one, and 0.58 is a new fit.
+    // At 140 degrees the curve's threshold a turn back, at -220, is wider
+    // than the file's own, 0.44 degrees against 0.28. A sway the file's own
+    // threshold leaves out too, 0.28, is Blender's thinning in the file's
+    // own branch, read as stored with no warning; one only the turned
+    // threshold leaves out, 0.29 or 0.43, is read as stored with a warning;
+    // one neither leaves out, 0.44, is a new fit. Within 36 degrees of ±180
+    // frames left out up to 0.2 past the file's threshold are allowed: at
+    // 150, 0.42 against 0.30 a turn back, a sway of 0.41 reads with no
+    // warning, and at 175 one of 0.36. Past 180, at 185, -175 a turn back,
+    // the turned threshold is the narrower, 0.35 against 0.37, but a trip
+    // there keeps a frame of the sway's rise the file's own threshold leaves
+    // out, and a trip after it in the file's branch leaves that out with the
+    // sway, up to two of the turned thresholds: 0.57, 0.199 past the file's
+    // threshold, reads with no warning, 0.58 and 0.69 with one, and 0.70 is
+    // a new fit; at 200, 0.60 with none and 0.61 with one. At 220, -140 a
+    // turn back and 0.28 against 0.44, no further allowance: 0.44 reads with
+    // none, 0.45 and 0.55 with one, and 0.56 is a new fit.
     use CameBack::{Fitted, Stored, Warned};
     assert_flattened_sways(&[
-        (195.0, 144.0, 0.25, Stored),
-        (195.0, 144.0, 0.28, Stored),
-        (195.0, 144.0, 0.30, Warned(0.30)),
-        (195.0, 144.0, 0.42, Warned(0.42)),
-        (195.0, 144.0, 0.45, Fitted),
-        (195.0, 175.0, 0.355, Stored),
-        (195.0, 175.0, 0.36, Warned(0.36)),
+        (195.0, 140.0, 0.28, Stored),
+        (195.0, 140.0, 0.29, Warned(0.29)),
+        (195.0, 140.0, 0.43, Warned(0.43)),
+        (195.0, 140.0, 0.44, Fitted),
+        (195.0, 150.0, 0.30, Stored),
+        (195.0, 150.0, 0.41, Stored),
+        (195.0, 150.0, 0.42, Fitted),
+        (195.0, 175.0, 0.36, Stored),
         (195.0, 185.0, 0.36, Stored),
-        (195.0, 185.0, 0.38, Warned(0.38)),
+        (195.0, 185.0, 0.57, Stored),
+        (195.0, 185.0, 0.58, Warned(0.58)),
         (195.0, 185.0, 0.69, Warned(0.69)),
         (195.0, 185.0, 0.70, Fitted),
-        (195.0, 216.0, 0.43, Stored),
-        (195.0, 216.0, 0.57, Warned(0.57)),
-        (195.0, 216.0, 0.58, Fitted),
+        (195.0, 200.0, 0.60, Stored),
+        (195.0, 200.0, 0.61, Warned(0.61)),
+        (195.0, 220.0, 0.44, Stored),
+        (195.0, 220.0, 0.45, Warned(0.45)),
+        (195.0, 220.0, 0.55, Warned(0.55)),
+        (195.0, 220.0, 0.56, Fitted),
     ]);
+}
+
+/// How the takes of `rows`, each `turn_then_sway_at`'s on to 195 degrees
+/// with its level and sway, all on one `turned_root_rig` of 30 degrees, come
+/// back with each sway's keys, from half a second to a second and a half,
+/// flattened in the file to the straight line between them and the file
+/// then through one of Blender's default exports on frame 0: an edit, and a
+/// trip after it. Through that export unedited, each comes back as stored
+/// with no warning.
+fn flattened_sways_through_blender(rows: &[(f32, f32)]) -> Vec<CameBack> {
+    use super::parts_tests::through_blender_with;
+    let names: Vec<String> = rows
+        .iter()
+        .map(|(level, sway)| format!("TripSway{level}By{}", (sway * 1000.0).round() as i32))
+        .collect();
+    let takes = rows
+        .iter()
+        .zip(&names)
+        .map(|(&(level, sway), name)| turn_then_sway_at(name, 195.0, level, sway))
+        .collect();
+    let (dom, model) = turned_root_rig(30.0, takes);
+    let mut nodes = generic::nodes(&dom, &[model], bundled()).unwrap();
+    let unedited = through_blender_with(&writer::write(&nodes), "");
+    for name in &names {
+        flatten_between(&mut nodes, name, Some(0.5), 1.5);
+    }
+    let edited = through_blender_with(&writer::write(&nodes), "");
+    let before: Vec<usize> = names
+        .iter()
+        .map(|name| thinning_warnings(name).len())
+        .collect();
+    let tree = fbx_to_tree(&unedited, &BTreeMap::new(), "unused").unwrap();
+    let found = differences(&dom, model, tree.dom(), tree.roots()[0]);
+    assert!(found.is_empty(), "unedited:\n{}", found.join("\n"));
+    for (name, before) in names.iter().zip(&before) {
+        let warned = thinning_warnings(name);
+        assert_eq!(warned.len(), *before, "{name}, unedited: {warned:?}");
+    }
+    let tree = fbx_to_tree(&edited, &BTreeMap::new(), "unused").unwrap();
+    names
+        .iter()
+        .zip(before)
+        .map(|(name, before)| {
+            let expected = sequence_named(&dom, model, name)[0];
+            let back = sequence_named(tree.dom(), tree.roots()[0], name)[0];
+            let warned = &thinning_warnings(name)[before..];
+            if !differences(&dom, expected, tree.dom(), back).is_empty() {
+                assert!(warned.is_empty(), "{name}: {warned:?}");
+                return CameBack::Fitted;
+            }
+            match warned {
+                [] => CameBack::Stored,
+                [warning] => {
+                    assert!(warning.contains("LowerTorso's curve about X"), "{warning}");
+                    CameBack::Warned(absorbed_size(warning))
+                }
+                _ => panic!("{name}: {warned:?}"),
+            }
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn a_sway_flattened_near_half_a_turn_through_blender_is_warned_of_a_fifth_of_a_degree_past() {
+    let _ = log::set_logger(&Capture);
+    log::set_max_level(log::LevelFilter::Warn);
+    // Flattened in the file and taken through Blender on frame 0, a sway's
+    // frames are left out of the file's curve, the straight line between
+    // its keys. A thinning a turn back holds such a frame only where it is
+    // that line, and its frames left out past the file's own threshold are
+    // warned of, near half a turn only past a fifth of a degree more: at
+    // 185, its threshold 0.37, a sway of 0.39, 0.50 or 0.54, 0.02 to 0.17
+    // past it, reads as stored with no warning, and one of 0.60 or 0.68,
+    // 0.23 or 0.31 past, with one; at 200, its threshold 0.40, 0.59 with
+    // none and 0.62 with one.
+    use CameBack::{Stored, Warned};
+    let rows = [
+        (185.0, 0.39, Stored),
+        (185.0, 0.50, Stored),
+        (185.0, 0.54, Stored),
+        (185.0, 0.60, Warned(0.60)),
+        (185.0, 0.68, Warned(0.68)),
+        (200.0, 0.59, Stored),
+        (200.0, 0.62, Warned(0.62)),
+    ];
+    let sways: Vec<(f32, f32)> = rows.iter().map(|&(level, sway, _)| (level, sway)).collect();
+    for ((level, sway, wanted), came) in rows.iter().zip(flattened_sways_through_blender(&sways)) {
+        let is_as_wanted = match (wanted, &came) {
+            (Warned(wanted), Warned(size)) => (size - wanted).abs() < 0.01,
+            (Stored, Stored) => true,
+            _ => false,
+        };
+        assert!(is_as_wanted, "{level} {sway}: {came:?}, not {wanted:?}");
+    }
 }
 
 #[test]

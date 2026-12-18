@@ -2127,17 +2127,20 @@ impl Wanted {
     }
 
     /// The values Blender can have held on an axis at a frame: the wanted,
-    /// and the wanted thinned.
+    /// and the wanted thinned, each with whether it is the file's own
+    /// branch's, the wanted or a thinning there (the first branch
+    /// `thinnings` is given, as `euler_branches` gives it first).
     fn candidates(
         &self,
         channel: usize,
         axis: usize,
         frame: usize,
-    ) -> impl Iterator<Item = f64> + Clone {
-        std::iter::once(self.values[frame][channel][axis]).chain(
+    ) -> impl Iterator<Item = (f64, bool)> + Clone {
+        std::iter::once((self.values[frame][channel][axis], true)).chain(
             self.thinned[channel][axis]
                 .iter()
-                .map(move |curve| curve[frame]),
+                .enumerate()
+                .map(move |(at, curve)| (curve[frame], at < 2)),
         )
     }
 
@@ -2146,15 +2149,10 @@ impl Wanted {
     /// the file's own angles any had Blender leave frames out (`past_own`):
     /// 0 where the wanted or a thinning in the file's branch is one, and
     /// infinite where none is.
-    fn least_past_own(&self, axis: usize, frame: usize, holds: impl Fn(f64) -> bool) -> f64 {
-        std::iter::once((self.values[frame][1][axis], 0.0))
-            .chain(
-                self.thinned[1][axis]
-                    .iter()
-                    .zip(&self.past[axis])
-                    .map(|(curve, past)| (curve[frame], past[frame])),
-            )
-            .filter(|&(candidate, _)| holds(candidate))
+    fn least_past_own(&self, axis: usize, frame: usize, holds: impl Fn(f64, bool) -> bool) -> f64 {
+        self.candidates(1, axis, frame)
+            .zip(std::iter::once(0.0).chain(self.past[axis].iter().map(|past| past[frame])))
+            .filter(|&((candidate, is_own), _)| holds(candidate, is_own))
             .map(|(_, past)| past)
             .fold(f64::INFINITY, f64::min)
     }
@@ -2305,13 +2303,13 @@ fn bone_plays(
                         if key_frame == frame {
                             // A key on a line a thinning left, off the value.
                             let sampled = curve.sample(tick);
-                            let is_thinned = candidates.clone().any(|candidate| {
+                            let is_thinned = candidates.clone().any(|(candidate, _)| {
                                 (sampled - candidate).abs() <= noise
                                     && (candidate - value).abs() > noise
                             });
                             if channel == 1 {
                                 let past = if is_thinned {
-                                    wanted.least_past_own(axis, frame, |candidate| {
+                                    wanted.least_past_own(axis, frame, |candidate, _| {
                                         (sampled - candidate).abs() <= noise
                                     })
                                 } else {
@@ -2326,20 +2324,32 @@ fn bone_plays(
                     }
                     Axis::Held(held) => *held,
                 };
+                let there = match curve {
+                    Axis::Curve(curve) => curve.sample(tick),
+                    Axis::Held(held) => *held,
+                };
+                // Where the file leaves the frame out, a value its own
+                // branch's thinning can have held is one Blender would leave
+                // out beside the key before; one a thinning in another
+                // branch held is the file's line there, to the unedited
+                // level, as on a key: that branch's threshold isn't the
+                // file's, and any value within the file's of the key would
+                // hide an edit it left out.
+                let holds = |candidate: f64, is_own: bool| {
+                    if is_own {
+                        is_left_out_by_blender(candidate, key, noise)
+                    } else {
+                        (there - candidate).abs() <= noise
+                    }
+                };
                 if !candidates
                     .clone()
-                    .any(|candidate| is_left_out_by_blender(candidate, key, noise))
+                    .any(|(candidate, is_own)| holds(candidate, is_own))
                 {
                     return false;
                 }
                 if channel == 1 {
-                    let past = wanted.least_past_own(axis, frame, |candidate| {
-                        is_left_out_by_blender(candidate, key, noise)
-                    });
-                    let there = match curve {
-                        Axis::Curve(curve) => curve.sample(tick),
-                        Axis::Held(held) => *held,
-                    };
+                    let past = wanted.least_past_own(axis, frame, holds);
                     offs[axis].note(there, value, past, noise);
                 }
                 values[channel][axis] = value;
@@ -2376,7 +2386,8 @@ struct Off {
     degrees: f64,
     /// Whether at some frame every value Blender can have held there that
     /// gives the curve its value had Blender leave frames out past the
-    /// thresholds of the file's own angles by more than the unedited level
+    /// thresholds of the file's own angles by more than the unedited level,
+    /// or near half a turn by more than `NEAR_HALF_A_TURN_PAST`
     /// (`Wanted::least_past_own`): only a thinning in a branch a turn or half
     /// a turn from the file's gives it, and no thinning in the file's own
     /// branch, once or twice, can. Where the other branch's threshold is the
@@ -2388,12 +2399,29 @@ struct Off {
 }
 
 impl Off {
+    /// How far from ±180, in degrees, an angle is near half a turn, where a
+    /// thinning a turn away can leave out frames past the file's own
+    /// thresholds by up to `NEAR_HALF_A_TURN_PAST` with no warning.
+    const NEAR_HALF_A_TURN: f64 = 36.0;
+    /// How far past the file's own thresholds, in degrees, frames left out
+    /// near half a turn (`NEAR_HALF_A_TURN`) are allowed: there the two
+    /// branches' thresholds are near alike, and speed's `Tail01`, thinned a
+    /// turn away and then in its own branch, is 0.105 past (see
+    /// `docs/mapping.md`).
+    const NEAR_HALF_A_TURN_PAST: f64 = 0.2;
+
     /// Notes the curve at `there` at a frame where the stored sequence has
     /// `value`, `past` as `Wanted::least_past_own` gives it and `noise` the
     /// unedited level.
     fn note(&mut self, there: f64, value: f64, past: f64, noise: f64) {
         self.degrees = self.degrees.max((there - value).abs());
-        self.is_turned |= past > noise;
+        let is_near_half_a_turn = (value.abs() % 360.0 - 180.0).abs() <= Self::NEAR_HALF_A_TURN;
+        self.is_turned |= past
+            > if is_near_half_a_turn {
+                Self::NEAR_HALF_A_TURN_PAST
+            } else {
+                noise
+            };
     }
 }
 

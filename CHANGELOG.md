@@ -282,17 +282,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   0) can't be told from a trip's thinning, and is read as the stored sequence
   with a warning that names the take, the bone, the axis and how far the curve
   is off, wherever that thinning left out a frame the file's own branch would
-  have kept, past the unedited level, as a sway at 90 degrees flattened 0.30
-  degrees off, or at 45 0.17 off, does, within two of the file's thresholds.
-  Past ±180, where the turned threshold is the narrower, a trip there that
-  keeps a frame the file's own threshold leaves out, and a trip after it in
-  the file's branch that leaves that out with the frames beside it, past the
-  file's threshold, warns too (a sway at 185 flattened 0.38 to 0.69 off);
-  speed's `Tail01` warns of none; a file whose trips each started its curves
-  in one branch reads with none (see `docs/mapping.md`). Another take's poses
-  start a turn only within Blender's float32 noise of half a turn from the
-  rest, its stored sequence's where it plays that, so a sway flattened beside
-  a take turning on to 179.9 degrees is a new fit.
+  have kept, past the unedited level, and within 36 degrees of ±180 past 0.2
+  degrees more, as a sway at 90 degrees flattened 0.30 degrees off, or at 45
+  0.17 off, does, within two of the file's thresholds, and so does one at 185
+  flattened 0.60 off and taken through Blender. Past ±180, where the turned
+  threshold is the narrower, a trip there that keeps a frame the file's own
+  threshold leaves out, and a trip after it in the file's branch that leaves
+  that out with the frames beside it, leaves those out past the file's
+  threshold. At a frame the file leaves out, a thinning in another branch
+  holds only where it is the file's line there. Speed's `Tail01`, 0.105
+  degrees past near half a turn, warns of none; a file whose trips each
+  started its curves in one branch reads with none (see `docs/mapping.md`).
+  Another take's poses start a turn only within Blender's float32 noise of
+  half a turn from the rest, its stored sequence's where it plays that, so a
+  sway flattened beside a take turning on to 179.9 degrees is a new fit.
+  Still, at a frame the file leaves out, the file's own branch holds any value
+  its thinning would leave out beside the key before, so a sway flattened and
+  then taken through Blender is read as stored with no warning up to about two
+  of the file's thresholds (0.36 degrees at 90), a known limit (see
+  `docs/mapping.md`).
 - A bone's rest far from the origin, rebuilt by Blender from its head and
   tail in float32, is no edit within the turn that noise allows over its
   length, so a rig exported on frame 10 comes back unposed from a second trip
