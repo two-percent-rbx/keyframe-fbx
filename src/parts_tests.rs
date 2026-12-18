@@ -1847,3 +1847,155 @@ fn an_assembly_in_a_part_under_another_armature_comes_back_through_blender() {
         &fbx_to_tree(&twice, &BTreeMap::new(), "unused").unwrap(),
     );
 }
+
+/// A turn about an axis, 0 for X, 1 for Y and 2 for Z, by degrees.
+fn about(axis: usize, degrees: f64) -> super::math::Mat3 {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    match axis {
+        0 => [[1.0, 0.0, 0.0], [0.0, cos, -sin], [0.0, sin, cos]],
+        1 => [[cos, 0.0, sin], [0.0, 1.0, 0.0], [-sin, 0.0, cos]],
+        _ => [[cos, -sin, 0.0], [sin, cos, 0.0], [0.0, 0.0, 1.0]],
+    }
+}
+
+#[test]
+fn a_turn_near_blender_s_gimbal_lock_allows_its_euler_noise() {
+    use super::{generic::Noise, math};
+    let turn_tolerance = 0.000_005;
+    // Blender's XYZ Euler: Y near 90 degrees is the lock.
+    assert!(generic::euler_noise(&math::IDENTITY) < turn_tolerance);
+    assert!(generic::euler_noise(&about(0, 50.0)) < turn_tolerance);
+    assert_eq!(generic::euler_noise(&about(1, 90.0)), 0.0);
+    let near = math::mul(&about(1, 89.42), &about(0, 30.0));
+    let noise = generic::euler_noise(&near);
+    assert!((0.000_04..0.000_05).contains(&noise), "{noise}");
+    assert_eq!(generic::euler_noise(&about(1, 89.999)), 0.001);
+    // Scaled, as a node's transform may be.
+    let scaled = near.map(|row| [row[0] * 3.0, row[1] * 0.5, row[2]]);
+    assert!((generic::euler_noise(&scaled) - noise).abs() < 1e-12);
+
+    // Turned by 0.000019 radians, as Blender turned cinder's Lava.106: noise
+    // near the lock, an edit away from it.
+    let at = |rotation| math::Frame {
+        rotation,
+        position: [1.0, 2.0, 3.0],
+    };
+    let turned = math::mul(&near, &about(2, 0.000_019_f64.to_degrees()));
+    let near_noise = Noise {
+        turn: noise,
+        ..Noise::default()
+    };
+    assert!(generic::agree_at(&at(near), &at(turned), near_noise));
+    assert!(!generic::agree_at(&at(near), &at(turned), Noise::default()));
+    let far = math::mul(&about(1, 30.0), &about(0, 30.0));
+    let far_turned = math::mul(&far, &about(2, 0.000_019_f64.to_degrees()));
+    let far_noise = Noise {
+        turn: generic::euler_noise(&far),
+        ..Noise::default()
+    };
+    assert!(!generic::agree_at(&at(far), &at(far_turned), far_noise));
+}
+
+/// A part at each turn near Blender's gimbal lock: cinder's Lava.106's, and
+/// each quarter turn, each a little off it about each axis.
+fn gimbal_parts() -> (WeakDom, Ref) {
+    let mut turns: Vec<(String, super::math::Mat3)> = vec![(
+        "Lava".to_owned(),
+        [
+            [-9.8532293e-14, 0.0, -1.0],
+            [0.9999486, -0.0101409955, 4.9240244e-14],
+            [-0.010140996, -0.9999486, 0.0],
+        ],
+    )];
+    for first in [0.0, 90.0, 180.0, 270.0] {
+        for (axis, second) in [
+            (1, 0.0),
+            (1, 90.0),
+            (1, 180.0),
+            (1, 270.0),
+            (2, 90.0),
+            (2, 270.0),
+        ] {
+            for (off_axis, off) in [
+                (0, 0.0),
+                (0, 0.01),
+                (0, 0.58),
+                (1, 0.58),
+                (2, 0.01),
+                (2, 0.58),
+                (2, 3.0),
+            ] {
+                let turn = super::math::mul(
+                    &super::math::mul(&about(0, first), &about(axis, second)),
+                    &about(off_axis, off),
+                );
+                turns.push((
+                    format!("Turn {first} {axis}:{second} {off_axis}:{off}"),
+                    turn,
+                ));
+            }
+        }
+    }
+    turns.push(("Edited".to_owned(), about(1, 35.0)));
+    let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+    let model = dom.insert(
+        dom.root_ref(),
+        InstanceBuilder::new("Model").with_name("Turns"),
+    );
+    for (at, (name, turn)) in turns.into_iter().enumerate() {
+        let row = |row: usize| {
+            Vector3::new(
+                turn[row][0] as f32,
+                turn[row][1] as f32,
+                turn[row][2] as f32,
+            )
+        };
+        dom.insert(
+            model,
+            part(
+                "Part",
+                &name,
+                CFrame::new(
+                    Vector3::new(at as f32 * 3.0, 1.0, -2.0),
+                    Matrix3::new(row(0), row(1), row(2)),
+                ),
+            )
+            .with_property("Size", Vector3::new(1.0, 0.2, 0.6)),
+        );
+    }
+    as_read(&dom, model)
+}
+
+const TURN_TWO: &str = r#"
+bpy.data.objects["Edited"].rotation_euler.z += 0.0001
+bpy.data.objects["Lava"].rotation_euler.x += 0.001
+bpy.context.view_layer.update()
+"#;
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn a_part_near_gimbal_lock_comes_back_unturned_through_blender_and_an_edit_is_seen() {
+    let (dom, model) = gimbal_parts();
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    assert_same(
+        &dom,
+        model,
+        &fbx_to_tree(&through_blender(&fbx), &BTreeMap::new(), "unused").unwrap(),
+    );
+    let tree = fbx_to_tree(
+        &through_blender_with(&fbx, TURN_TWO),
+        &BTreeMap::new(),
+        "unused",
+    )
+    .unwrap();
+    let found = differences(&dom, model, tree.dom(), tree.roots()[0]);
+    let turned: Vec<&str> = found
+        .iter()
+        .map(|line| line.split(':').next().unwrap())
+        .collect();
+    assert_eq!(
+        turned,
+        ["/Turns/Edited.CFrame", "/Turns/Lava.CFrame"],
+        "{found:#?}"
+    );
+}

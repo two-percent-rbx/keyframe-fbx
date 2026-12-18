@@ -22,7 +22,7 @@ use rbx_dom_weak::{
     },
 };
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     path::PathBuf,
 };
 
@@ -1027,36 +1027,11 @@ fn a_union_comes_back_as_it_was_through_blender() {
 #[test]
 #[ignore = "needs Blender 5.3 and RBX_FBX_FORMS"]
 fn each_form_s_unions_come_back_through_blender() {
-    let through = |dom: &WeakDom, root: Ref| {
-        let fbx = tree_to_fbx(dom, &[root], &Assets::new()).unwrap();
-        let tree = fbx_to_tree(&through_blender(&fbx), &BTreeMap::new(), "unused").unwrap();
-        without_take_ids(differences(dom, root, tree.dom(), tree.roots()[0]))
-    };
-    let database = bundled();
     for name in FORMS {
         let (dom, root) = form(name);
-        // What differs with the unions taken out isn't theirs: cinder's
-        // Lava parts turn a little in Blender with or without them.
-        let (mut without, without_root) = form(name);
-        let unions: Vec<Ref> = without
-            .descendants()
-            .filter(|instance| unions::is_union(database, &instance.class))
-            .map(|instance| instance.referent())
-            .collect();
-        for union in unions {
-            if without.get_by_ref(union).is_some() {
-                without.destroy(union);
-            }
-        }
-        let before: HashSet<String> = through(&without, without_root).into_iter().collect();
-        let found: Vec<String> = through(&dom, root)
-            .into_iter()
-            .filter(|line| !before.contains(line))
-            .collect();
-        println!(
-            "{name}: {} differ with the unions taken out too",
-            before.len()
-        );
+        let fbx = tree_to_fbx(&dom, &[root], &Assets::new()).unwrap();
+        let tree = fbx_to_tree(&through_blender(&fbx), &BTreeMap::new(), "unused").unwrap();
+        let found = without_take_ids(differences(&dom, root, tree.dom(), tree.roots()[0]));
         assert!(found.is_empty(), "{name}:\n{}", found.join("\n"));
     }
 }

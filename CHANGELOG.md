@@ -215,6 +215,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A part turned near Blender's gimbal lock (a quarter turn about one axis
+  and a little about another) comes back with its stored `CFrame` through
+  Blender: the reader allows the noise of Blender's float32 XYZ Euler
+  angles there, up to 0.001 radians, before it takes a turn as an edit.
 - The delivery test that checks the API key is never logged keeps only the
   records of its own thread, as the logger is global and the tests run in
   parallel.

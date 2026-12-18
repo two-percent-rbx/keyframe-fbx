@@ -150,11 +150,14 @@ fn own_axes(kind: &native::Kind) -> Mat3 {
 /// places of the FBX ancestors it was worked out through, as a place under
 /// one far from the origin is as noisy as that one's, even near the origin
 /// itself, and whether a bone is among them, as Blender rebuilds a bone from
-/// its head, tail and roll in float32.
+/// its head, tail and roll in float32; and how far its turn may be off, in
+/// radians, past `TURN_TOLERANCE`, from the turns of those ancestors and its
+/// own near Blender's gimbal lock (see [`euler_noise`]).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Noise {
     pub scale: f64,
     pub is_through_bone: bool,
+    pub turn: f64,
 }
 
 impl Noise {
@@ -163,8 +166,36 @@ impl Noise {
         Noise {
             scale: self.scale.max(other.scale),
             is_through_bone: self.is_through_bone || other.is_through_bone,
+            turn: self.turn.max(other.turn),
         }
     }
+}
+
+/// Within how many radians two turns are one, away from gimbal lock.
+const TURN_TOLERANCE: f64 = 0.000_005;
+
+/// The most [`euler_noise`] allows: a turn edited by less than this near
+/// gimbal lock is taken as noise.
+const EULER_NOISE_LIMIT: f64 = 0.001;
+
+/// How far, in radians, a node's turn may come back off through Blender,
+/// which holds an object's turn as XYZ Euler angles in float32: near gimbal
+/// lock, where its Y angle nears ±90 degrees and the cosine of it, `cy`, nears
+/// 0, the X and Z angles it works out lose precision as float32's step over
+/// `cy` (measured up to 1.6 steps over `cy`; four are allowed), up to
+/// `EULER_NOISE_LIMIT`. Blender takes a `cy` under 16 steps as the lock
+/// itself, whose angles keep their precision (`docs/mapping.md`, Conflicts).
+pub fn euler_noise(local: &Mat3) -> f64 {
+    let step = f64::from(f32::EPSILON);
+    let length = math::length(&[local[0][0], local[1][0], local[2][0]]);
+    if length <= 0.0 {
+        return 0.0;
+    }
+    let cy = (local[0][0] * local[0][0] + local[1][0] * local[1][0]).sqrt() / length;
+    if cy < 16.0 * step {
+        return 0.0;
+    }
+    (4.0 * step / cy).min(EULER_NOISE_LIMIT)
 }
 
 /// The least distance in studs within which two coordinates are one, however
@@ -197,8 +228,9 @@ pub fn agree_near(a: f64, b: f64, noise: Noise) -> bool {
     (a - b).abs() <= (steps * f64::from(largest.next_up() - largest)).max(NOISE_FLOOR)
 }
 
-/// Whether two places' turns are one, within 0.000005 radians.
-fn is_same_turn(a: &Frame, b: &Frame) -> bool {
+/// Whether two places' turns are one, within `TURN_TOLERANCE`, or the turn
+/// noise where that is more.
+fn is_same_turn(a: &Frame, b: &Frame, noise: Noise) -> bool {
     let turn = math::mul(&math::transpose(&a.rotation), &b.rotation);
     let sine = math::length(&[
         turn[2][1] - turn[1][2],
@@ -206,19 +238,19 @@ fn is_same_turn(a: &Frame, b: &Frame) -> bool {
         turn[1][0] - turn[0][1],
     ]) / 2.0;
     let cosine = (turn[0][0] + turn[1][1] + turn[2][2] - 1.0) / 2.0;
-    sine.atan2(cosine).abs() <= 0.000_005
+    sine.atan2(cosine).abs() <= TURN_TOLERANCE.max(noise.turn)
 }
 
 /// Whether two places are one within float32 noise: each coordinate within
-/// `coordinate_tolerance` and their turns within 0.000005 radians
-/// (`docs/mapping.md`, Conflicts).
+/// `coordinate_tolerance` and their turns within `TURN_TOLERANCE`, or the
+/// noise's turn near gimbal lock (`docs/mapping.md`, Conflicts).
 pub fn agree_at(a: &Frame, b: &Frame, noise: Noise) -> bool {
     let tolerance = coordinate_tolerance(a, b, noise);
     a.position
         .iter()
         .zip(&b.position)
         .all(|(a, b)| (a - b).abs() <= tolerance)
-        && is_same_turn(a, b)
+        && is_same_turn(a, b, noise)
 }
 
 /// A place read from the FBX as a `CFrame`, where it disagrees with the
@@ -244,7 +276,7 @@ pub fn merged_cframe(generic: Option<&CFrame>, native: &Frame, noise: Noise) -> 
             pick(1, stored.position.y, read.position.y),
             pick(2, stored.position.z, read.position.z),
         ),
-        if is_same_turn(&generic, native) {
+        if is_same_turn(&generic, native, noise) {
             stored.orientation
         } else {
             read.orientation
@@ -2359,6 +2391,9 @@ pub fn read(
                     largest.max(value.abs())
                 }),
             is_through_bone: above[index].is_through_bone || objects[index].kind == Kind::Bone,
+            turn: above[index]
+                .turn
+                .max(euler_noise(&objects[index].local.linear)),
         };
     }
     let is_instance = |index: usize| infos[index].class.is_some();

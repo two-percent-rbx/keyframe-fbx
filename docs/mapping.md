@@ -1866,7 +1866,8 @@ coordinate of the two places and of the places of the FBX ancestors it was worke
 from the origin is as noisy as that one, even where it is near the origin itself), or sixteen steps where a bone is
 among those ancestors (Blender rebuilds a bone from its head, tail and roll in float32: a jointed part 6.6 studs out
 came back 2.5e-6 studs off its joint, about five steps, run in slice 2), and never less than 0.00001 studs; a turn
-within 0.000005 radians (the exact level of [`conversion.md`](conversion.md), Thinning keys), and any other number
+within 0.000005 radians (the exact level of [`conversion.md`](conversion.md), Thinning keys), or more near Blender's
+gimbal lock (below), and any other number
 within four float32 steps of the larger of the two, and never less than 0.00001 either. Where they agree the generic
 value is written, so a tree that only passed through Blender comes back with the values it had, not Blender's float
 noise. A value of several parts is decided part by part: each coordinate of a place's position, its turn, each axis of
@@ -1884,7 +1885,20 @@ size within 0.00001 studs of its generic value agrees whatever its size. The fig
 trip moved a frame by (see Animations, and [`conversion.md`](conversion.md), `to-fbx` measured), above the 0.0000025
 studs of a jointed part 6.6 studs out and the sixteen steps allowed under a bone at that size (about 0.0000076), and a
 fifth of the unedited level of animations (0.00005 studs), so an edit Blender shows, a thousandth of a stud or more,
-still wins. Turns have no such problem: their 0.000005 radians is a fixed angle, not a multiple of a step. Nothing else
+still wins. Turns have no such problem at the origin: their 0.000005 radians is a fixed angle, not a multiple of a step.
+
+**Gimbal lock.** Blender holds an object's turn as XYZ Euler angles in float32, and near gimbal lock, where the Y angle
+nears ±90 degrees and its cosine `cy` (the length of the node's local X column's first two elements over its whole)
+nears 0, the X and Z angles it works out from a matrix lose precision as a float32 step over `cy`: cinder's `Lava.106`,
+a quarter turn and 0.58 degrees off it (`cy` 0.0101), came back turned 0.000019 radians, and parts a hundredth of a
+degree off a quarter turn (`cy` 0.00017) 0.0008 radians (run: every quarter turn of a part, off it by 0, 0.01, 0.58
+and 3 degrees about each axis, measured up to 1.6 steps over `cy`). Decision: a turn agrees within four float32 steps
+over `cy` of the node's own FBX turn or any of its FBX ancestors', where that is more than 0.000005 radians, and never
+more than 0.001 radians, so an edit near the lock that is smaller than that is taken as noise, and a node with a `cy`
+under that comes back turned by Blender's noise. A `cy` under 16 steps is the lock itself, where Blender works the
+angles out another way and keeps them (a plain quarter turn came back within 0.0000006 radians), and allows nothing
+more. It holds for every place compared so: a part's `CFrame`, an `Attachment`'s or `Bone`'s, a joint's `C0` and `C1`,
+and a `Model`'s pivot. Nothing else
 scales a tolerance by a value: Conflicts' other numbers are fixed (`compare`'s 0.001 studs, 0.1 degrees and 0.000001,
 the clip levels), the mesh hash is of the float32 values themselves with no tolerance (an axis with no extent is left
 at 0 in it), and the check that a transform is the one written (`SAME_TRANSFORM`) is 0.0001 of the larger of the value

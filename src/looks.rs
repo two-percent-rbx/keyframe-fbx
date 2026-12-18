@@ -1240,6 +1240,7 @@ fn read_ribbon(
             .flatten()
             .fold(0.0f64, |largest, value| largest.max(value.abs())),
         is_through_bone: false,
+        turn: 0.0,
     };
     let width = |first: usize, second: usize| -> Option<f64> {
         let across = math::sub(points.get(&second)?, points.get(&first)?);
