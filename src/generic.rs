@@ -1001,17 +1001,7 @@ pub fn nodes_with_assets(
                                 if let Some(skin) = skin_of.get(&node) {
                                     let (_, points) =
                                         native::file_geometry_with_points(&file, size);
-                                    customs.extend(skin_customs(&layout, skin, &file, &points));
-                                    let off = skins_off_their_joints(&layout, skin, &file);
-                                    if !off.is_empty() {
-                                        warn!(
-                                            "{path}'s mesh ({uri}) has the bones {} off the \
-                                             joints they are named after: their clusters bind \
-                                             at the joints, as an animation poses them there, \
-                                             and their records are kept as they were",
-                                            off.join(", ")
-                                        );
-                                    }
+                                    customs.extend(skin_customs(&file, skin, &points));
                                 } else if file.is_skinned {
                                     let why = if file.skin.is_some() {
                                         "a weld holds it, and a skin hangs from an armature"
@@ -1675,51 +1665,18 @@ pub fn nodes_with_assets(
     ))
 }
 
-/// The names of a skin's bones that are on a joint's or a root's bone and
-/// whose records are more than float32 noise from it.
-fn skins_off_their_joints(
-    layout: &native::Layout,
-    skin: &native::SkinLayout,
-    file: &mesh_file::Mesh,
-) -> Vec<String> {
-    let file_skin = file
-        .skin
-        .as_ref()
-        .expect("a skinned part's file has its skin");
-    let part_world = layout.nodes[skin.part].world;
-    let mut off = Vec::new();
-    for (at, &bone) in skin.bones.iter().enumerate() {
-        if skin.is_linked[at] {
-            continue;
-        }
-        let joint = part_world.inverse().mul(&layout.nodes[bone].world);
-        let scale = joint
-            .position
-            .iter()
-            .chain(&skin.records[at].position)
-            .fold(0.0f64, |largest, value| largest.max(value.abs()));
-        if !skins::is_same_record(&skin.records[at], &joint, scale) {
-            off.push(file_skin.bones[at].name.clone());
-        }
-    }
-    off
-}
-
 /// A skinned part's mesh's `roblox_skin` and `roblox_skin_hash`: its file's
-/// bones, each record, and each bind its cluster has elsewhere, in the
-/// part's space, and the hash of the weights of
+/// bones, each record in the part's space, and the hash of the weights of
 /// the geometry's points, each the file's vertex of `points`.
 fn skin_customs(
-    layout: &native::Layout,
-    skin: &native::SkinLayout,
     file: &mesh_file::Mesh,
+    skin: &native::SkinLayout,
     points: &[u32],
 ) -> Vec<(String, Custom)> {
     let file_skin = file
         .skin
         .as_ref()
         .expect("a skinned part's file has its skin");
-    let part_world = layout.nodes[skin.part].world;
     let stored: Vec<skins::Stored> = file_skin
         .bones
         .iter()
@@ -1730,14 +1687,6 @@ fn skin_customs(
             for axis in 0..3 {
                 record[9 + axis] = skin.records[at].position[axis] as f32;
             }
-            // Where the cluster binds elsewhere, its bind in the part's space.
-            let bind = (!skin.is_linked[at]).then(|| {
-                native::record_values(
-                    &part_world
-                        .inverse()
-                        .mul(&layout.nodes[skin.bones[at]].world),
-                )
-            });
             skins::Stored {
                 name: bone.name.clone(),
                 parent: bone
@@ -1745,8 +1694,8 @@ fn skin_customs(
                     .map(|parent| file_skin.bones[usize::from(parent)].name.clone())
                     .unwrap_or_default(),
                 cull_distance: bone.cull_distance,
+                is_linked: skin.is_linked[at],
                 record,
-                bind,
             }
         })
         .collect();
@@ -2809,7 +2758,7 @@ pub fn read(
             let name = bone_name(cluster.bone);
             if let Some(record) = stored
                 .iter()
-                .find(|record| record.bind.is_none() && record.name == name)
+                .find(|record| record.is_linked && record.name == name)
                 && skins::is_same_record(
                     &skins::stored_frame(&record.record),
                     &mesh.frame.inverse().mul(bind),

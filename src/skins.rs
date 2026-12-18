@@ -29,28 +29,25 @@ pub struct Stored {
     /// Its parent's name, empty for none.
     pub parent: String,
     pub cull_distance: f32,
+    /// Whether its cluster's `TransformLink` is its record.
+    pub is_linked: bool,
     /// Its frame at bind in the part's space at its `Size`, as a `CFrame`'s
     /// components.
     pub record: [f32; 12],
-    /// Where its cluster's `TransformLink` isn't its record, as for a
-    /// joint's bone, that link in the part's space, as a `CFrame`'s
-    /// components; `None` where it is.
-    pub bind: Option<[f32; 12]>,
 }
 
 /// `roblox_skin`: each bone an item of its name, its parent's name, its
-/// cull distance, `1` where its cluster's link is its record, else `0`, its
-/// record's twelve components and, after a `0`, its link's twelve.
+/// cull distance, `1` where its cluster's link is its record, and its
+/// record's twelve components.
 pub fn write_stored(stored: &[Stored]) -> String {
     encoding::write_items(stored.iter().map(|bone| {
         let mut fields = vec![
             bone.name.clone(),
             bone.parent.clone(),
             bone.cull_distance.to_string(),
-            if bone.bind.is_none() { "1" } else { "0" }.to_owned(),
+            if bone.is_linked { "1" } else { "0" }.to_owned(),
         ];
         fields.extend(bone.record.iter().map(f32::to_string));
-        fields.extend(bone.bind.iter().flatten().map(f32::to_string));
         fields
     }))
 }
@@ -66,25 +63,19 @@ pub fn read_stored(text: &str) -> Option<Vec<Stored>> {
             let [name, parent, cull, linked, values @ ..] = &fields[..] else {
                 return None;
             };
-            let is_linked = linked == "1";
-            if values.len() != if is_linked { 12 } else { 24 } {
+            if values.len() != 12 {
                 return None;
             }
-            let mut numbers = [0.0f32; 24];
-            for (value, text) in numbers.iter_mut().zip(values) {
+            let mut record = [0.0f32; 12];
+            for (value, text) in record.iter_mut().zip(values) {
                 *value = text.parse().ok()?;
             }
-            let (record, bind) = numbers.split_at(12);
             Some(Stored {
                 name: name.clone(),
                 parent: parent.clone(),
                 cull_distance: cull.parse().ok()?,
-                record: record.try_into().ok()?,
-                bind: if is_linked {
-                    None
-                } else {
-                    Some(bind.try_into().ok()?)
-                },
+                is_linked: linked == "1",
+                record,
             })
         })
         .collect()
@@ -356,8 +347,8 @@ pub fn stored_frame(record: &[f32; 12]) -> Frame {
 /// The skinned mesh file of a part's mesh and its clusters: a bone for each
 /// bone `roblox_skin` names that still has a cluster, then each other bone
 /// whose cluster moves a point; each record the stored one where it holds,
-/// else its cluster's bind in the part's space, or for a record whose
-/// cluster binds elsewhere, moved as that bind moved.
+/// else its cluster's bind in the part's space; a record whose cluster binds
+/// elsewhere (a joint's bone) is always the stored one.
 pub fn read(skin: &ReadSkin) -> ReadOut {
     let point_count = skin
         .points
@@ -421,31 +412,19 @@ pub fn read(skin: &ReadSkin) -> ReadOut {
                 })
                 .filter(|&parent| list[usize::from(parent)].0 != *name);
             let bound = skin.frame.inverse().mul(&cluster.link);
-            // A record whose cluster binds elsewhere keeps its place against
-            // that bind, so it moves where the bind moved.
-            let (is_kept, moved) = match stored {
-                Some(Stored {
-                    bind: Some(bind),
-                    record,
-                    ..
-                }) => {
-                    let bind = stored_frame(bind);
-                    (
-                        is_same_record(&bind, &bound, skin.scale),
-                        bound.mul(&bind.inverse()).mul(&stored_frame(record)),
-                    )
-                }
-                Some(stored) => (
-                    is_same_record(&stored_frame(&stored.record), &bound, skin.scale),
-                    bound,
-                ),
-                None => (false, bound),
-            };
+            // Roblox bends a part-named bone's vertices by its part's `CFrame`,
+            // not its record, so a record whose cluster binds at a joint's
+            // bone stays as stored where the joint's pivot moves.
             let record = match stored {
-                Some(stored) if is_kept => stored.record,
+                Some(stored) if !stored.is_linked => stored.record,
+                Some(stored)
+                    if is_same_record(&stored_frame(&stored.record), &bound, skin.scale) =>
+                {
+                    stored.record
+                }
                 _ => {
                     is_unchanged = false;
-                    super::native::record_values(&moved)
+                    super::native::record_values(&bound)
                 }
             };
             super::mesh_file::Bone {

@@ -725,8 +725,8 @@ fn a_bone_moved_comes_back_moved_with_its_record() {
 
 /// That the skinned body came back with its waist's bone `rise` studs up,
 /// as a move in edit mode leaves it: the waist's `C0` and `C1` both moved
-/// with the bone, every part and `Bone` where it was, and each skin's
-/// record of the upper torso moved with its bind, the others as they were.
+/// with the bone, every part and `Bone` where it was, and each skin's file
+/// as it was.
 fn assert_waist_raised(dom: &WeakDom, model: Ref, assets: &Assets, tree: Tree, rise: f64) {
     let root = tree.roots()[0];
     let waist = ["UpperTorso", "Waist"];
@@ -759,35 +759,9 @@ fn assert_waist_raised(dom: &WeakDom, model: Ref, assets: &Assets, tree: Tree, r
             "{path:?}"
         );
     }
-    for (name, given) in [
-        ("LowerTorso", lower_torso_mesh()),
-        ("UpperTorso", upper_torso_mesh()),
-    ] {
-        let file = tree
-            .files()
-            .iter()
-            .find(|file| tree.dom().get_by_ref(file.instance).unwrap().name == name)
-            .unwrap();
-        let skin = mesh_file::read(&file.bytes).unwrap().skin.unwrap();
-        let given = mesh_file::read(&given).unwrap();
-        let space = super::native::file_space(&given, size_of(dom, model, name).map(|v| v as f32));
-        for (bone, was) in skin.bones.iter().zip(&given.skin.as_ref().unwrap().bones) {
-            assert_eq!(bone.name, was.name);
-            let record = super::native::record_frame(&was.cframe, &space);
-            let lift = if bone.name == "UpperTorso" { rise } else { 0.0 };
-            for axis in 0..3 {
-                let moved = if axis == 1 { lift } else { 0.0 };
-                assert!(
-                    (f64::from(bone.cframe[9 + axis]) - record.position[axis] - moved).abs() < 1e-4,
-                    "{name}'s {}: {:?} {:?}",
-                    bone.name,
-                    bone.cframe,
-                    record.position
-                );
-            }
-        }
-    }
-    assert_skins(dom, model, assets, tree, &["LowerTorso", "UpperTorso"], &[]);
+    // Roblox bends a part-named bone by its part's CFrame, so the joint's
+    // pivot moving leaves every record, and so both files, as they were.
+    assert_skins(dom, model, assets, tree, &[], &["UpperTorso"]);
 }
 
 #[test]
