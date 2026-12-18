@@ -1583,8 +1583,11 @@ fn is_left_out_by_blender(value: f64, key: f64, noise: f64) -> bool {
 /// default `bake_anim_simplify_factor` of 1 and its importer reads it back:
 /// the frames `fbx_utils.py`'s `simplify` keeps, the first and the last,
 /// and a straight line between them. A frame is kept where it differs from
-/// the frame beside it, or from the frame kept last before it.
-fn blender_thinned(values: &[f64]) -> Vec<f64> {
+/// the frame beside it, or from the frame kept last before it (the first
+/// where none is), unless it equals the frame before. Blender keeps the
+/// first and the last only on a curve it keys elsewhere; one it keys
+/// nowhere it leaves out, each frame within its threshold of the first.
+pub fn blender_thinned(values: &[f64]) -> Vec<f64> {
     let count = values.len();
     let mut is_kept = vec![false; count];
     for frame in 1..count {
@@ -1623,16 +1626,57 @@ fn blender_thinned(values: &[f64]) -> Vec<f64> {
     thinned
 }
 
-/// The turns, in degrees, by which Blender's Euler angles for an axis can
-/// differ from the ones read here and stand for the same turn: its Euler
-/// angles are of another branch on another trip (-165 on one, 195 on the
-/// next), and Blender's thinning is relative to the angle's size.
-const EULER_BRANCHES: [f64; 5] = [0.0, -180.0, 180.0, -360.0, 360.0];
+/// The turns, in degrees, by which the Euler angles an earlier trip through
+/// Blender gave an axis's curve, `curve` as the file's angles give it, can
+/// differ from the file's, so that its thinning was of angles of another
+/// size: none, and a whole turn back where the curve reaches 180 degrees
+/// (within `noise`) or on where it reaches -180. Blender's exporter starts
+/// an axis's curve at its Euler angle, within half a turn, made compatible
+/// with the scene's pose, and keeps each frame compatible with the one
+/// before, so a curve gets past ±180 through it, and another trip can have
+/// started it on the other side: speed's `Tail01`, its Y angle 179.8 to
+/// 195.5 degrees in a file and -180.2 to -164.5 in the one before. A curve
+/// that doesn't reach ±180 is taken in its own branch only: another trip
+/// has it a turn away only where Blender started it compatible with a pose
+/// across ±180 from it, and that reads as an edit, fitted again, never as
+/// dropped. Turned, its angles would have Blender's threshold, a thousandth
+/// of their size, of angles near 360 degrees: 0.72 degrees in place of a
+/// ten-thousandth near 0, and an edit that size would read as thinned.
+pub fn euler_branches(curve: &[f64], noise: f64) -> Vec<f64> {
+    const HALF_TURN: f64 = 180.0;
+    let mut branches = vec![0.0];
+    if curve.iter().any(|&angle| angle >= HALF_TURN - noise) {
+        branches.push(-2.0 * HALF_TURN);
+    }
+    if curve.iter().any(|&angle| angle <= noise - HALF_TURN) {
+        branches.push(2.0 * HALF_TURN);
+    }
+    branches
+}
+
+/// An axis's curve as one and two of Blender's default exports thin it
+/// (`blender_thinned`): the first in each of `branches`, turns of the
+/// curve's angles (`euler_branches`), and the second in the file's.
+pub fn thinnings(curve: &[f64], branches: &[f64]) -> Vec<Vec<f64>> {
+    branches
+        .iter()
+        .flat_map(|&branch| {
+            let shifted: Vec<f64> = curve.iter().map(|value| value + branch).collect();
+            let once: Vec<f64> = blender_thinned(&shifted)
+                .into_iter()
+                .map(|value| value - branch)
+                .collect();
+            let twice = blender_thinned(&once);
+            [once, twice]
+        })
+        .collect()
+}
 
 /// What a bone's `Lcl` curves would hold at each frame, frame 0 its rest,
 /// if they played `expected`, each axis as it is and as one and two of
-/// Blender's default exports thin it (`blender_thinned`): the first in any
-/// branch of its Euler angles, the second in the file's.
+/// Blender's default exports thin it (`thinnings`): the first in the file's
+/// branch of its Euler angles or one `euler_branches` allows, the second in
+/// the file's.
 struct Wanted {
     /// By frame, then translation and rotation.
     values: Vec<[Vec3; 2]>,
@@ -1642,7 +1686,14 @@ struct Wanted {
 }
 
 impl Wanted {
-    fn new(sampler: &Sampler, bone: usize, expected: &dyn Fn(usize) -> (Vec3, Quat)) -> Self {
+    /// `angle_noise` is how far, in degrees, a rotation axis may be from a
+    /// value Blender held.
+    fn new(
+        sampler: &Sampler,
+        bone: usize,
+        expected: &dyn Fn(usize) -> (Vec3, Quat),
+        angle_noise: f64,
+    ) -> Self {
         let scene_bone = &sampler.scene.bones[bone];
         let rest_rotation = local_matrix(scene_bone, &scene_bone.rotation.value);
         let values: Vec<[Vec3; 2]> =
@@ -1661,25 +1712,14 @@ impl Wanted {
                 }))
                 .collect();
         let thinned = [0, 1].map(|channel| {
-            let branches: &[f64] = if channel == 0 {
-                &[0.0]
-            } else {
-                &EULER_BRANCHES
-            };
             [0, 1, 2].map(|axis| {
                 let curve: Vec<f64> = values.iter().map(|value| value[channel][axis]).collect();
-                branches
-                    .iter()
-                    .flat_map(|&branch| {
-                        let shifted: Vec<f64> = curve.iter().map(|value| value + branch).collect();
-                        let once: Vec<f64> = blender_thinned(&shifted)
-                            .into_iter()
-                            .map(|value| value - branch)
-                            .collect();
-                        let twice = blender_thinned(&once);
-                        [once, twice]
-                    })
-                    .collect()
+                let branches = if channel == 0 {
+                    vec![0.0]
+                } else {
+                    euler_branches(&curve, angle_noise)
+                };
+                thinnings(&curve, &branches)
             })
         });
         Self { values, thinned }
@@ -1746,7 +1786,7 @@ fn bone_plays(
         if !can_be_left_out {
             return false;
         }
-        let wanted = wanted.get_or_insert_with(|| Wanted::new(sampler, bone, expected));
+        let wanted = wanted.get_or_insert_with(|| Wanted::new(sampler, bone, expected, noises[1]));
         let frame = sample + 1;
         let tick = frame_tick(frame, fps) as f64;
         let mut values = [[0.0; 3]; 2];
