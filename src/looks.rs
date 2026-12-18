@@ -1187,17 +1187,35 @@ fn read_primitive(
     let sized: [f32; 3] =
         std::array::from_fn(|axis| (size[axis] * scale[axis] as f32).abs().max(0.001));
     let filled = cards::primitive_bounds(shape, is_along_y, sized);
+    let round = cards::primitive_round_axes(shape, is_along_y);
+    let is_off =
+        |axis: usize| !generic::agree_near(mesh.size[axis], f64::from(filled[axis]), noise);
+    // The axes a shape is round across are one: where any of them was
+    // edited, each is the bounds', so the diameter drawn is the smaller
+    // side Blender showed.
+    let is_round_edited = round.iter().any(|&axis| is_off(axis));
+    if is_round_edited {
+        let smallest = round
+            .iter()
+            .map(|&axis| mesh.size[axis])
+            .fold(f64::INFINITY, f64::min);
+        if round
+            .iter()
+            .any(|&axis| !generic::agree_near(mesh.size[axis], smallest, noise))
+        {
+            log::warn!(
+                "{}'s sides it is round across were edited to different sizes, and it is drawn \
+                 round at the smaller",
+                instance.name
+            );
+        }
+    }
     for axis in 0..3 {
         let native_size = mesh.size[axis];
-        let expected = f64::from(filled[axis]);
-        if !generic::agree_near(native_size, expected, noise) {
-            // A round shape's side is the smaller one, so the part's scales
-            // with it.
-            new_scale[axis] = if filled[axis] == sized[axis] {
-                (native_size / f64::from(size[axis])).copysign(scale[axis])
-            } else {
-                (scale[axis].abs() * native_size / expected).copysign(scale[axis])
-            };
+        let is_kept = !is_off(axis)
+            && (!is_round_edited || !round.contains(&axis) || filled[axis] == sized[axis]);
+        if !is_kept {
+            new_scale[axis] = (native_size / f64::from(size[axis])).copysign(scale[axis]);
         }
         if !generic::agree_near(moved[axis], 0.0, noise) {
             new_offset[axis] = offset[axis] + moved[axis];

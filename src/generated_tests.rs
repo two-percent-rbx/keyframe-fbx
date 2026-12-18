@@ -290,16 +290,27 @@ fn round_parts_and_primitives_come_back_the_same() {
 }
 
 #[test]
-fn a_round_part_scaled_in_blender_keeps_the_sides_it_isn_t_round_across() {
+fn a_round_part_scaled_in_blender_comes_back_as_the_sides_blender_showed() {
+    let _ = log::set_logger(&Capture);
+    log::set_max_level(log::LevelFilter::Warn);
     let (dom, model) = off_round();
     let mut nodes = super::generic::nodes(&dom, &[model], super::tree_tests::bundled()).unwrap();
-    // Blender's X is Roblox's, the ball's 2 by 2 by 2 now 4 by 2 by 2.
+    // The ball is drawn 2 by 2 by 2, and scaled on Blender's X, Roblox's,
+    // 4 by 2 by 2: it comes back so, not with the 4 and 3 of its `Size`.
     set(
         model_named(&mut nodes, "Ball"),
         "Lcl Scaling",
         &[Value::F64(2.0), Value::F64(1.0), Value::F64(1.0)],
     );
-    // The tube is 2 across (its X and Z, the smaller of 2 and 3) and 4 along.
+    // The pipe is drawn 6 long and 2 across, and scaled on Blender's Y,
+    // Roblox's Z, by 1.5: 6 by 2 by 3.
+    set(
+        model_named(&mut nodes, "Pipe"),
+        "Lcl Scaling",
+        &[Value::F64(1.0), Value::F64(1.5), Value::F64(1.0)],
+    );
+    // The tube is drawn 2 across (its X and Z, the smaller of 2 and 3) and
+    // 4 along, and scaled on X by 2: 4 by 4 by 2.
     set(
         model_named(&mut nodes, "Tube"),
         "Lcl Scaling",
@@ -316,7 +327,7 @@ fn a_round_part_scaled_in_blender_keeps_the_sides_it_isn_t_round_across() {
             assert!(
                 (scale.x - 2.0).abs() < 1e-3
                     && (scale.y - 1.0).abs() < 1e-3
-                    && (scale.z - 1.0).abs() < 1e-3,
+                    && (scale.z - 2.0 / 3.0).abs() < 1e-3,
                 "{scale:?}"
             );
         }
@@ -333,11 +344,51 @@ fn a_round_part_scaled_in_blender_keeps_the_sides_it_isn_t_round_across() {
         Some(Variant::Vector3(size)) => [size.x, size.y, size.z],
         other => panic!("{other:?}"),
     };
-    let ball = size("Ball");
-    for (found, expected) in ball.iter().zip([4.0, 4.0, 3.0]) {
+    for (name, expected) in [("Ball", [4.0, 2.0, 2.0]), ("Pipe", [6.0, 2.0, 3.0])] {
+        let found = size(name);
+        for (found, expected) in found.iter().zip(expected) {
+            assert!((found - expected).abs() < 1e-3, "{name}: {found:?}");
+        }
+        assert_eq!(
+            warnings_about(&format!("{name}'s sides it is round across")).len(),
+            1,
+            "{name}"
+        );
+    }
+    assert_eq!(warnings_about("Tube's sides it is round across").len(), 1);
+}
+
+#[test]
+fn a_round_part_scaled_the_same_on_each_round_side_has_no_warning() {
+    let _ = log::set_logger(&Capture);
+    log::set_max_level(log::LevelFilter::Warn);
+    let (mut dom, model) = off_round();
+    // Named apart, as the warnings are shared among the tests.
+    let ball = child(&dom, model, &["Ball"]);
+    dom.get_by_ref_mut(ball).unwrap().name = "Marble".to_owned();
+    let mut nodes = super::generic::nodes(&dom, &[model], super::tree_tests::bundled()).unwrap();
+    // The ball, drawn 2 by 2 by 2, scaled 1.5 on every side: 3 by 3 by 3.
+    set(
+        model_named(&mut nodes, "Marble"),
+        "Lcl Scaling",
+        &[Value::F64(1.5), Value::F64(1.5), Value::F64(1.5)],
+    );
+    let tree = read_back(&nodes);
+    let ball = match instance_named(
+        tree.dom(),
+        child(tree.dom(), tree.roots()[0], &[]),
+        "Marble",
+    )
+    .properties
+    .get(&"Size".into())
+    {
+        Some(Variant::Vector3(size)) => [size.x, size.y, size.z],
+        other => panic!("{other:?}"),
+    };
+    for (found, expected) in ball.iter().zip([3.0, 3.0, 3.0]) {
         assert!((found - expected).abs() < 1e-3, "{ball:?}");
     }
-    assert_eq!(size("Pipe"), [6.0, 4.0, 2.0]);
+    assert!(warnings_about("Ball's sides it is round across").is_empty());
 }
 
 #[test]

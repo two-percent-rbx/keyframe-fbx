@@ -1481,9 +1481,34 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
                     None => generic,
                 }
             });
+            let round: &[usize] = dom
+                .get_by_ref(scene.referents[&part])
+                .and_then(|instance| shapes::of(database, instance))
+                .map_or(&[], |made| shapes::round_axes(made.shape));
+            // The axes a shape is round across are one: where any of them
+            // was edited, each is the bounds', so the diameter drawn is the
+            // smaller side Blender showed.
+            let is_round_edited = round.iter().any(|&axis| match filled {
+                Some(filled) => !agree_number(f64::from(filled[axis]), mesh.size[axis]),
+                None => true,
+            });
+            if is_round_edited {
+                let sides = round.iter().map(|&axis| mesh.size[axis]);
+                let smallest = sides.clone().fold(f64::INFINITY, f64::min);
+                if sides.clone().any(|side| !agree_number(side, smallest)) {
+                    log::warn!(
+                        "{}'s sides it is round across were edited to different sizes, and it is \
+                         drawn round at the smaller",
+                        name
+                    );
+                }
+            }
             let [x, y, z] = std::array::from_fn(|axis| match (generic, filled) {
                 (Some(generic), Some(filled))
-                    if agree_number(f64::from(filled[axis]), mesh.size[axis]) =>
+                    if agree_number(f64::from(filled[axis]), mesh.size[axis])
+                        && (!round.contains(&axis)
+                            || !is_round_edited
+                            || filled[axis] == generic[axis]) =>
                 {
                     generic[axis]
                 }

@@ -79,6 +79,19 @@ pub fn primitive_bounds(shape: Shape, is_along_y: bool, size: [f32; 3]) -> [f32;
     }
 }
 
+/// The axes of its part a primitive is round across, as `primitive_bounds`
+/// makes one size.
+pub fn primitive_round_axes(shape: Shape, is_along_y: bool) -> Vec<usize> {
+    shapes::round_axes(shape)
+        .iter()
+        .map(|&axis| match (is_along_y, axis) {
+            (true, 0) => 1,
+            (true, 1) => 0,
+            _ => axis,
+        })
+        .collect()
+}
+
 /// How far a face card stands off its face, so that Blender doesn't draw
 /// the two in one plane.
 const STAND_OFF: f64 = 0.001;

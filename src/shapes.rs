@@ -206,6 +206,16 @@ pub fn bounds(shape: Shape, size: [f32; 3]) -> [f32; 3] {
     }
 }
 
+/// The axes a shape is round across, which `bounds` makes one size: all three
+/// for a ball, Y and Z for a cylinder along X, none for the rest.
+pub fn round_axes(shape: Shape) -> &'static [usize] {
+    match shape {
+        Shape::Ball => &[0, 1, 2],
+        Shape::Cylinder => &[1, 2],
+        _ => &[],
+    }
+}
+
 /// The mesh of `shape` for a box of `size`, filling its `bounds`.
 pub fn make(shape: Shape, size: [f32; 3]) -> Mesh {
     let half: Vec3 = bounds(shape, size).map(|value| f64::from(value) / 2.0);
