@@ -182,9 +182,10 @@ fn clip_named(dom: &WeakDom, root: Ref, name: &str) -> Ref {
         .copied()
         .find(|&child| {
             let child = dom.get_by_ref(child).unwrap();
-            child.class == "CurveAnimation" && child.name == name
+            matches!(child.class.as_str(), "CurveAnimation" | "KeyframeSequence")
+                && child.name == name
         })
-        .unwrap_or_else(|| panic!("no CurveAnimation {name}"))
+        .unwrap_or_else(|| panic!("no clip {name}"))
 }
 
 fn clip_bytes(dom: &WeakDom, root: Ref, name: &str) -> Vec<u8> {
@@ -294,6 +295,11 @@ fn move_curve(
     let Value::F32Array(values) = &mut values.props[0] else {
         panic!("a curve's values are f32");
     };
+    assert!(
+        values.len() > from,
+        "{property} on {axis} has {} keys",
+        values.len()
+    );
     for value in values.iter_mut().skip(from) {
         *value += by;
     }
@@ -703,6 +709,137 @@ fn an_edited_take_far_from_the_origin_keeps_the_curves_it_plays() {
     );
     let changed = changed_curves(&dom, model, &tree, "Locked");
     assert_eq!(changed, ["/HumanoidRootPart/LowerTorso/Position/X"]);
+}
+
+/// A Roblox `CFrame` of a place and a turn.
+fn cframe(place: Vec3, turn: &Mat3) -> rbx_dom_weak::types::CFrame {
+    let row =
+        |row: &Vec3| rbx_dom_weak::types::Vector3::new(row[0] as f32, row[1] as f32, row[2] as f32);
+    rbx_dom_weak::types::CFrame::new(
+        row(&place),
+        rbx_dom_weak::types::Matrix3 {
+            x: row(&turn[0]),
+            y: row(&turn[1]),
+            z: row(&turn[2]),
+        },
+    )
+}
+
+/// A `KeyframeSequence` posing the waist and the chest as [`locked`]'s
+/// curves do, keyed every twentieth of a second.
+fn locked_sequence(name: &str) -> InstanceBuilder {
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let near = quarter - 0.0003;
+    let zyx = curves::order_axes(5).unwrap();
+    InstanceBuilder::new("KeyframeSequence")
+        .with_name(name)
+        .with_property("Loop", false)
+        .with_property("Priority", Enum::from_u32(2))
+        .with_children((0..=10).map(|key| {
+            let time = f64::from(key) * 0.05;
+            let waist = curves::euler_turn([0, 1, 2], &[0.8 * time, quarter, -0.6 * time]);
+            let chest = curves::euler_turn(zyx, &[0.1 - 0.6 * time, near, 0.3 + 0.4 * time]);
+            InstanceBuilder::new("Keyframe")
+                .with_name("Keyframe")
+                .with_property("Time", time as f32)
+                .with_child(
+                    super::takes_tests::pose("HumanoidRootPart", cframe([0.0; 3], &IDENTITY), 0.0)
+                        .with_child(
+                            super::takes_tests::pose(
+                                "LowerTorso",
+                                cframe([0.4 * time, 0.0, 0.0], &waist),
+                                1.0,
+                            )
+                            .with_child(super::takes_tests::pose(
+                                "UpperTorso",
+                                cframe([0.0, 0.2 * time, 0.0], &chest),
+                                1.0,
+                            )),
+                        ),
+                )
+        }))
+}
+
+const IDENTITY: Mat3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+/// The warnings that `name`'s take was read within Blender's float32 noise
+/// near the gimbal lock.
+fn noise_warnings(name: &str) -> Vec<String> {
+    warnings_about(&format!(" of {name} "))
+        .into_iter()
+        .filter(|warning| warning.contains("can't be told from Blender's float32 noise"))
+        .collect()
+}
+
+#[test]
+fn a_sequence_edit_within_blender_s_gimbal_noise_is_read_as_stored_with_a_warning() {
+    let _ = log::set_logger(&Capture);
+    log::set_max_level(log::LevelFilter::Warn);
+    let (dom, model) = rig(vec![locked_sequence("NoisyLock")]);
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    let tree = fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap();
+    assert_same(&dom, model, &tree);
+    assert!(noise_warnings("NoisyLock").is_empty());
+    // The chest, 0.0003 radians off the lock, turned 0.02 degrees about its
+    // `Lcl Rotation`'s X from key 10: within the noise allowed there, so the
+    // stored sequence, with a warning naming the bone and the size.
+    let tree = edited(&dom, model, |nodes| {
+        move_curve(
+            nodes,
+            "NoisyLock",
+            "UpperTorso",
+            "Lcl Rotation",
+            0,
+            10,
+            0.02,
+        );
+    });
+    assert_eq!(
+        clip_bytes(&dom, model, "NoisyLock"),
+        clip_bytes(tree.dom(), tree.roots()[0], "NoisyLock")
+    );
+    let warned = noise_warnings("NoisyLock");
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert!(
+        warned[0].contains("UpperTorso") && warned[0].contains("0.06"),
+        "{}",
+        warned[0]
+    );
+}
+
+#[test]
+fn a_sequence_edit_past_blender_s_gimbal_noise_or_away_from_the_lock_is_fitted() {
+    let _ = log::set_logger(&Capture);
+    log::set_max_level(log::LevelFilter::Warn);
+    // 0.08 degrees about the chest's Z, past the 0.063 allowed there.
+    let (dom, model) = rig(vec![locked_sequence("PastLock")]);
+    let tree = edited(&dom, model, |nodes| {
+        move_curve(nodes, "PastLock", "UpperTorso", "Lcl Rotation", 2, 10, 0.08);
+    });
+    assert!(
+        clip_bytes(&dom, model, "PastLock") != clip_bytes(tree.dom(), tree.roots()[0], "PastLock")
+    );
+    assert!(noise_warnings("PastLock").is_empty());
+    // The waist at the lock itself, where Blender's angles keep their
+    // precision, turned 0.01 degrees from its second key on.
+    let (dom, model) = rig(vec![locked_sequence("AtLock")]);
+    let tree = edited(&dom, model, |nodes| {
+        move_curve(nodes, "AtLock", "LowerTorso", "Lcl Rotation", 0, 2, 0.01);
+    });
+    assert!(clip_bytes(&dom, model, "AtLock") != clip_bytes(tree.dom(), tree.roots()[0], "AtLock"));
+    assert!(noise_warnings("AtLock").is_empty());
+    // A chest far from the lock turned 0.02 degrees.
+    let (dom, model) = rig(vec![sequence(
+        "AwayLock",
+        &[(0.0, 0.0, 0.0), (0.5, 0.4, -0.3)],
+    )]);
+    let tree = edited(&dom, model, |nodes| {
+        move_curve(nodes, "AwayLock", "UpperTorso", "Lcl Rotation", 0, 10, 0.02);
+    });
+    assert!(
+        clip_bytes(&dom, model, "AwayLock") != clip_bytes(tree.dom(), tree.roots()[0], "AwayLock")
+    );
+    assert!(noise_warnings("AwayLock").is_empty());
 }
 
 // Through Blender.

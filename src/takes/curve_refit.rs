@@ -183,26 +183,20 @@ pub(super) fn refit(
         );
     }
 
-    let mut kept: HashMap<(String, usize), f64> = HashMap::new();
-    for Absorbed {
-        bone,
-        axis,
-        degrees,
-    } in absorbed.into_inner()
-    {
-        let most = kept.entry((bone, axis)).or_default();
-        *most = most.max(degrees);
+    // Each bone's (and axis's) most absorbed, warned of once.
+    let mut kept: Vec<Absorbed> = Vec::new();
+    for found in absorbed.into_inner() {
+        match kept.iter_mut().find(|other| other.key() == found.key()) {
+            Some(other) if other.degrees() >= found.degrees() => {}
+            Some(other) => *other = found,
+            None => kept.push(found),
+        }
     }
-    let mut kept: Vec<_> = kept.into_iter().collect();
-    kept.sort_by(|a, b| a.0.cmp(&b.0));
-    for ((bone, axis), degrees) in kept {
+    kept.sort_by_key(Absorbed::key);
+    for absorbed in kept {
         warn!(
-            "The take {} of {name} keeps {bone}'s curves that it plays as stored, as Blender's \
-             thinning of {bone}'s curve about {} started a turn or half a turn away, up to \
-             {degrees:.3} degrees off it: an edit up to that size here can't be told from \
-             Blender's thinning",
-            take.name,
-            ["X", "Y", "Z"][axis]
+            "{}",
+            absorbed.warning(&take.name, &name, "keeps the curves it plays as stored")
         );
     }
 

@@ -8,9 +8,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- A take's bone plays its stored sequence or clip within Blender's float32
-  noise near the gimbal lock of its `Lcl Rotation` too, as a model's turn
-  agrees, up to 0.001 radians over the unedited level.
+- A take's bone whose `Lcl Rotation` is plain XYZ Euler angles plays its
+  stored sequence or clip within Blender's float32 noise near their gimbal
+  lock too, as a model's turn agrees, up to 0.001 radians over the unedited
+  level, and the take warns of the edit that size could hide.
 - An `AnimationConstraint` joint, as Roblox's Avatar Joint Upgrade builds an
   R15, comes back from Blender as a `Motor6D` does: a bone moved in edit
   mode, a part moved off its bone or an export made posed is read into its

@@ -328,3 +328,34 @@ fn every_curve_studio_saved_reads_and_writes_byte_for_byte() {
     }
     assert_eq!(read, 6);
 }
+
+#[test]
+fn a_fitted_rotation_curve_keeps_each_key_on_the_side_of_the_one_before() {
+    // A turn and a half about Y over 70 frames at 60 a second: five keys,
+    // each segment a little under half a turn, so that keys stored each on
+    // its own side would put two on opposite sides.
+    let turns: Vec<math::Quat> = (0..=70)
+        .map(|frame| {
+            let angle = f64::from(frame) / 70.0 * 3.0 * std::f64::consts::PI;
+            // As a take gives them: from its matrices, each on whichever
+            // side `quat_from_mat` puts it.
+            math::quat_from_mat(&math::mat_from_quat(&[
+                (angle / 2.0).cos(),
+                0.0,
+                (angle / 2.0).sin(),
+                0.0,
+            ]))
+        })
+        .collect();
+    let curve = curves::fit_rotation(&turns, 60.0, 0.0001);
+    assert_eq!(curve.keys.len(), 5);
+    for pair in curve.keys.windows(2) {
+        assert!(math::dot(&pair[0].quat(), &pair[1].quat()) > 0.0);
+    }
+    for (frame, turn) in turns.iter().enumerate() {
+        let played = curve.sample(frame as f64 / 60.0).unwrap();
+        assert!(math::angle_between(&played, turn) < 0.0001, "{frame}");
+    }
+    let bytes = curves::write_rotation(&curve);
+    assert_eq!(curves::read_rotation(&bytes).unwrap(), curve);
+}

@@ -1653,12 +1653,19 @@ curves); tests: `src/curves_tests.rs`, `src/curve_animation_tests.rs`.
   anywhere, inferred: per second rather than per tick or per segment, a curve holding its first key's value before it
   and its last's after it, and Euler angles in radians. A `RotationCurve`'s `Cubic` segment is the slerp eased by the
   Hermite spline from 0 to 1 with the keys' tangents (the editor's documentation: a quaternion curve's segment "always
-  begins at 0 and ends at 1"). An `EulerRotationCurve`'s angles are turns about X, Y and Z composed in its
-  `RotationOrder` as the documentation says, `XYZ` being Rx·Ry·Rz, as `CFrame.Angles`; a channel with no keys is 0.
+  begins at 0 and ends at 1"); the tangents' units there are inferred too, per second times the segment's length on
+  that 0 to 1 easing, as a `FloatCurve`'s. A slerp goes the shorter way round (inferred: the documentation says only
+  spherical linear interpolation), and a fitted curve keeps each key on the side of the one before, so that either way
+  plays it. An `EulerRotationCurve`'s angles are turns about X, Y and Z composed in its `RotationOrder`; `XYZ` is
+  Rx·Ry·Rz, as `CFrame.Angles`, which the Curve Editor's page documents (X×Y×Z, "starting on the Z axis, then Y, then
+  X"), and the other orders are taken to permute it; a channel with no keys is 0.
 - **The take.** A clip laid out so is a take on its assembly's bones, as a `KeyframeSequence` is, played as its curves
   give it at each frame: frame 0 the rest, frame 1 the clip's time 0, at the lowest of 60, 120, 300 and 600 frames a
-  second whose frames hold every key's tick (else 600), or at the file's rate where other takes join at a higher one. A
-  clip too long at that rate (`MAX_POSES`) stays a generic empty with a warning. Its face curves move control bones as
+  second whose frames hold every key's tick (else 600, with a warning naming the tick: unedited the clip still comes
+  back as stored, but an edited take is fitted on its frames, 4 ticks apart, so a key there can come back up to 3 ticks
+  from where it was), or at the file's rate where other takes join at a higher one. A folder that is no joint of the
+  rig, or nested otherwise than its joint's bone, keeps the clip generic with a warning naming the folder. A clip too
+  long at that rate (`MAX_POSES`) stays a generic empty with a warning. Its face curves move control bones as
   slice 9 built. The take's half turn is the model's, as every take's is. The `CurveAnimation` is an empty carrying its
   properties and, in `roblox_sequence`, the whole clip as an `.rbxm`, its ids with it (the owner's decision: an
   animation instance keeps its ids); `roblox_nlerp` isn't written, as a curve clip slerps.
@@ -1670,7 +1677,7 @@ curves); tests: `src/curves_tests.rs`, `src/curve_animation_tests.rs`.
   angles are kept together where neither plays alone, as near the gimbal lock the two turn about one axis, and where the
   axes kept don't play together none is kept. Angles are solved nearest the stored ones and run on without jumps. A
   `RotationCurve` is kept or fitted whole. A fitted `FloatCurve` has `Linear` and `Cubic` keys (its tangents set on
-  `Cubic` keys, a `Linear` key storing its slope as Studio does), a fitted `RotationCurve` slerped `Linear` keys
+  `Cubic` keys, a `Linear` key storing its slope, unset, as Studio does, a `Cubic` key's unset left tangent 0), a fitted `RotationCurve` slerped `Linear` keys
   (`0x0d`), each within a quarter of the unedited level, on ticks of the take's frames. A curve fitted again is written
   into its own instance, which keeps its ids; a bone the clip has no joint for that the take moves gets a folder (and
   its parents' folders) with a `Position` and an `XYZ` `EulerRotationCurve` as needed. A face curve is kept where its
@@ -1678,17 +1685,21 @@ curves); tests: `src/curves_tests.rs`, `src/curve_animation_tests.rs`.
   control; a control the take moves that the clip has no curve of gets one. Markers, attributes and every other instance
   under the clip come back as stored.
 - **Edits that are dropped warn**: a bone of the clip the take no longer has (its curves are kept as stored), a face
-  curve left out, a fit that fails (the stored clip comes back whole), an edit Blender's thinning could have absorbed.
-  An edit within Blender's float32 noise near the gimbal lock (below) is taken as noise, as Conflicts has it for a
-  model's turn.
+  curve left out, a fit that fails (the stored clip comes back whole), an edit Blender's thinning could have absorbed,
+  and an edit within Blender's float32 noise near the gimbal lock (below), taken as noise as Conflicts has it for a
+  model's turn: each warning names the take, the bone and how large an edit it can hide.
 - **Gimbal lock in a take.** Blender exports a bone's turn as XYZ Euler angles worked out in float32, so a bone whose
   `Lcl Rotation` nears a Y of ±90 degrees comes back off by up to about a float32 step over the cosine of that Y (run: a
   chest 0.0001 radians off its lock, a Y of 89.9943 degrees in its `Lcl Rotation`, came back 0.00113 radians off through
   the Fixture's settings, eleven times the unedited level). This changes slice 5's level for every take,
-  `KeyframeSequence`s too: a bone plays its stored clip within the unedited level plus `generic::euler_noise` of its
-  `Lcl Rotation`, four float32 steps over that cosine, at most 0.001 radians, as Conflicts allows a model's turn. A pose
-  within about 0.0001 radians of the lock in its `Lcl Rotation` (not at it) comes back past that and is fitted again;
-  the tests' chest is 0.0003 radians off it.
+  `KeyframeSequence`s too: a bone whose `Lcl Rotation` is plain XYZ Euler angles (no pre- or post-rotation, the
+  order Blender reads) plays its stored clip within the unedited level plus `generic::euler_noise` of those angles'
+  matrix, four float32 steps over that cosine, at most 0.001 radians, as Conflicts allows a model's turn. Where a bone
+  plays only so, the take warns that an edit up to that size there can't be told from Blender's float32 noise (the
+  tests' chest, 0.0003 radians off its lock, a Y of 89.98281 degrees: 0.063 degrees; an edit of 0.02 degrees comes back
+  as stored with the warning, one of 0.08 is fitted, and 0.01 at the lock itself or 0.02 away from it is fitted). A
+  pose within about 0.0001 radians of the lock in its `Lcl Rotation` (not at it) comes back past that and is fitted
+  again.
 - **Not built.** A root folder matching part of a rig (above), `to-fbx` of a curve clip (it takes a `KeyframeSequence`),
   and a `MarkerCurve` shown in Blender. `CompositeValueCurve` and `ValueCurve` stay generic, as the design says.
 
@@ -2523,9 +2534,9 @@ To check when built:
   frame. Slice 9 picked control bones (see The face, As built (slice 9)); shape keys showing a face, once the FACS
   chunk is decoded, would be display only, driven by nothing Blender writes.
 - **Curve animations** (slice 10, inferred until a clip saved from the Animation Editor is read). Whether an
-  `EulerRotationCurve`'s `RotationOrder` composes as built (`XYZ` as Rx·Ry·Rz, `CFrame.Angles`; the documentation
-  says only that the angles are composed in the order given) and its default for a new curve (`TestCurves`' is 0,
-  `XYZ`); whether a joint's curves are its `Transform`, as built, or in its `C0`'s space; how folders nest (from the
+  `EulerRotationCurve`'s orders other than `XYZ` compose as built (`XYZ` as Rx·Ry·Rz is documented by the Curve
+  Editor's page; the others are taken to permute it) and its default for a new curve (`TestCurves`' is 0, `XYZ`);
+  whether a slerp goes the shorter way round, and a rotation `Cubic` key's tangent units; whether a joint's curves are its `Transform`, as built, or in its `C0`'s space; how folders nest (from the
   armature's root, as built, or from any matching sub-hierarchy, as the documentation allows); tangents per second,
   a curve held before its first key and after its last, and Euler angles in radians (inferred); what a
   `RotationCurve` key's `0x0c` bits mean.

@@ -188,7 +188,7 @@ pub fn choose(
             }
         };
         let bones = armatures.bones(armature, &|part| instance(part).name.clone());
-        let checked = match export::check(&sequence, &|pose: &str| {
+        let bone_parent = |pose: &str| {
             let &bone = bones.get(pose)?;
             Some(
                 layout.nodes[bone]
@@ -196,7 +196,14 @@ pub fn choose(
                     .filter(|&parent| armatures.is_bone(parent))
                     .map(|parent| instance(armatures.part_of[&parent]).name.clone()),
             )
-        }) {
+        };
+        if let Some(clip) = &curves
+            && let Err(error) = clip.check_joints(&bone_parent)
+        {
+            why(&format!("{error:#}"));
+            continue;
+        }
+        let checked = match export::check(&sequence, &bone_parent) {
             Ok(checked) => checked,
             Err(error) => {
                 why(&format!("{error:#}"));
@@ -276,6 +283,15 @@ pub fn choose(
         let face_part = face_pose.as_ref().map(|pose| bones[pose]);
         if let Some(pose) = face_pose {
             face_head.insert(armature, pose);
+        }
+        if let Some(tick) = curves.as_ref().and_then(curves::Clip::off_frame_tick) {
+            warn!(
+                "The CurveAnimation {name} has a key at tick {tick} ({}s), on no frame of 60, \
+                 120, 300 or 600 frames a second, so its take is at 600: unedited it comes back \
+                 as stored, but an edited take is fitted on its frames, 4 ticks apart, so a key \
+                 there comes back up to 3 ticks from where it was",
+                f64::from(tick) / f64::from(curves::TICKS_PER_SECOND)
+            );
         }
         chosen.push(Chosen {
             referent: referents[index],
@@ -1213,19 +1229,14 @@ pub fn read(matched: &Matched, objects: &Objects, read: &mut Read) -> anyhow::Re
             Some(at) => {
                 let take = &takes[at];
                 if let Some(absorbed) = plays(take, empty, &others_of(takes, at, &played)) {
-                    for Absorbed {
-                        bone,
-                        axis,
-                        degrees,
-                    } in absorbed
-                    {
+                    for absorbed in absorbed {
                         warn!(
-                            "The take {} of {name} is read as the sequence it stored, as \
-                             Blender's thinning of {bone}'s curve about {} started a turn or \
-                             half a turn away, up to {degrees:.3} degrees off it: an edit up to \
-                             that size here can't be told from Blender's thinning",
-                            take.name,
-                            ["X", "Y", "Z"][axis]
+                            "{}",
+                            absorbed.warning(
+                                &take.name,
+                                &name,
+                                "is read as the sequence it stored"
+                            )
                         );
                     }
                     restore(&mut read.dom, referent, empty)?;
@@ -1616,10 +1627,60 @@ struct Played {
 /// (`euler_branches`), leaving out frames the file's own branch would have
 /// kept (`past_own`): how far its curve is off the stored sequence where it
 /// does, at most, in degrees. An edit up to that size can't be told from it.
-struct Absorbed {
-    bone: String,
-    axis: usize,
-    degrees: f64,
+///
+/// Or a bone a take plays its stored sequence on only within Blender's
+/// float32 noise near the gimbal lock of its `Lcl Rotation`
+/// (`generic::euler_noise`): the most its turn was allowed off the stored
+/// sequence where it needed that, in degrees. An edit up to that size can't
+/// be told from the noise.
+enum Absorbed {
+    Thinned {
+        bone: String,
+        axis: usize,
+        degrees: f64,
+    },
+    Noise {
+        bone: String,
+        degrees: f64,
+    },
+}
+
+impl Absorbed {
+    /// The bone, and the rotation axis where a thinning absorbed it.
+    fn key(&self) -> (String, Option<usize>) {
+        match self {
+            Self::Thinned { bone, axis, .. } => (bone.clone(), Some(*axis)),
+            Self::Noise { bone, .. } => (bone.clone(), None),
+        }
+    }
+
+    fn degrees(&self) -> f64 {
+        match self {
+            Self::Thinned { degrees, .. } | Self::Noise { degrees, .. } => *degrees,
+        }
+    }
+
+    /// Why the take `take` of `name` is read as it is (`read`, what it
+    /// does): the warning.
+    fn warning(&self, take: &str, name: &str, read: &str) -> String {
+        match self {
+            Self::Thinned {
+                bone,
+                axis,
+                degrees,
+            } => format!(
+                "The take {take} of {name} {read}, as Blender's thinning of {bone}'s curve about \
+                 {} started a turn or half a turn away, up to {degrees:.3} degrees off it: an \
+                 edit up to that size here can't be told from Blender's thinning",
+                ["X", "Y", "Z"][*axis]
+            ),
+            Self::Noise { bone, degrees } => format!(
+                "The take {take} of {name} {read}, as {bone} turns near Blender's gimbal lock, \
+                 where Blender's float32 Euler angles are noisy: an edit up to {degrees:.3} \
+                 degrees here can't be told from Blender's float32 noise"
+            ),
+        }
+    }
 }
 
 /// Each take's stored sequence on its frames, where `take_of` matches the
@@ -2355,17 +2416,37 @@ fn bone_plays(
     let fps = sampler.scene.fps;
     let rest_rotation = local_matrix(scene_bone, &scene_bone.rotation.value);
     let rest_inverse = math::transpose(&rest_rotation);
-    // A turn agrees within the unedited level and, near Blender's gimbal
-    // lock, the noise its float32 Euler angles leave in the bone's `Lcl
-    // Rotation` there (`generic::euler_noise`, `docs/mapping.md`, Conflicts).
-    let is_within =
-        |translation: &Vec3, rotation: &Mat3, (to_translation, to_rotation): &(Vec3, Quat)| {
-            let lcl = math::mul(&rest_rotation, rotation);
-            math::length(&math::sub(translation, to_translation)) <= translation_tolerance
-                && math::angle_between(&math::quat_from_mat(rotation), to_rotation)
-                    <= fit::ROTATION_TOLERANCE + generic::euler_noise(&lcl)
-        };
     let can_be_left_out = scene_bone.pre_post.is_none() && scene_bone.rotation_order == [0, 1, 2];
+    // The most a turn was allowed past the unedited level for Blender's
+    // gimbal noise, in radians, where it needed it.
+    let noise_needed = std::cell::Cell::new(0.0_f64);
+    // A turn agrees within the unedited level and, for a bone whose `Lcl
+    // Rotation` is plain XYZ Euler angles (`rest_rotation` times the turn is
+    // then their matrix), near Blender's gimbal lock the noise its float32
+    // Euler angles leave there (`generic::euler_noise`, `docs/mapping.md`,
+    // Conflicts), where `with_noise` allows it, noted in `noise_needed`.
+    let is_within = |translation: &Vec3,
+                     rotation: &Mat3,
+                     (to_translation, to_rotation): &(Vec3, Quat),
+                     with_noise: bool| {
+        if math::length(&math::sub(translation, to_translation)) > translation_tolerance {
+            return false;
+        }
+        let apart = math::angle_between(&math::quat_from_mat(rotation), to_rotation);
+        if apart <= fit::ROTATION_TOLERANCE {
+            return true;
+        }
+        if !with_noise || !can_be_left_out {
+            return false;
+        }
+        let allowed =
+            fit::ROTATION_TOLERANCE + generic::euler_noise(&math::mul(&rest_rotation, rotation));
+        let is_noise = apart <= allowed;
+        if is_noise {
+            noise_needed.set(noise_needed.get().max(allowed));
+        }
+        is_noise
+    };
     // How far an axis of each channel may be from a value Blender held: the
     // translation's tolerance, and the unedited level's turn in degrees, as
     // `Lcl Rotation` is.
@@ -2373,15 +2454,10 @@ fn bone_plays(
     let mut wanted: Option<Wanted> = None;
     // Each rotation axis's frames read so (`Off`).
     let mut offs = [Off::default(); 3];
-    let is_played = (0..sampler.count).all(|sample| {
-        let pose = expected(sample);
-        let played = sampler.pose(bone, sample);
-        if is_within(&played.translation, &played.rotation, &pose) {
-            return true;
-        }
-        if !can_be_left_out {
-            return false;
-        }
+    // The pose a sample has where Blender can have left the frame out of a
+    // curve: each axis's value Blender can have held there, noting its
+    // rotation axes in `offs`; `None` where an axis holds none.
+    let mut left_out_pose = |sample: usize, offs: &mut [Off; 3]| -> Option<(Vec3, Mat3)> {
         let wanted = wanted.get_or_insert_with(|| Wanted::new(sampler, bone, expected, others));
         let frame = sample + 1;
         let tick = frame_tick(frame, fps) as f64;
@@ -2451,7 +2527,7 @@ fn bone_plays(
                     .clone()
                     .any(|(candidate, is_own)| holds(candidate, is_own))
                 {
-                    return false;
+                    return None;
                 }
                 if channel == 1 {
                     let past = wanted.least_past_own(axis, frame, holds);
@@ -2465,20 +2541,51 @@ fn bone_plays(
             &math::sub(&values[0], &scene_bone.translation.value),
         );
         let rotation = math::mul(&rest_inverse, &local_matrix(scene_bone, &values[1]));
-        is_within(&translation, &rotation, &pose)
+        Some((translation, rotation))
+    };
+    // A sample agrees as the bone plays it or as Blender can have left it
+    // out (`left_out_pose`), each within the unedited level, and only where neither
+    // does, within the gimbal noise too, so that a bone is warned of only
+    // where it needs that.
+    let is_played = (0..sampler.count).all(|sample| {
+        let pose = expected(sample);
+        let played = sampler.pose(bone, sample);
+        if is_within(&played.translation, &played.rotation, &pose, false) {
+            return true;
+        }
+        if !can_be_left_out {
+            return false;
+        }
+        let mut trial = offs;
+        let left_out = left_out_pose(sample, &mut trial);
+        for with_noise in [false, true] {
+            if let Some((translation, rotation)) = &left_out
+                && is_within(translation, rotation, &pose, with_noise)
+            {
+                offs = trial;
+                return true;
+            }
+            if !with_noise && is_within(&played.translation, &played.rotation, &pose, true) {
+                return true;
+            }
+        }
+        false
     });
     if is_played {
-        absorbed
-            .borrow_mut()
-            .extend(
-                (0..3)
-                    .filter(|&axis| offs[axis].is_turned)
-                    .map(|axis| Absorbed {
-                        bone: scene_bone.name.clone(),
-                        axis,
-                        degrees: offs[axis].degrees,
-                    }),
-            );
+        let mut absorbed = absorbed.borrow_mut();
+        absorbed.extend((0..3).filter(|&axis| offs[axis].is_turned).map(|axis| {
+            Absorbed::Thinned {
+                bone: scene_bone.name.clone(),
+                axis,
+                degrees: offs[axis].degrees,
+            }
+        }));
+        if noise_needed.get() > 0.0 {
+            absorbed.push(Absorbed::Noise {
+                bone: scene_bone.name.clone(),
+                degrees: noise_needed.get().to_degrees(),
+            });
+        }
     }
     is_played
 }

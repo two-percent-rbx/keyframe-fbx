@@ -23,10 +23,13 @@
 //! value, Linear lerping (a rotation slerping) and Cubic a Hermite spline of
 //! the key's right tangent and the next key's left tangent, in units a
 //! second, a tangent that isn't set being 0; a rotation's Cubic segment is
-//! the slerp eased by that spline from 0 to 1. Before its first key a curve
-//! holds that key's value and after its last its last key's (inferred). An
-//! Euler curve's angles are radians, composed in its `RotationOrder` as
-//! `CFrame.fromEulerAngles` composes them (inferred).
+//! the slerp eased by that spline from 0 to 1, its tangents per second times
+//! the segment's length on that easing (inferred), and a slerp goes the
+//! shorter way round (inferred). Before its first key a curve holds that
+//! key's value and after its last its last key's (inferred). An Euler
+//! curve's angles are radians (inferred), composed in its `RotationOrder`:
+//! `XYZ` as Rx·Ry·Rz, `CFrame.Angles`, as the Curve Editor's documentation
+//! has it, and the other orders permuting it (inferred).
 
 use super::{
     MAX_POSES, Priority,
@@ -398,7 +401,10 @@ fn segment(from: &FloatKey, to: &FloatKey, alpha: f64, span: f64) -> f64 {
     }
 }
 
-/// The turn `alpha` of the way from `a` to `b`, the shorter way round.
+/// The turn `alpha` of the way from `a` to `b`, the shorter way round, as
+/// Roblox is taken to slerp (inferred: its documentation says only
+/// "spherical linear interpolation"; `fit_rotation` keeps each key on the
+/// side of the one before, so that either way plays it).
 pub fn slerp(a: &Quat, b: &Quat, alpha: f64) -> Quat {
     let b = math::same_side(a, b);
     let cosine = math::dot(a, &b).min(1.0);
@@ -874,11 +880,48 @@ impl Clip {
             .unwrap_or(FRAME_RATES[FRAME_RATES.len() - 1])
     }
 
+    /// A key's time, in ticks, on no frame of any of `FRAME_RATES`, the
+    /// highest's frames being 4 ticks apart: the first, where there is one.
+    pub fn off_frame_tick(&self) -> Option<u32> {
+        let ticks = TICKS_PER_SECOND / FRAME_RATES[FRAME_RATES.len() - 1];
+        self.times.iter().copied().find(|time| time % ticks != 0)
+    }
+
+    /// Whether its joints' folders are the bones `bone` knows, nested as
+    /// they are: `bone` gives a bone's parent bone's name by its name, or
+    /// `None` for no bone of that name. The error says which folder isn't.
+    pub fn check_joints(
+        &self,
+        bone: &dyn Fn(&str) -> Option<Option<String>>,
+    ) -> anyhow::Result<()> {
+        for joint in &self.joints {
+            let Some(bone_parent) = bone(&joint.name) else {
+                bail!(
+                    "its folder {} is no joint of its rig: the rig has no bone of that name",
+                    joint.name
+                );
+            };
+            let folder_parent = joint.parent.map(|parent| self.joints[parent].name.as_str());
+            if bone_parent.as_deref() != folder_parent {
+                bail!(
+                    "its folder {} is under {}, but its joint's bone is under {}",
+                    joint.name,
+                    folder_parent.map_or("the clip itself".to_owned(), |parent| format!(
+                        "the folder {parent}"
+                    )),
+                    bone_parent.map_or("no bone".to_owned(), |parent| format!("the bone {parent}"))
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// The clip as a sequence keyed at every frame at `rate`, each driven
     /// joint and face control at its curves' value there, Linear, so that a
     /// take plays it as the curves do at its frames. A joint whose curves
     /// have no key isn't driven; a joint's pose is under its folder's
     /// parent's.
+    ///
     /// The error says why it can't be: it is too long, or has too many
     /// frames of curves for the converter (`MAX_POSES`).
     pub fn to_sequence(&self, rate: u32) -> anyhow::Result<Sequence> {
@@ -1013,7 +1056,13 @@ pub fn fit_float(values: &[f64], fps: f64, tolerance: f64) -> FloatCurve {
             interpolation,
             flags: flags_left | right.map_or(0, |_| RIGHT_SET),
             value: values[start] as f32,
-            left: left.unwrap_or(slope),
+            // A Cubic key's left tangent that isn't set is stored 0, a
+            // Linear key's the slope of its segment, as Studio stored them.
+            left: left.unwrap_or(if interpolation == Interpolation::Cubic {
+                0.0
+            } else {
+                slope
+            }),
             right: right.unwrap_or(slope),
         };
         if start + 1 >= count {
@@ -1179,5 +1228,13 @@ pub fn fit_rotation(turns: &[Quat], fps: f64, tolerance: f64) -> RotationCurve {
         start = best;
     }
     keys.push(key(start));
+    // Each key on the side of the one before, as Roblox's slerp may not take
+    // the shorter way round (inferred).
+    for at in 1..keys.len() {
+        let before = keys[at - 1].quat();
+        if math::dot(&before, &keys[at].quat()) < 0.0 {
+            keys[at].rotation = keys[at].rotation.map(|value| -value);
+        }
+    }
     RotationCurve { keys }
 }
