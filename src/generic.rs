@@ -198,6 +198,60 @@ pub fn euler_noise(local: &Mat3) -> f64 {
     (4.0 * step / cy).min(EULER_NOISE_LIMIT)
 }
 
+/// The most [`bone_noise`] allows: a bone's rest turned by less than this
+/// far from the origin is taken as noise.
+const BONE_NOISE_LIMIT: f64 = 0.01;
+
+/// How far, in radians, a bone's rest may come back turned through Blender,
+/// which rebuilds the bone from its head and tail in float32, each rounded by
+/// half a step: a float32 step at `scale`, the size of its place, over its
+/// length, up to `BONE_NOISE_LIMIT`. A bone that isn't along its armature's
+/// axes comes back turned so far from the origin (`docs/mapping.md`,
+/// Conflicts).
+fn bone_noise(scale: f64, length: f64) -> f64 {
+    let scale = scale.abs() as f32;
+    (f64::from(scale.next_up() - scale) / length).min(BONE_NOISE_LIMIT)
+}
+
+/// Each bone's length as Blender's importer makes it, by node: the mean
+/// distance to the bones under it, or else its parent bone's length, or
+/// else 1, and at least 0.01 (`import_fbx.py`'s `build_skeleton`). Other
+/// nodes' are 1.
+fn bone_lengths(objects: &[Object], worlds: &[Frame]) -> Vec<f64> {
+    const LEAST: f64 = 0.01;
+    let mut child_bones: Vec<Vec<usize>> = vec![Vec::new(); objects.len()];
+    for (index, object) in objects.iter().enumerate() {
+        if object.kind == Kind::Bone
+            && let Some(parent) = object.parent
+        {
+            child_bones[parent].push(index);
+        }
+    }
+    let mut lengths = vec![1.0; objects.len()];
+    for index in parents_first(objects) {
+        if objects[index].kind != Kind::Bone {
+            continue;
+        }
+        let children = &child_bones[index];
+        lengths[index] = if children.is_empty() {
+            objects[index]
+                .parent
+                .filter(|&parent| objects[parent].kind == Kind::Bone)
+                .map_or(1.0, |parent| lengths[parent])
+        } else {
+            children
+                .iter()
+                .map(|&child| {
+                    math::length(&math::sub(&worlds[child].position, &worlds[index].position))
+                })
+                .sum::<f64>()
+                / children.len() as f64
+        }
+        .max(LEAST);
+    }
+    lengths
+}
+
 /// The least distance in studs within which two coordinates are one, however
 /// near zero they are: float32 steps shrink with the value, so at the origin
 /// four of them are nothing, and Blender's noise isn't (`docs/mapping.md`,
@@ -2366,6 +2420,7 @@ pub fn read(
             }
         })
         .collect();
+    let bone_lengths = bone_lengths(objects, &worlds);
     // The largest coordinate of each node's FBX ancestors' places, and of
     // its own and theirs.
     let mut above = vec![Noise::default(); count];
@@ -2374,17 +2429,24 @@ pub fn read(
         above[index] = objects[index]
             .parent
             .map_or(Noise::default(), |parent| scales[parent]);
+        let scale = worlds[index]
+            .position
+            .iter()
+            .fold(above[index].scale, |largest, value| {
+                largest.max(value.abs())
+            });
+        let is_bone = objects[index].kind == Kind::Bone;
         scales[index] = Noise {
-            scale: worlds[index]
-                .position
-                .iter()
-                .fold(above[index].scale, |largest, value| {
-                    largest.max(value.abs())
-                }),
-            is_through_bone: above[index].is_through_bone || objects[index].kind == Kind::Bone,
+            scale,
+            is_through_bone: above[index].is_through_bone || is_bone,
             turn: above[index]
                 .turn
-                .max(euler_noise(&objects[index].local.linear)),
+                .max(euler_noise(&objects[index].local.linear))
+                .max(if is_bone {
+                    bone_noise(scale, bone_lengths[index])
+                } else {
+                    0.0
+                }),
         };
     }
     let is_instance = |index: usize| infos[index].class.is_some();
