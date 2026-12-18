@@ -545,17 +545,23 @@ fn each_cage_is_a_mesh_under_its_wrap_at_its_origin() {
         for (found, expected) in translation.iter().zip([-x, z, y]) {
             assert!((found - expected).abs() < 1e-6, "{name}: {translation:?}");
         }
-        // Scaled with its part, along Blender's axes.
+        // Not scaled itself: its wrap is.
+        let scaling = numbers(node, "Lcl Scaling");
+        assert_eq!(scaling, [1.0; 3], "{name}");
+        let wrap = model_named(&mut nodes, wrap);
+        // Scaled with its part, along the part's axes in Blender's.
         let [x, y, z] = if name == "UpperTorso_OuterCage" {
             TORSO_SCALE.map(f64::from)
         } else {
             [1.0; 3]
         };
-        let scaling = numbers(node, "Lcl Scaling");
+        let scaling = numbers(wrap, "Lcl Scaling");
         for (found, expected) in scaling.iter().zip([x, z, y]) {
-            assert!((found - expected).abs() < 1e-6, "{name}: {scaling:?}");
+            assert!(
+                (found - expected).abs() < 1e-6,
+                "{name}'s wrap: {scaling:?}"
+            );
         }
-        let wrap = model_named(&mut nodes, wrap);
         for (label, values) in [
             ("translation", numbers(wrap, "Lcl Translation")),
             ("rotation", numbers(wrap, "Lcl Rotation")),
@@ -829,6 +835,118 @@ fn a_cage_moved_or_turned_changes_its_origin_component_by_component() {
     }
 }
 
+/// Scales of a part along Blender's object axes: uniform, along X, and
+/// along Z, which is Roblox's Y, about which the body's cage's origin
+/// turns, so that along X its cage is sheared in the world.
+const PART_SCALES: [[f64; 3]; 3] = [[1.2; 3], [1.5, 1.0, 1.0], [1.0, 1.0, 1.5]];
+
+/// The mesh node named `name`, not a bone of its name.
+fn mesh_named<'a>(nodes: &'a mut [Node], name: &str) -> &'a mut Node {
+    section(nodes, "Objects")
+        .iter_mut()
+        .find(|node| {
+            node.name == "Model"
+                && name_of(node) == name
+                && matches!(node.props.get(2), Some(Value::String(kind)) if kind == b"Mesh")
+        })
+        .unwrap_or_else(|| panic!("a mesh named {name}"))
+}
+
+/// That the torso and the cape came back scaled by `scale` along
+/// Blender's object axes, as their `Size`s, and nothing else changed:
+/// every file unchanged and every origin as it was.
+fn assert_parts_scaled(
+    expected: &WeakDom,
+    root: Ref,
+    assets: &Assets,
+    tree: Tree,
+    scale: [f64; 3],
+    label: &str,
+) {
+    let size_of = |dom: &WeakDom, root: Ref, name: &str| match dom
+        .get_by_ref(child(dom, root, &[name]))
+        .unwrap()
+        .properties
+        .get(&"Size".into())
+    {
+        Some(Variant::Vector3(size)) => [size.x, size.y, size.z].map(f64::from),
+        other => panic!("{name}'s Size is {other:?}"),
+    };
+    for name in ["UpperTorso", "Cape"] {
+        let was = size_of(expected, root, name);
+        let now = size_of(tree.dom(), tree.roots()[0], name);
+        for (axis, by) in [scale[0], scale[2], scale[1]].into_iter().enumerate() {
+            assert!(
+                (now[axis] - was[axis] * by).abs() < 1e-4,
+                "{label}: {name}'s Size {now:?} against {was:?}"
+            );
+        }
+    }
+    assert_caged(
+        expected,
+        root,
+        assets,
+        tree,
+        &[],
+        &["UpperTorso.Size", "Cape.Size"],
+    );
+}
+
+#[test]
+fn a_part_scaled_keeps_its_cages_files_and_origins() {
+    let _ = log::set_logger(&Capture);
+    log::set_max_level(log::LevelFilter::Warn);
+    for place in [NEAR, FAR] {
+        for scale in PART_SCALES {
+            let (dom, model, assets) = caged(place);
+            let tree = edited(&dom, model, &assets, |nodes| {
+                for name in ["UpperTorso", "Cape"] {
+                    let node = mesh_named(nodes, name);
+                    for (at, value) in scale.into_iter().enumerate() {
+                        property(node, "Lcl Scaling").props[4 + at] = Value::F64(value);
+                    }
+                }
+            });
+            assert_parts_scaled(
+                &dom,
+                model,
+                &assets,
+                tree,
+                scale,
+                &format!("{place:?} {scale:?}"),
+            );
+        }
+    }
+    // The cape, a Part, has no InitialSize to keep its cage's scale by.
+    let cape = warnings_about("Cape is scaled in Blender, and CapeDeformer's cages with it");
+    assert!(!cape.is_empty());
+    assert!(warnings_about("UpperTorso is scaled in Blender").is_empty());
+}
+
+#[test]
+fn a_wrap_with_children_has_its_cages_written_unscaled() {
+    let _ = log::set_logger(&Capture);
+    log::set_max_level(log::LevelFilter::Warn);
+    let (dom, model, assets) = caged(FAR);
+    let mut dom = dom;
+    let wrap = child(&dom, model, &["UpperTorso", "BodyCage"]);
+    dom.insert(wrap, InstanceBuilder::new("Folder").with_name("Notes"));
+    let (dom, model) = as_read(&dom, model);
+    let mut nodes = generic::nodes_with_assets(&dom, &[model], &assets, bundled()).unwrap();
+    let warned = warnings_about(
+        "BodyCage has children of its own, so its cages are written at their files' size, not \
+         scaled with UpperTorso",
+    );
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert_eq!(
+        numbers(model_named(&mut nodes, "BodyCage"), "Lcl Scaling"),
+        [1.0; 3]
+    );
+    let fbx = tree_to_fbx(&dom, &[model], &assets).unwrap();
+    let tree = fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap();
+    assert_caged(&dom, model, &assets, tree, &[], &[]);
+}
+
 #[test]
 fn a_cage_whose_file_wasnt_given_keeps_its_uri() {
     let (dom, model, assets) = caged_without(NEAR, &[INNER]);
@@ -956,6 +1074,33 @@ fn a_cage_on_a_scaled_part_edited_in_blender_comes_back_at_its_scale() {
             &["BodyCage.CageMeshContent"],
             &["UpperTorso/BodyCage"],
         );
+    }
+}
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn a_part_scaled_in_blender_keeps_its_cages_files_and_origins() {
+    for place in [NEAR, FAR] {
+        let (dom, model, assets) = caged(place);
+        let fbx = tree_to_fbx(&dom, &[model], &assets).unwrap();
+        for [x, y, z] in PART_SCALES {
+            let script = format!(
+                "for name in ['UpperTorso', 'Cape']:\n    \
+                 bpy.data.objects[name].scale *= Vector(({x}, {y}, {z}))\n\
+                 bpy.context.view_layer.update()\n"
+            );
+            let again =
+                through_blender_with(&fbx, &format!("from mathutils import Vector\n{script}"));
+            let tree = fbx_to_tree(&again, &BTreeMap::new(), "unused").unwrap();
+            assert_parts_scaled(
+                &dom,
+                model,
+                &assets,
+                tree,
+                [x, y, z],
+                &format!("{place:?} {x} {y} {z}"),
+            );
+        }
     }
 }
 

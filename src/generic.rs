@@ -584,9 +584,11 @@ pub fn nodes_with_assets(
     }
     let mut layout = native::layout(dom, &referents, &parents, &plan, &skinned, database);
     // Each wrap's cages on its part, from the mesh files given: a mesh
-    // under the wrap's node, at its origin on the part, scaled with it.
+    // under the wrap's node, at its origin on the part, the wrap's node
+    // scaled with the part.
     let mut cage_meshes: HashMap<usize, cages::Written> = HashMap::new();
     let mut cages_held: HashMap<usize, Vec<(&str, String)>> = HashMap::new();
+    let mut wrap_scalings: HashMap<usize, Vec3> = HashMap::new();
     for index in 0..count {
         let wrap_cages = cages::cages_of(database, &instance(index).class);
         if wrap_cages.is_empty() {
@@ -599,6 +601,8 @@ pub fn nodes_with_assets(
         };
         let path = &instance(index).name;
         let properties = &migrated_properties[index];
+        let scale = cages::scale_of(Some(instance(part)));
+        let has_children = layout.nodes.iter().any(|node| node.parent == Some(index));
         for cage in wrap_cages {
             let Some(uri) = cages::uri(|name| properties.get(&Ustr::from(name)), cage) else {
                 continue;
@@ -615,7 +619,7 @@ pub fn nodes_with_assets(
             let Some(file) = read_mesh_file(&mut mesh_files, &uri, bytes) else {
                 continue;
             };
-            let Some(written) = cages::written(&file, cages::scale_of(Some(instance(part)))) else {
+            let Some(written) = cages::written(&file) else {
                 warn!(
                     "{path}'s {} keeps its URI ({uri}), as its mesh file has no faces",
                     cage.property
@@ -635,6 +639,19 @@ pub fn nodes_with_assets(
                 .entry(index)
                 .or_default()
                 .push((cage.property, uri));
+        }
+        if !cages_held.contains_key(&index) || scale == [1.0; 3] {
+            continue;
+        }
+        // A scale on the wrap's node would scale its children's places too.
+        if has_children {
+            warn!(
+                "{path} has children of its own, so its cages are written at their files' size, \
+                 not scaled with {}",
+                instance(part).name
+            );
+        } else {
+            wrap_scalings.insert(index, cages::scaling(scale));
         }
     }
     let layout = layout;
@@ -1183,7 +1200,6 @@ pub fn nodes_with_assets(
             if let (native::Kind::Cage(cage), Some(written)) =
                 (&layout_node.kind, cage_meshes.remove(&node))
             {
-                scaling = written.scaling;
                 customs.extend([
                     (
                         cages::CAGE.to_owned(),
@@ -1202,6 +1218,9 @@ pub fn nodes_with_assets(
             }
         }
 
+        if let Some(&wrap_scaling) = wrap_scalings.get(&node) {
+            scaling = wrap_scaling;
+        }
         customs.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
         let custom_nodes: Vec<Node> = customs
             .into_iter()

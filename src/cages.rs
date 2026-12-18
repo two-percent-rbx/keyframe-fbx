@@ -2,8 +2,8 @@
 //! As built (slice 8)): each cage of a `WrapLayer`, `WrapTarget` or
 //! `WrapDeformer` on a part is a mesh of its mesh file under the wrap's
 //! node, at its origin on the part, named as Roblox's importer names cages;
-//! and coming back the cage's mesh file, and its origin where the mesh was
-//! moved.
+//! the wrap's node scaled with its part. Coming back, the cage's mesh file,
+//! and its origin where the mesh was moved, the wrap's scale divided out.
 
 use super::{
     generic::{self, Noise},
@@ -103,17 +103,23 @@ pub fn origin(value: Option<&Variant>) -> Frame {
     }
 }
 
-/// How far a cage on `part` is scaled along each of Roblox's axes: its
-/// `Size` against its `InitialSize`, as Roblox scales a `MeshPart`'s mesh,
-/// 1 along an axis either doesn't give. Inferred, not checked in Studio:
-/// Roblox's body scaling resizes `MeshPart`s and layered clothing still
-/// fits them, so a cage scales with its part.
-pub fn scale_of(part: Option<&Instance>) -> Vec3 {
+/// A part's `Size` and `InitialSize`, where it has both.
+fn sizes(part: Option<&Instance>) -> Option<(Vec3, Vec3)> {
     let vector = |name: &str| match part?.properties.get(&name.into()) {
         Some(Variant::Vector3(vector)) => Some([vector.x, vector.y, vector.z].map(f64::from)),
         _ => None,
     };
-    let (Some(size), Some(initial)) = (vector("Size"), vector("InitialSize")) else {
+    Some((vector("Size")?, vector("InitialSize")?))
+}
+
+/// How far the cages on `part` are scaled along each of its axes, which
+/// are Roblox's on the part: its `Size` against its `InitialSize`, as
+/// Roblox scales a `MeshPart`'s mesh, 1 along an axis either doesn't give.
+/// Inferred, not checked in Studio: Roblox's body scaling resizes
+/// `MeshPart`s and layered clothing still fits them, so a cage scales with
+/// its part.
+pub fn scale_of(part: Option<&Instance>) -> Vec3 {
+    let Some((size, initial)) = sizes(part) else {
         return [1.0; 3];
     };
     [0, 1, 2].map(|axis| {
@@ -126,16 +132,15 @@ pub fn scale_of(part: Option<&Instance>) -> Vec3 {
     })
 }
 
-/// A cage node's `Lcl Scaling`: the part's `scale` ([`scale_of`]) along
-/// Blender's axes, in which its mesh is written.
+/// A wrap node's `Lcl Scaling`: its part's `scale` ([`scale_of`]) along
+/// Blender's object axes, which its cages inherit, their origins' places
+/// with them.
 pub fn scaling(scale: Vec3) -> Vec3 {
     [scale[0], scale[2], scale[1]]
 }
 
 /// A cage's mesh as the FBX holds it, and what keeps it unchanged.
 pub struct Written {
-    /// Its node's `Lcl Scaling` ([`scaling`]).
-    pub scaling: Vec3,
     /// The file's vertices as they are, in its node's space.
     pub mesh: shapes::Mesh,
     pub hash: String,
@@ -144,9 +149,8 @@ pub struct Written {
     pub loses: Vec<&'static str>,
 }
 
-/// A cage's mesh from its file, its node scaled by its part's `scale`
-/// ([`scale_of`]); `None` for a file with no faces.
-pub fn written(file: &mesh_file::Mesh, scale: Vec3) -> Option<Written> {
+/// A cage's mesh from its file; `None` for a file with no faces.
+pub fn written(file: &mesh_file::Mesh) -> Option<Written> {
     let mesh = native::file_geometry_as_it_is(file);
     if mesh.polygons.is_empty() {
         return None;
@@ -160,7 +164,6 @@ pub fn written(file: &mesh_file::Mesh, scale: Vec3) -> Option<Written> {
         loses.push("FACS");
     }
     Some(Written {
-        scaling: scaling(scale),
         hash: hash(&triangles),
         uvs: uvs_hash(
             mesh.positions.len(),
@@ -224,7 +227,7 @@ pub struct ReadCages<'s, 'a> {
     /// Each instance's parent.
     pub parents: &'s HashMap<usize, Option<usize>>,
     pub affines: &'s [Affine],
-    /// Each node's place in Roblox's world, a cage's its node's own.
+    /// Each node's place in Roblox's world.
     pub worlds: &'s [Frame],
     pub noise: &'s [Noise],
     pub ids: &'s HashMap<usize, i64>,
@@ -254,9 +257,10 @@ fn is_identity(matrix: &math::Mat3) -> bool {
 }
 
 /// A cage's mesh in its node's space, as its file has it: each point taken
-/// through the node's scale where it isn't its part's `scale`
-/// ([`scale_of`]), which a scale in Blender gives it, and in Roblox's axes.
-fn read_mesh(object: &Object, affine: &Affine, scale: Vec3) -> anyhow::Result<Option<ReadMesh>> {
+/// through the node's own scale, which a scale of the cage in Blender gives
+/// it, and in Roblox's axes. `affine` is the cage's world with its wrap's
+/// scale divided out ([`unscaled`]).
+fn read_mesh(object: &Object, affine: &Affine) -> anyhow::Result<Option<ReadMesh>> {
     let failed = || format!("Failed to read the cage {}", object.name);
     let node = object.geometry.context("A mesh has no geometry")?;
     let geometry = geometry::read(node).with_context(failed)?;
@@ -265,16 +269,7 @@ fn read_mesh(object: &Object, affine: &Affine, scale: Vec3) -> anyhow::Result<Op
     }
     let rotation = math::rotation_of(&affine.linear)
         .with_context(|| format!("{} is scaled flat", object.name))?;
-    let unscaled = scaling(scale).map(|value| 1.0 / value);
-    let unscale = [0, 1, 2].map(|row| {
-        let mut values = [0.0; 3];
-        values[row] = unscaled[row];
-        values
-    });
-    let mut shape = math::mul(
-        &unscale,
-        &math::mul(&math::transpose(&rotation), &affine.linear),
-    );
+    let mut shape = math::mul(&math::transpose(&rotation), &affine.linear);
     if is_identity(&shape) {
         shape = math::IDENTITY;
     }
@@ -340,6 +335,32 @@ fn read_mesh(object: &Object, affine: &Affine, scale: Vec3) -> anyhow::Result<Op
     }))
 }
 
+/// A cage's world `cage` with its wrap's scale divided out: on the wrap's
+/// node `wrap` turned and moved as it is but not scaled. The scale is the
+/// wrap's own, as written, times any its part was given in Blender, so a
+/// part scaled in Blender and a `Size` changed are one: the cage's file
+/// and origin come back as they were, its part's `Size` its own edit.
+fn unscaled(wrap: &Affine, cage: &Affine) -> Option<Affine> {
+    let rotation = math::rotation_of(&wrap.linear)?;
+    if math::determinant(&wrap.linear).abs() < 1e-12 {
+        return None;
+    }
+    let inverse = math::inverse(&wrap.linear);
+    let offset = math::sub(&cage.translation, &wrap.translation);
+    Some(Affine {
+        linear: math::mul(&rotation, &math::mul(&inverse, &cage.linear)),
+        translation: math::add(
+            &wrap.translation,
+            &math::mul_vec(&rotation, &math::mul_vec(&inverse, &offset)),
+        ),
+    })
+}
+
+/// How far a node is scaled along each of its axes, from its world.
+fn scale_in(affine: &Affine) -> Vec3 {
+    [0, 1, 2].map(|axis| math::length(&math::column(&affine.linear, axis)))
+}
+
 /// Reads the cages back into the tree: each cage's mesh a file for its
 /// wrap's property, which is left empty, and its origin where its mesh was
 /// moved on its part.
@@ -351,6 +372,7 @@ pub fn read(
     let class = |node: usize| scene.classes[node].as_deref().unwrap_or_default();
     let mut files = Vec::new();
     let mut found: HashSet<(usize, &'static str)> = HashSet::new();
+    let mut unscalable: HashSet<usize> = HashSet::new();
     for (&node, cage_node) in scene.cages {
         let object = &scene.objects[node];
         let mut wrap = object.parent;
@@ -387,9 +409,27 @@ pub fn read(
             );
             continue;
         }
-        let part = scene.parents[&wrap].and_then(|part| scene.referents.get(&part));
-        let scale = scale_of(part.and_then(|&part| dom.get_by_ref(part)));
-        let Some(read) = read_mesh(object, &scene.affines[node], scale)? else {
+        let affine = unscaled(&scene.affines[wrap], &scene.affines[node])
+            .with_context(|| format!("{wrap_name} is scaled flat"))?;
+        // A part with no InitialSize gives its cages no scale to keep one
+        // given in Blender by.
+        if let Some(part) = scene.parents[&wrap]
+            && let Some(&part_referent) = scene.referents.get(&part)
+            && let Some(part_instance) = dom.get_by_ref(part_referent)
+            && sizes(Some(part_instance)).is_none()
+            && scale_in(&scene.affines[part])
+                .iter()
+                .any(|scale| (scale - 1.0).abs() > 0.0001)
+            && unscalable.insert(wrap)
+        {
+            warn!(
+                "{} is scaled in Blender, and {wrap_name}'s cages with it, but it has no \
+                 InitialSize to scale them by, so they come back at their files' size and the \
+                 next export draws them so",
+                part_instance.name
+            );
+        }
+        let Some(read) = read_mesh(object, &affine)? else {
             warn!(
                 "{} has no faces, so {wrap_name}'s {} comes back empty with no file",
                 object.name, cage.property
@@ -424,13 +464,19 @@ pub fn read(
             }
         }
 
-        // The origin, where the mesh isn't where the generic value puts it
-        // on the wrap's part.
+        // The origin, where the mesh, its wrap's scale divided out, isn't
+        // where the generic value puts it on the wrap's part.
         let part_world = scene.parents[&wrap].map_or(Frame::IDENTITY, |part| scene.worlds[part]);
         let noise = scene.noise[node];
         let instance = dom.get_by_ref_mut(referent).unwrap();
         let generic = origin(instance.properties.get(&cage.origin.into()));
-        let world = scene.worlds[node];
+        let world = Frame {
+            rotation: math::mul(
+                &math::rotation_of(&affine.linear).unwrap_or(BLENDER_TO_ROBLOX),
+                &math::transpose(&BLENDER_TO_ROBLOX),
+            ),
+            position: affine.translation,
+        };
         if !generic::agree_at(&part_world.mul(&generic), &world, noise) {
             let stored = match instance.properties.get(&cage.origin.into()) {
                 Some(Variant::CFrame(cframe)) => *cframe,
