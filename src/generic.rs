@@ -2407,7 +2407,8 @@ pub fn read(
         });
     }
     // The skinned part each joint's bone carries: the one its Part1 names,
-    // whose mesh hangs from the armature.
+    // or an AnimationConstraint's Attachment1 is in, whose mesh hangs from
+    // the armature.
     let mut skinned: HashMap<usize, usize> = HashMap::new();
     {
         let mut part_of_id: HashMap<String, usize> = HashMap::new();
@@ -2418,6 +2419,22 @@ pub fn read(
                 part_of_id.insert(format!("#{id}"), index);
             }
         }
+        let object_of_id: HashMap<String, usize> = (0..count)
+            .filter_map(|index| match infos[index].settings.get(ID).map(Raw::int) {
+                Some(Ok(id)) => Some((format!("#{id}"), index)),
+                _ => None,
+            })
+            .collect();
+        // The id of the part an attachment is in: its roblox_parent, which
+        // a node under a skinned mesh always has, or its FBX parent's.
+        let part_id_of = |attachment: usize| match infos[attachment].settings.get(PARENT) {
+            Some(raw) => raw.int().ok().map(|id| format!("#{id}")),
+            None => objects[attachment]
+                .parent
+                .and_then(|parent| infos[parent].settings.get(ID))
+                .and_then(|raw| raw.int().ok())
+                .map(|id| format!("#{id}")),
+        };
         for (index, object) in objects.iter().enumerate() {
             let is_joint_bone =
                 object.kind == Kind::Bone && native::is_joint_class(database, class_of(index));
@@ -2427,12 +2444,21 @@ pub fn read(
             if !is_joint_bone || carries_mesh {
                 continue;
             }
-            let part1 = infos[index]
-                .values
-                .iter()
-                .find(|(name, _)| name == "Part1")
-                .and_then(|(_, raw)| raw.text().ok());
-            if let Some(&part) = part1.and_then(|part1| part_of_id.get(part1)) {
+            let named = |property: &str| {
+                infos[index]
+                    .values
+                    .iter()
+                    .find(|(name, _)| name == property)
+                    .and_then(|(_, raw)| raw.text().ok())
+            };
+            let part1 = if schema::is_a(database, class_of(index), "AnimationConstraint") {
+                named("Attachment1")
+                    .and_then(|attachment| object_of_id.get(attachment))
+                    .and_then(|&attachment| part_id_of(attachment))
+            } else {
+                named("Part1").map(str::to_owned)
+            };
+            if let Some(&part) = part1.and_then(|part1| part_of_id.get(&part1)) {
                 skinned.entry(index).or_insert(part);
             }
         }
@@ -2800,6 +2826,7 @@ pub fn read(
 
     // Properties.
     let mut unresolved = Vec::new();
+    let mut moved = HashMap::new();
     for &index in &instances {
         let referent = referents[&index];
         let class = class_of(index);
@@ -3051,6 +3078,7 @@ pub fn read(
                     _ => to_model::cframe(&Frame::IDENTITY),
                 };
                 let cframe = merged_cframe(Some(&stored), &native, above[index]);
+                moved.insert(index, stored);
                 values.insert(
                     property,
                     match place {
@@ -3222,6 +3250,7 @@ pub fn read(
             worlds: &worlds,
             meshes: &meshes,
             scales: &scales,
+            moved: &moved,
             stored_hashes: &stored_hashes,
             placeholders: &placeholders,
             ids: &ids,

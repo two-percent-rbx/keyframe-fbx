@@ -1146,6 +1146,10 @@ pub struct ReadScene<'a> {
     /// The largest coordinate of each node's place and its FBX ancestors',
     /// the scale of its float32 noise.
     pub scales: &'a [generic::Noise],
+    /// The nodes whose place, read from the file, isn't their generic one,
+    /// as an `Attachment`'s empty moved on its part is, with the generic
+    /// value the file stored.
+    pub moved: &'a HashMap<usize, rbx_dom_weak::types::CFrame>,
     /// `roblox_mesh_hash` and `roblox_placeholder` of each node with one.
     pub stored_hashes: &'a HashMap<usize, String>,
     pub placeholders: &'a HashSet<usize>,
@@ -1651,6 +1655,7 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
 
     // Joints' bones.
     let mut moved_joints = Vec::new();
+    let mut moved_constraints = Vec::new();
     for bone in 0..hierarchy.kinds.len() {
         if !hierarchy.is_joint_bone[bone] {
             continue;
@@ -1672,17 +1677,6 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
             );
         }
         let joint = world(bone);
-        if is_a(bone, "AnimationConstraint") {
-            if let Some((_, a0)) = attached(dom, bone, "Attachment0")
-                && !generic::agree_at(&world(a0), &joint, scale(&[a0, bone]))
-            {
-                log::warn!(
-                    "{name}'s bone isn't at its Attachment0, which wins: an AnimationConstraint \
-                     rests where its attachments are"
-                );
-            }
-            continue;
-        }
         let part0 = match hierarchy.link(part1) {
             Link::Joint { from, .. } => from,
             _ => None,
@@ -1691,6 +1685,73 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
         // bone moved in edit mode leaves both parts where they were: the
         // bone has to be where the generic joint puts it too.
         let is_skinned = hierarchy.skin_bone.contains_key(&part1);
+        if is_a(bone, "AnimationConstraint") {
+            let ends = attached(dom, bone, "Attachment0").zip(attached(dom, bone, "Attachment1"));
+            let Some(((attached0, a0), (attached1, a1))) = ends else {
+                continue;
+            };
+            // Its parts are its attachments' parents, which a bone hung
+            // elsewhere doesn't change; a welded group counts as one part.
+            if part0.is_none_or(|part0| group(part0) != group(attached0))
+                || attached1 != part1
+                || !scene.meshes.contains_key(&attached0)
+            {
+                log::warn!(
+                    "{name}'s bone was moved in Blender to join other parts than its attachments \
+                     are in, and an AnimationConstraint joins the parts of its attachments, so it \
+                     is kept as they say"
+                );
+                continue;
+            }
+            let ends = [(attached0, a0), (part1, a1)];
+            let attachment = |dom: &WeakDom, end: (usize, usize)| {
+                world(end.0).mul(&generic_frame(dom, end.1, "CFrame"))
+            };
+            let is_kept = generic::agree_at(
+                &attachment(dom, ends[0]).mul(&generic_frame(dom, a1, "CFrame").inverse()),
+                &world(part1),
+                scale(&[attached0, part1, a0, a1]),
+            ) && (!is_skinned
+                || generic::agree_at(&attachment(dom, ends[1]), &joint, scale(&[part1, a1, bone])));
+            if is_kept {
+                continue;
+            }
+            // The bone's rest on each part is its attachment's CFrame; one
+            // already there keeps its value.
+            let mut is_moved = false;
+            for (part, end) in ends {
+                let noise = scale(&[part, end, bone]);
+                if generic::agree_at(&attachment(dom, (part, end)), &joint, noise) {
+                    continue;
+                }
+                let stored = match scene.moved.get(&end) {
+                    Some(stored) => Some(*stored),
+                    None => match value(dom, end, "CFrame") {
+                        Some(Variant::CFrame(cframe)) => Some(cframe),
+                        _ => None,
+                    },
+                };
+                if scene.moved.contains_key(&end) {
+                    log::warn!(
+                        "{}'s empty was moved off {name}'s bone in Blender, and the bone is the \
+                         joint, so the attachment is where the bone puts it: move the bone in \
+                         edit mode to move the joint",
+                        name_of(dom, end)
+                    );
+                }
+                let native = world(part).inverse().mul(&joint);
+                let cframe = generic::merged_cframe(stored.as_ref(), &native, noise);
+                dom.get_by_ref_mut(scene.referents[&end])
+                    .unwrap()
+                    .properties
+                    .insert("CFrame".into(), Variant::CFrame(cframe));
+                is_moved = true;
+            }
+            if is_moved {
+                moved_constraints.push(name.clone());
+            }
+            continue;
+        }
         let is_kept = part0.is_some_and(|part0| {
             joint_pair(dom, bone).is_some_and(|((generic0, generic1), offset)| {
                 is_same_pair((generic0, generic1), (part0, part1))
@@ -1759,6 +1820,14 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
              exported posed, which Blender writes as the bones' rest. Their C0 and C1 are taken \
              from the bones, so a pose is kept as the joints' rest",
             moved_joints.join(", ")
+        );
+    }
+    if !moved_constraints.is_empty() {
+        log::warn!(
+            "The AnimationConstraints {} aren't at their rest: their bones were moved in Blender, or \
+             the file was exported posed, which Blender writes as the bones' rest. Their \
+             attachments' CFrames are taken from the bones, so a pose is kept as the joints' rest",
+            moved_constraints.join(", ")
         );
     }
 
