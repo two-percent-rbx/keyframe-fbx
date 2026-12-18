@@ -130,6 +130,13 @@ enum Command {
         /// write nothing
         #[arg(long)]
         list_assets: bool,
+
+        /// Write each union (UnionOperation, IntersectOperation) as a
+        /// MeshPart of its solved shape, in its place with its properties
+        /// that a MeshPart has, whose mesh import writes as a new file;
+        /// without it a union is a mesh of its shape that comes back a union
+        #[arg(long = "unions-as-meshparts")]
+        unions_as_mesh_parts: bool,
     },
     /// Build a Roblox model from an FBX that export wrote, or any FBX
     ///
@@ -228,6 +235,7 @@ fn main() -> ExitCode {
             assets,
             api_key,
             list_assets,
+            unions_as_mesh_parts,
         } => {
             if list_assets {
                 tree_commands::list_assets(&input).map(|uris| {
@@ -243,6 +251,7 @@ fn main() -> ExitCode {
                         output: output.as_deref(),
                         assets: assets.as_deref(),
                         key: key.as_deref(),
+                        unions_as_mesh_parts,
                     },
                     &delivery::Delivery::new(),
                 )

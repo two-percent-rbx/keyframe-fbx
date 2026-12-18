@@ -8,7 +8,7 @@
 use super::{
     geometry,
     math::{self, Vec3},
-    mesh, schema,
+    mesh, schema, unions,
 };
 use rbx_dom_weak::{Instance, types::Variant};
 use rbx_reflection::ReflectionDatabase;
@@ -41,30 +41,41 @@ pub enum Shape {
 }
 
 /// The mesh the library makes for a part, and whether it is a `MeshPart`'s
-/// placeholder.
+/// placeholder or a union's solved shape (`unions`), which `shape` isn't.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Made {
     pub shape: Shape,
     pub is_placeholder: bool,
+    pub is_union: bool,
 }
 
 /// The classes whose geometry the library makes and ignores coming back.
 pub const SHAPE_CLASSES: [&str; 4] = ["Part", "WedgePart", "CornerWedgePart", "TrussPart"];
 
 /// The mesh the library makes for an instance, `None` for one that isn't a
-/// part with a mesh: a union (slice 7) or `Terrain` stays an empty.
+/// part with a mesh: a union whose solved shape can't be read, or `Terrain`,
+/// stays an empty.
 pub fn of(database: &ReflectionDatabase, instance: &Instance) -> Option<Made> {
     let class = instance.class.as_str();
     let made = |shape| {
         Some(Made {
             shape,
             is_placeholder: false,
+            is_union: false,
         })
     };
     if schema::is_a(database, class, "MeshPart") {
         return Some(Made {
             shape: Shape::Block,
             is_placeholder: true,
+            is_union: false,
+        });
+    }
+    if unions::is_union(database, class) {
+        return unions::of(database, instance).map(|_| Made {
+            shape: Shape::Block,
+            is_placeholder: false,
+            is_union: true,
         });
     }
     if schema::is_a(database, class, "WedgePart") {

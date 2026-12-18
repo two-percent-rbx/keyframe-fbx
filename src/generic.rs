@@ -16,6 +16,7 @@ use super::{
     shapes, skins, takes,
     to_model::{self, BLENDER_TO_ROBLOX, CENTIMETRES_PER_STUD, HALF_TURN_Y},
     tree::{AssetKey, Assets},
+    unions,
     writer::{self, Node, Value},
 };
 use anyhow::{Context, bail, ensure};
@@ -563,6 +564,14 @@ pub fn nodes_with_assets(
             instance(index).name
         );
     }
+    for index in 0..count {
+        let union = instance(index);
+        if unions::is_union(database, &union.class)
+            && let Some(why) = unions::why_none(union)
+        {
+            warn!("{} is an empty with every property, as {why}", union.name);
+        }
+    }
     // Each MeshPart's skinned mesh file, its skin read.
     let mut skinned: HashMap<usize, mesh_file::Mesh> = HashMap::new();
     for index in 0..count {
@@ -927,9 +936,33 @@ pub fn nodes_with_assets(
                 native::Kind::Mesh(made) => {
                     let size = native::size(database, instance);
                     let mut mesh = None;
+                    if made.is_union
+                        && let Some(solved) = unions::of(database, instance)
+                    {
+                        let initial = unions::initial_size(instance, &solved);
+                        mesh = Some(unions::geometry(&solved, size, initial));
+                        let centre = unions::centre(&solved);
+                        if centre != [0.0; 3] {
+                            customs.push((
+                                unions::CENTRE.to_owned(),
+                                Custom::Text(unions::write_centre(centre)),
+                            ));
+                        }
+                    }
                     if made.is_placeholder {
                         let uri = mesh_uri(instance);
-                        if let Some((key, bytes)) = mesh_file_of(uri) {
+                        // A mesh with no URI may be given by its instance,
+                        // as a union made a MeshPart's is.
+                        let label = format!("#{}", node + 1);
+                        let given = match mesh_file_of(uri) {
+                            Some(found) => Some((found, uri)),
+                            None if uri.is_empty() => assets
+                                .0
+                                .get_key_value(&AssetKey::Instance(walk.referent))
+                                .map(|found| (found, label.as_str())),
+                            None => None,
+                        };
+                        if let Some(((key, bytes), uri)) = given {
                             used_assets.insert(key);
                             if let Some(file) = read_mesh_file(&mut mesh_files, uri, bytes) {
                                 if let Some(skin) = skin_of.get(&node) {
@@ -965,7 +998,8 @@ pub fn nodes_with_assets(
                                         file.faces_left_out
                                     );
                                 }
-                                held.push(("MeshContent", uri.to_owned(), None));
+                                // A mesh given by its instance has no URI to hold.
+                                held.push(("MeshContent", mesh_uri(instance).to_owned(), None));
                                 mesh = Some(native::file_geometry(&file, size));
                             }
                         }
@@ -1522,7 +1556,7 @@ pub fn nodes_with_assets(
         .filter(|key| !used_assets.contains(key))
         .map(|key| match key {
             AssetKey::Uri(uri) => uri.clone(),
-            AssetKey::Instance(_) => "a union's mesh".to_owned(),
+            AssetKey::Instance(_) => "a mesh given by its instance".to_owned(),
         })
         .collect();
     unused.sort();
@@ -2279,7 +2313,18 @@ pub fn read(
             if let Some(mesh) = meshes.get(&index)
                 && !cage_nodes.contains_key(&index)
             {
-                return mesh.frame;
+                // A union is off its mesh's bounds by its shape's centre.
+                let centre = match infos[index].settings.get(unions::CENTRE).map(Raw::text) {
+                    Some(Ok(text)) => unions::read_centre(text),
+                    _ => None,
+                };
+                return match centre {
+                    Some(centre) => mesh.frame.mul(&Frame {
+                        rotation: math::IDENTITY,
+                        position: [0, 1, 2].map(|axis| -centre[axis] * mesh.size[axis]),
+                    }),
+                    None => mesh.frame,
+                };
             }
             let rotation = math::rotation_of(&affine.linear).unwrap_or(BLENDER_TO_ROBLOX);
             let attribute = objects[index]
@@ -3255,6 +3300,7 @@ pub fn part_mesh(
         frame: shape.frame,
         size: shape.size,
         mesh: mesh::write(&shape.triangles),
+        triangles: shape.triangles,
         hash: shapes::hash(&triangles),
         is_skinned: false,
         is_skin_unchanged: true,

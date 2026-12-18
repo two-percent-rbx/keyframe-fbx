@@ -481,6 +481,7 @@ pub fn geometry(
                         shapes::Made {
                             shape: Shape::Block,
                             is_placeholder: true,
+                            is_union: false,
                         },
                         scale.map(|value| value.abs().max(0.001) as f32),
                     ),

@@ -5,7 +5,7 @@
 use crate::delivery::{API_KEY_VARIABLE, Fetch};
 use anyhow::{Context, bail};
 use rbx_dom_weak::types::Ref;
-use rbx_fbx::{AssetKey, AssetKind, AssetRequest, Assets, Tree};
+use rbx_fbx::{AssetKey, AssetKind, AssetRequest, Assets, ExportOptions, Tree};
 use std::{
     collections::BTreeMap,
     ffi::OsStr,
@@ -52,6 +52,8 @@ pub struct Export<'a> {
     pub assets: Option<&'a Path>,
     /// The Open Cloud API key, from `--api-key` or the environment.
     pub key: Option<&'a str>,
+    /// Whether each union is written as a `MeshPart` of its solved shape.
+    pub unions_as_mesh_parts: bool,
 }
 
 /// The key from `--api-key`, or else from the environment; never printed.
@@ -194,7 +196,10 @@ pub fn export(export: &Export, fetch: &dyn Fetch) -> anyhow::Result<Exported> {
         }
     }
 
-    let bytes = rbx_fbx::tree_to_fbx(&dom, &roots, &assets)
+    let options = ExportOptions {
+        unions_as_mesh_parts: export.unions_as_mesh_parts,
+    };
+    let bytes = rbx_fbx::tree_to_fbx_with(&dom, &roots, &assets, &options)
         .with_context(|| format!("Failed to export {}", input.display()))?;
     write(&output, &bytes)?;
     println!(
@@ -527,6 +532,7 @@ mod tests {
                 output: None,
                 assets: Some(&cache),
                 key: Some("the key"),
+                unions_as_mesh_parts: false,
             },
             &fetch,
         )
@@ -565,6 +571,7 @@ mod tests {
                 output: None,
                 assets: Some(&cache),
                 key: Some("the key"),
+                unions_as_mesh_parts: false,
             },
             &again,
         )
@@ -591,6 +598,7 @@ mod tests {
                 output: Some(&folder.path().join("out.fbx")),
                 assets: None,
                 key: None,
+                unions_as_mesh_parts: false,
             },
             &fetch,
         )
@@ -618,6 +626,7 @@ mod tests {
                 output: None,
                 assets: Some(&cache),
                 key: Some("key"),
+                unions_as_mesh_parts: false,
             },
             &fake(),
         )
@@ -752,6 +761,7 @@ mod tests {
                 output: None,
                 assets: Some(&cache),
                 key: Some("the key"),
+                unions_as_mesh_parts: false,
             },
             &fetch,
         )
@@ -786,6 +796,7 @@ mod tests {
                 output: None,
                 assets: Some(&cache),
                 key: Some("the key"),
+                unions_as_mesh_parts: false,
             },
             &again,
         )
@@ -839,6 +850,7 @@ mod tests {
                 output: None,
                 assets: Some(&cache),
                 key: None,
+                unions_as_mesh_parts: false,
             },
             &image_fake(),
         )
@@ -895,6 +907,7 @@ mod tests {
                 output: None,
                 assets: None,
                 key: None,
+                unions_as_mesh_parts: false,
             },
             &fetch,
         )

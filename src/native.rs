@@ -12,9 +12,10 @@ use super::{
     generic, lights,
     looks::{Form, Plan},
     math::{self, Frame, Vec3},
-    mesh_file, names, scene, schema,
+    mesh, mesh_file, names, scene, schema,
     shapes::{self, Made},
     to_model::{self, BLENDER_TO_ROBLOX},
+    unions,
 };
 use rbx_dom_weak::{
     Instance, WeakDom,
@@ -1123,6 +1124,8 @@ pub struct PartMesh {
     pub frame: Frame,
     pub size: Vec3,
     pub mesh: Vec<u8>,
+    /// The triangles `mesh` was written from, in the part's space.
+    pub triangles: Vec<[mesh::Corner; 3]>,
     pub hash: String,
     /// Whether the mesh file is a skinned one.
     pub is_skinned: bool,
@@ -1163,9 +1166,32 @@ pub struct MeshFile {
     pub is_unchanged: bool,
 }
 
+/// A part's triangles as a mesh file at `initial`, each position taken
+/// from the part's `size` to it on each axis and each normal by the inverse.
+fn at_size(
+    triangles: &[[mesh::Corner; 3]],
+    size: rbx_dom_weak::types::Vector3,
+    initial: rbx_dom_weak::types::Vector3,
+) -> Vec<u8> {
+    let scale: Vec3 = [initial.x / size.x, initial.y / size.y, initial.z / size.z].map(f64::from);
+    let scaled: Vec<[mesh::Corner; 3]> = triangles
+        .iter()
+        .map(|triangle| {
+            triangle.map(|corner| mesh::Corner {
+                position: [0, 1, 2].map(|axis| corner.position[axis] * scale[axis]),
+                normal: corner.normal.and_then(|normal| {
+                    math::normalize3(&[0, 1, 2].map(|axis| normal[axis] / scale[axis]))
+                }),
+                ..corner
+            })
+        })
+        .collect();
+    mesh::write(&scaled)
+}
+
 /// The physics data Roblox works out from a mesh, left at its default once
 /// the mesh is a new one (`docs/mapping.md`, Parts, Physics data).
-const PHYSICS: [&str; 8] = [
+pub const PHYSICS: [&str; 8] = [
     "PhysicsData",
     "PhysicalConfigData",
     "AeroMeshData",
@@ -1361,6 +1387,15 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
     let mut resolved: HashMap<usize, Resolved> = HashMap::new();
     let mut parts: Vec<usize> = scene.meshes.keys().copied().collect();
     parts.sort_unstable();
+    // A union whose mesh was edited comes back as it was, its place too.
+    let edited_unions: HashSet<usize> = parts
+        .iter()
+        .copied()
+        .filter(|&part| {
+            unions::is_union(database, class(part))
+                && scene.stored_hashes.get(&part) != Some(&scene.meshes[&part].hash)
+        })
+        .collect();
     for &start in &parts {
         // The chain of parts each placed on the next, resolved from its end.
         let mut chain = vec![start];
@@ -1374,8 +1409,12 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
             if resolved.contains_key(&part) {
                 continue;
             }
-            let native = world(part);
             let generic = generic_cframes[&part];
+            let native = if edited_unions.contains(&part) {
+                generic
+            } else {
+                world(part)
+            };
             let on_base = predicted(dom, part).and_then(|(base, offset)| {
                 let base_resolved = resolved.get(&base)?;
                 generic::agree_at(&world(base).mul(&offset), &native, scale(&[part, base]))
@@ -1413,6 +1452,14 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
             continue;
         };
         let name = name_of(dom, part);
+        if edited_unions.contains(&part) {
+            log::warn!(
+                "{name}'s mesh was edited in Blender, and a {}'s can't be: it comes back as it \
+                 was; export with unions as MeshParts to edit its shape",
+                class(part)
+            );
+            continue;
+        }
         // Each axis that agrees with the generic size keeps it.
         let size = {
             let generic = match value(dom, part, "Size") {
@@ -1471,6 +1518,22 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
         // new mesh, a mesh file's edited, a placeholder modelled over or a
         // mesh made a MeshPart in Blender.
         let is_kept = held.is_some() && is_unchanged;
+        // A mesh the FBX was written with that no URI named, as a union made
+        // a MeshPart has: its file is at the part's `InitialSize`, as it was
+        // written, where the part has one.
+        let initial = match instance.properties.get(&"InitialSize".into()) {
+            Some(Variant::Vector3(initial))
+                if is_unchanged
+                    && held.is_none()
+                    && !mesh.is_skinned
+                    && [initial.x, initial.y, initial.z]
+                        .iter()
+                        .all(|value| value.is_finite() && *value > 0.0) =>
+            {
+                Some(*initial)
+            }
+            _ => None,
+        };
         let previous = match held {
             Some(uri) => Some(uri.clone()),
             None => match instance.properties.get(&"MeshContent".into()) {
@@ -1504,14 +1567,20 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
         instance
             .properties
             .insert("MeshContent".into(), Variant::Content(Content::none()));
-        instance.properties.insert(
-            "InitialSize".into(),
-            Variant::Vector3(rbx_dom_weak::types::Vector3::new(
-                mesh.size[0] as f32,
-                mesh.size[1] as f32,
-                mesh.size[2] as f32,
-            )),
-        );
+        let bytes = match initial {
+            Some(initial) => at_size(&mesh.triangles, size, initial),
+            None => {
+                instance.properties.insert(
+                    "InitialSize".into(),
+                    Variant::Vector3(rbx_dom_weak::types::Vector3::new(
+                        mesh.size[0] as f32,
+                        mesh.size[1] as f32,
+                        mesh.size[2] as f32,
+                    )),
+                );
+                mesh.mesh.clone()
+            }
+        };
         for property in PHYSICS {
             match default_of(database, "MeshPart", property) {
                 Some(default) => {
@@ -1528,7 +1597,7 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
         let id = scene.ids.get(&part).copied().unwrap_or_default();
         files.push(MeshFile {
             name: format!("{id}.MeshContent.mesh"),
-            bytes: mesh.mesh.clone(),
+            bytes,
             instance: referent,
             property: "MeshContent".to_owned(),
             previous,

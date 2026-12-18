@@ -7,7 +7,7 @@ use super::{
     reader::{self, Property},
     scene::{self, Kind},
     schema::{self, Known},
-    shapes, takes, to_model,
+    shapes, takes, to_model, unions,
 };
 use anyhow::Context;
 use rbx_dom_weak::{
@@ -17,8 +17,8 @@ use rbx_dom_weak::{
 use rbx_reflection::ReflectionDatabase;
 use std::collections::{BTreeMap, HashMap};
 
-/// What the caller hands the bytes of: an asset by its URI, or a union's
-/// mesh by its instance.
+/// What the caller hands the bytes of: an asset by its URI, or a mesh by
+/// its instance, for a `MeshPart` whose `MeshContent` names none.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum AssetKey {
     Uri(String),
@@ -136,8 +136,32 @@ impl Assets {
 /// properties (`docs/mapping.md`, The generic layer). The same tree always
 /// gives the same bytes.
 pub fn tree_to_fbx(dom: &WeakDom, roots: &[Ref], assets: &Assets) -> Result<Vec<u8>, Error> {
-    generic::write_with_assets(dom, roots, assets, rbx_reflection_database::get_bundled())
-        .map_err(Error)
+    tree_to_fbx_with(dom, roots, assets, &ExportOptions::default())
+}
+
+/// How [`tree_to_fbx_with`] writes a tree.
+#[derive(Clone, Debug, Default)]
+pub struct ExportOptions {
+    /// Writes each union that has a solved shape as a `MeshPart` of it,
+    /// in its place and with its referent, its mesh a new file coming back
+    /// (`docs/mapping.md`, Unions); a union is shown as a mesh of its shape
+    /// and comes back a union without it.
+    pub unions_as_mesh_parts: bool,
+}
+
+/// [`tree_to_fbx`], written as `options` says.
+pub fn tree_to_fbx_with(
+    dom: &WeakDom,
+    roots: &[Ref],
+    assets: &Assets,
+    options: &ExportOptions,
+) -> Result<Vec<u8>, Error> {
+    let database = rbx_reflection_database::get_bundled();
+    if options.unions_as_mesh_parts {
+        let (dom, assets) = unions::as_mesh_parts(dom, roots, assets, database).map_err(Error)?;
+        return generic::write_with_assets(&dom, roots, &assets, database).map_err(Error);
+    }
+    generic::write_with_assets(dom, roots, assets, database).map_err(Error)
 }
 
 /// The files an FBX names beside it, a `Video`'s `RelativeFilename` with no

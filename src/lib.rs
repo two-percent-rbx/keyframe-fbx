@@ -81,6 +81,7 @@ mod skins;
 mod takes;
 mod to_model;
 mod tree;
+mod unions;
 mod writer;
 
 pub use compare::{
@@ -92,8 +93,9 @@ use math::{Mat3, Vec3};
 use scene::{Interpolation, Scene, TICKS_PER_SECOND};
 use std::collections::{BTreeMap, BTreeSet};
 pub use tree::{
-    AssetKey, AssetKind, AssetRequest, Assets, Tree, TreeFile, UnresolvedRef, assets_needed,
-    check_image, check_mesh, fbx_files_needed, fbx_to_tree, read_model_file, tree_to_fbx,
+    AssetKey, AssetKind, AssetRequest, Assets, ExportOptions, Tree, TreeFile, UnresolvedRef,
+    assets_needed, check_image, check_mesh, fbx_files_needed, fbx_to_tree, read_model_file,
+    tree_to_fbx, tree_to_fbx_with,
 };
 
 /// The longest clip converted, an hour.
@@ -721,3 +723,5 @@ mod tests;
 mod to_fbx_tests;
 #[cfg(test)]
 mod tree_tests;
+#[cfg(test)]
+mod unions_tests;
