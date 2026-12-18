@@ -2,7 +2,7 @@
 //! own (`docs/mapping.md`, Parts): a `Part` of each `Shape`, a `WedgePart`,
 //! a `CornerWedgePart`, a `TrussPart`, a `VehicleSeat` (a `BasePart` with no
 //! `Shape`, drawn as a block), and the placeholder box of a `MeshPart`, each
-//! filling its `Size`. And the hash a mesh node carries, by which an edit to
+//! filling its `Size`, a ball and a cylinder as far as they are round. And the hash a mesh node carries, by which an edit to
 //! its geometry is seen (Mesh hashes).
 
 use super::{
@@ -23,8 +23,14 @@ const RINGS: usize = 16;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shape {
     Block,
+    /// A sphere, round whatever the box it is in: its diameter is the
+    /// box's smallest side.
     Ball,
-    /// Along X.
+    /// A sphere stretched to fill its box, as a `SpecialMesh` of `MeshType`
+    /// `Sphere` is.
+    Ellipsoid,
+    /// Along X, round: its length is the box's X, its diameter the smaller
+    /// of its Y and Z.
     Cylinder,
     /// A box whose top face is cut from the top back edge (+Z) to the bottom
     /// front edge (-Z).
@@ -186,9 +192,23 @@ fn ellipsoid_normal(point: &Vec3, half: &Vec3) -> Vec3 {
     math::normalize3(&gradient).unwrap_or([0.0, 1.0, 0.0])
 }
 
-/// The mesh of `shape` filling a box of `size`.
+/// The box `shape`'s mesh fills when it is made for a box of `size`: a ball
+/// and a cylinder are round, so they are no larger than the smallest of the
+/// sides they are round across.
+pub fn bounds(shape: Shape, size: [f32; 3]) -> [f32; 3] {
+    match shape {
+        Shape::Ball => [size[0].min(size[1]).min(size[2]); 3],
+        Shape::Cylinder => {
+            let diameter = size[1].min(size[2]);
+            [size[0], diameter, diameter]
+        }
+        _ => size,
+    }
+}
+
+/// The mesh of `shape` for a box of `size`, filling its `bounds`.
 pub fn make(shape: Shape, size: [f32; 3]) -> Mesh {
-    let half: Vec3 = size.map(|value| f64::from(value) / 2.0);
+    let half: Vec3 = bounds(shape, size).map(|value| f64::from(value) / 2.0);
     let [x, y, z] = half;
     let mut builder = Builder::default();
     match shape {
@@ -289,7 +309,7 @@ pub fn make(shape: Shape, size: [f32; 3]) -> Mesh {
                 builder.flat(face.iter().map(|corner| first + corner).collect());
             }
         }
-        Shape::Ball => {
+        Shape::Ball | Shape::Ellipsoid => {
             let angle = std::f64::consts::PI / RINGS as f64;
             let around = 2.0 * std::f64::consts::PI / SEGMENTS as f64;
             let top = builder.points(&[[0.0, y, 0.0]]);
@@ -470,9 +490,10 @@ pub fn hash(triangles: &[[(Vec3, [f64; 2]); 3]]) -> String {
 mod tests {
     use super::*;
 
-    const SHAPES: [Shape; 7] = [
+    const SHAPES: [Shape; 8] = [
         Shape::Block,
         Shape::Ball,
+        Shape::Ellipsoid,
         Shape::Cylinder,
         Shape::Wedge,
         Shape::CornerWedge,
@@ -480,7 +501,7 @@ mod tests {
         Shape::Pyramid,
     ];
 
-    fn bounds(mesh: &Mesh) -> (Vec3, Vec3) {
+    fn extent(mesh: &Mesh) -> (Vec3, Vec3) {
         let mut low = [f64::INFINITY; 3];
         let mut high = [f64::NEG_INFINITY; 3];
         for point in &mesh.positions {
@@ -497,10 +518,11 @@ mod tests {
         let size = [2.0, 3.5, 0.75];
         for shape in SHAPES {
             let mesh = make(shape, size);
-            let (low, high) = bounds(&mesh);
+            let (low, high) = extent(&mesh);
+            let filled = bounds(shape, size);
             for axis in 0..3 {
-                assert_eq!(high[axis], f64::from(size[axis]) / 2.0, "{shape:?}");
-                assert_eq!(low[axis], -f64::from(size[axis]) / 2.0, "{shape:?}");
+                assert_eq!(high[axis], f64::from(filled[axis]) / 2.0, "{shape:?}");
+                assert_eq!(low[axis], -f64::from(filled[axis]) / 2.0, "{shape:?}");
             }
             for point in &mesh.positions {
                 for value in point {
@@ -508,6 +530,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_ball_and_a_cylinder_are_round_and_an_ellipsoid_is_not() {
+        let size = [2.0, 3.5, 0.75];
+        assert_eq!(bounds(Shape::Ball, size), [0.75; 3]);
+        assert_eq!(bounds(Shape::Cylinder, size), [2.0, 0.75, 0.75]);
+        assert_eq!(bounds(Shape::Ellipsoid, size), size);
+        assert_eq!(bounds(Shape::Block, size), size);
+        assert_eq!(bounds(Shape::Wedge, size), size);
+        // Every point of the ball is as far from its middle as any other,
+        // the cylinder's side as far from its axis.
+        for point in &make(Shape::Ball, size).positions {
+            assert!((math::length(point) - 0.375).abs() < 1e-6, "{point:?}");
+        }
+        for point in &make(Shape::Cylinder, size).positions {
+            assert!((point[1].hypot(point[2]) - 0.375).abs() < 1e-6, "{point:?}");
+        }
+        let (low, high) = extent(&make(Shape::Ellipsoid, size));
+        assert_eq!([high[0] - low[0], high[1] - low[1]], [2.0, 3.5]);
     }
 
     /// The volume the polygons close, by the divergence theorem: positive
@@ -531,13 +573,16 @@ mod tests {
             let volume = volume(&make(shape, size));
             assert!((volume - expected).abs() < 1e-9, "{shape:?}: {volume}");
         }
-        // A ball and a cylinder of 32 segments hold a little less than the
-        // round ones.
+        // A ball, an ellipsoid and a cylinder of 32 segments hold a little
+        // less than the round ones.
         let ball = volume(&make(Shape::Ball, size));
-        let round = 4.0 / 3.0 * std::f64::consts::PI * 1.0 * 2.0 * 3.0;
+        let round = 4.0 / 3.0 * std::f64::consts::PI;
         assert!(ball < round && ball > round * 0.97, "{ball}");
+        let ellipsoid = volume(&make(Shape::Ellipsoid, size));
+        let round = 4.0 / 3.0 * std::f64::consts::PI * 1.0 * 2.0 * 3.0;
+        assert!(ellipsoid < round && ellipsoid > round * 0.97, "{ellipsoid}");
         let cylinder = volume(&make(Shape::Cylinder, size));
-        let round = std::f64::consts::PI * 2.0 * 3.0 * 2.0;
+        let round = std::f64::consts::PI * 2.0 * 2.0 * 2.0;
         assert!(cylinder < round && cylinder > round * 0.99, "{cylinder}");
 
         // Each face's corners turn the way its own normals point.

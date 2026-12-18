@@ -14,7 +14,8 @@ use super::{
     model,
     native::{self, MeshFile},
     scene::{self, Kind, Object, Objects},
-    schema, shapes,
+    schema,
+    shapes::{self, Shape},
     writer::{Node, Value},
 };
 use rbx_dom_weak::{
@@ -1082,8 +1083,16 @@ fn read_card_mesh(
                 "{name}'s card was edited in Blender, and a card's geometry is the library's, so \
                  the edit is left out"
             );
-        } else if matches!(card, Some(Card::Primitive { .. })) {
-            read_primitive(scene, node, referent, &mesh, dom, database);
+        } else if let Some(Card::Primitive { shape, is_along_y }) = card {
+            read_primitive(
+                scene,
+                node,
+                referent,
+                (shape, is_along_y),
+                &mesh,
+                dom,
+                database,
+            );
         }
         return Ok(None);
     }
@@ -1148,6 +1157,7 @@ fn read_primitive(
     scene: &ReadLooks,
     node: usize,
     referent: Ref,
+    (shape, is_along_y): (Shape, bool),
     mesh: &native::PartMesh,
     dom: &mut WeakDom,
     database: &ReflectionDatabase,
@@ -1174,11 +1184,20 @@ fn read_primitive(
     );
     let mut new_scale = scale;
     let mut new_offset = offset;
+    let sized: [f32; 3] =
+        std::array::from_fn(|axis| (size[axis] * scale[axis] as f32).abs().max(0.001));
+    let filled = cards::primitive_bounds(shape, is_along_y, sized);
     for axis in 0..3 {
         let native_size = mesh.size[axis];
-        let generic_size = f64::from(size[axis]) * scale[axis].abs();
-        if !generic::agree_near(native_size, generic_size, noise) {
-            new_scale[axis] = (native_size / f64::from(size[axis])).copysign(scale[axis]);
+        let expected = f64::from(filled[axis]);
+        if !generic::agree_near(native_size, expected, noise) {
+            // A round shape's side is the smaller one, so the part's scales
+            // with it.
+            new_scale[axis] = if filled[axis] == sized[axis] {
+                (native_size / f64::from(size[axis])).copysign(scale[axis])
+            } else {
+                (scale[axis].abs() * native_size / expected).copysign(scale[axis])
+            };
         }
         if !generic::agree_near(moved[axis], 0.0, noise) {
             new_offset[axis] = offset[axis] + moved[axis];

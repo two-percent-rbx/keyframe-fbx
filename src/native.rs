@@ -1463,14 +1463,28 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
             );
             continue;
         }
-        // Each axis that agrees with the generic size keeps it.
+        // Each axis that agrees with the box the generic size makes the mesh
+        // fill keeps the generic size: a ball's and a cylinder's are round,
+        // so the mesh is smaller than the part on the sides it is round
+        // across.
         let size = {
             let generic = match value(dom, part, "Size") {
                 Some(Variant::Vector3(size)) => Some([size.x, size.y, size.z]),
                 _ => None,
             };
-            let [x, y, z] = std::array::from_fn(|axis| match generic {
-                Some(generic) if agree_number(f64::from(generic[axis]), mesh.size[axis]) => {
+            let filled = generic.map(|generic| {
+                match dom
+                    .get_by_ref(scene.referents[&part])
+                    .and_then(|instance| shapes::of(database, instance))
+                {
+                    Some(made) => shapes::bounds(made.shape, generic),
+                    None => generic,
+                }
+            });
+            let [x, y, z] = std::array::from_fn(|axis| match (generic, filled) {
+                (Some(generic), Some(filled))
+                    if agree_number(f64::from(filled[axis]), mesh.size[axis]) =>
+                {
                     generic[axis]
                 }
                 _ => mesh.size[axis] as f32,

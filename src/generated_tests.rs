@@ -211,17 +211,133 @@ fn a_primitive_fills_the_part_s_size_times_scale_at_its_offset() {
         // An offset of 1 up is 1 along Blender's Z.
         assert!(near(&[(low[2] + high[2]) / 2.0], &[1.0]), "{name}");
     }
-    // A cylinder runs along Y: its axis is Roblox's 1 stud.
-    for name in ["HeadMesh", "CylinderMesh", "Tube"] {
+    // A round shape's length is the size along its axis and its diameter
+    // the smaller of the other two: a `Head` and a `CylinderMesh` run along
+    // Roblox's Y, a `Cylinder` along its X.
+    for (name, expected) in [
+        ("HeadMesh", [4.0, 4.0, 1.0]),
+        ("CylinderMesh", [4.0, 1.0, 1.0]),
+        ("Tube", [4.0, 4.0, 2.0]),
+    ] {
         let size = extent(bounds(&fbx, name));
-        let expected = if name == "Tube" {
-            [4.0, 6.0, 2.0]
-        } else {
-            [4.0, 12.0, 1.0]
-        };
         assert!(near(&size, &expected), "{name}: {size:?}");
     }
     assert!(near(&extent(bounds(&fbx, "Box")), &[2.0, 9.0, 4.0]));
+}
+
+/// A `Ball` 2 by 4 by 3 and a `Cylinder` 6 by 4 by 2, each off round, and a
+/// block of 2 by 4 by 3 with a `SpecialMesh` `Sphere` and a `CylinderMesh`.
+fn off_round() -> (WeakDom, Ref) {
+    let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+    let model = dom.insert(
+        dom.root_ref(),
+        InstanceBuilder::new("Model").with_name("Round"),
+    );
+    for (name, shape, size) in [
+        ("Ball", 0, Vector3::new(2.0, 4.0, 3.0)),
+        ("Pipe", 2, Vector3::new(6.0, 4.0, 2.0)),
+    ] {
+        dom.insert(
+            model,
+            InstanceBuilder::new("Part")
+                .with_name(name)
+                .with_property("CFrame", turned([0.0, 2.0, 0.0], 30.0))
+                .with_property("Shape", Enum::from_u32(shape))
+                .with_property("Size", size),
+        );
+    }
+    let block = dom.insert(
+        model,
+        InstanceBuilder::new("Part")
+            .with_name("Block")
+            .with_property("CFrame", turned([10.0, 2.0, 0.0], 30.0))
+            .with_property("Size", Vector3::new(2.0, 4.0, 3.0)),
+    );
+    dom.insert(
+        block,
+        InstanceBuilder::new("SpecialMesh")
+            .with_name("Egg")
+            .with_property("MeshType", Enum::from_u32(3)),
+    );
+    dom.insert(
+        block,
+        InstanceBuilder::new("CylinderMesh").with_name("Tube"),
+    );
+    as_read(&dom, model)
+}
+
+#[test]
+fn a_ball_and_a_cylinder_are_round_across_their_smaller_sides() {
+    let (dom, model) = off_round();
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    // Blender's axes: Roblox's (x, y, z) is (-x, z, y).
+    let ball = extent(bounds(&fbx, "Ball"));
+    assert!(near(&ball, &[2.0, 2.0, 2.0]), "{ball:?}");
+    let pipe = extent(bounds(&fbx, "Pipe"));
+    assert!(near(&pipe, &[6.0, 2.0, 2.0]), "{pipe:?}");
+    // A `Sphere` fills its box, a `CylinderMesh` is round along Y.
+    let egg = extent(bounds(&fbx, "Egg"));
+    assert!(near(&egg, &[2.0, 3.0, 4.0]), "{egg:?}");
+    let tube = extent(bounds(&fbx, "Tube"));
+    assert!(near(&tube, &[2.0, 2.0, 4.0]), "{tube:?}");
+}
+
+#[test]
+fn round_parts_and_primitives_come_back_the_same() {
+    let (dom, model) = off_round();
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    assert_same(&dom, model, &tree_of(&fbx));
+}
+
+#[test]
+fn a_round_part_scaled_in_blender_keeps_the_sides_it_isn_t_round_across() {
+    let (dom, model) = off_round();
+    let mut nodes = super::generic::nodes(&dom, &[model], super::tree_tests::bundled()).unwrap();
+    // Blender's X is Roblox's, the ball's 2 by 2 by 2 now 4 by 2 by 2.
+    set(
+        model_named(&mut nodes, "Ball"),
+        "Lcl Scaling",
+        &[Value::F64(2.0), Value::F64(1.0), Value::F64(1.0)],
+    );
+    // The tube is 2 across (its X and Z, the smaller of 2 and 3) and 4 along.
+    set(
+        model_named(&mut nodes, "Tube"),
+        "Lcl Scaling",
+        &[Value::F64(2.0), Value::F64(1.0), Value::F64(1.0)],
+    );
+    let tree = read_back(&nodes);
+    let tube = instance_named(
+        tree.dom(),
+        child(tree.dom(), tree.roots()[0], &["Block"]),
+        "Tube",
+    );
+    match tube.properties.get(&"Scale".into()) {
+        Some(Variant::Vector3(scale)) => {
+            assert!(
+                (scale.x - 2.0).abs() < 1e-3
+                    && (scale.y - 1.0).abs() < 1e-3
+                    && (scale.z - 1.0).abs() < 1e-3,
+                "{scale:?}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    let size = |name: &str| match instance_named(
+        tree.dom(),
+        child(tree.dom(), tree.roots()[0], &[]),
+        name,
+    )
+    .properties
+    .get(&"Size".into())
+    {
+        Some(Variant::Vector3(size)) => [size.x, size.y, size.z],
+        other => panic!("{other:?}"),
+    };
+    let ball = size("Ball");
+    for (found, expected) in ball.iter().zip([4.0, 4.0, 3.0]) {
+        assert!((found - expected).abs() < 1e-3, "{ball:?}");
+    }
+    assert_eq!(size("Pipe"), [6.0, 4.0, 2.0]);
 }
 
 #[test]

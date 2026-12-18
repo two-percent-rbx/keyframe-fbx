@@ -35,7 +35,8 @@ pub enum Card {
     /// file, scaled by `Scale` and moved by `Offset`.
     FileMesh,
     /// A `SpecialMesh` of a generated `MeshType`, a `BlockMesh` or a
-    /// `CylinderMesh`: the shape, filling the part's `Size` times `Scale`.
+    /// `CylinderMesh`: the shape, filling the part's `Size` times `Scale`
+    /// (`primitive_bounds`).
     Primitive { shape: Shape, is_along_y: bool },
     /// A `CharacterMesh`: its mesh file, with the textures of its two
     /// `Content`s, on the R6 part its `BodyPart` names.
@@ -47,19 +48,35 @@ const FILE_MESH_TYPE: u32 = 5;
 
 /// The shape of each `Enum.MeshType` the library makes: Head, Torso, Wedge,
 /// Sphere, Cylinder, FileMesh, Brick, Prism, Pyramid, ParallelRamp,
-/// RightAngleRamp, CornerWedge, and whether it runs along Y. Roblox's own
-/// meshes for them aren't read, so each is the nearest shape (inferred).
+/// RightAngleRamp, CornerWedge, and whether it runs along Y. A `Head` is
+/// round along Y, a `Cylinder` round along X, as a `Cylinder` part is, and a
+/// `Sphere` an ellipsoid filling its box (run, in Studio); the rest, whose
+/// Roblox meshes aren't read, are the nearest shape (inferred).
 fn mesh_type_shape(mesh_type: u32) -> Option<(Shape, bool)> {
     Some(match mesh_type {
-        0 | 4 => (Shape::Cylinder, true),
+        0 => (Shape::Cylinder, true),
+        4 => (Shape::Cylinder, false),
         1 | 6 => (Shape::Block, false),
         2 | 10 => (Shape::Wedge, false),
-        3 => (Shape::Ball, false),
+        3 => (Shape::Ellipsoid, false),
         7 | 9 => (Shape::Prism, false),
         8 => (Shape::Pyramid, false),
         11 => (Shape::CornerWedge, false),
         _ => return None,
     })
+}
+
+/// The box a primitive's mesh fills in its part's space, for a `size` of the
+/// part times the primitive's `Scale`: a round shape is round across the
+/// smaller of the sides it is round across (the Y and Z of a cylinder along
+/// X, the X and Z of one along Y).
+pub fn primitive_bounds(shape: Shape, is_along_y: bool, size: [f32; 3]) -> [f32; 3] {
+    if is_along_y {
+        let [along, across, depth] = shapes::bounds(shape, [size[1], size[0], size[2]]);
+        [across, along, depth]
+    } else {
+        shapes::bounds(shape, size)
+    }
 }
 
 /// How far a face card stands off its face, so that Blender doesn't draw
