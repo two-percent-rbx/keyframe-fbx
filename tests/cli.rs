@@ -661,6 +661,67 @@ fn export_and_import_give_the_model_back_with_its_files_unchanged() {
 }
 
 #[test]
+fn export_says_a_missing_cage_keeps_its_uri() {
+    use rbx_dom_weak::{
+        InstanceBuilder, WeakDom,
+        types::{Content, Vector3},
+    };
+    let dir = TempDir::new().unwrap();
+    let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+    let model = dom.insert(
+        dom.root_ref(),
+        InstanceBuilder::new("Model").with_name("Avatar"),
+    );
+    dom.insert(
+        model,
+        InstanceBuilder::new("MeshPart")
+            .with_name("Head")
+            .with_property("Size", Vector3::new(1.0, 1.0, 1.0))
+            .with_property("MeshContent", Content::from_uri("rbxassetid://901")),
+    );
+    let torso = dom.insert(
+        model,
+        InstanceBuilder::new("Part")
+            .with_name("Torso")
+            .with_property("Size", Vector3::new(2.0, 2.0, 1.0)),
+    );
+    dom.insert(
+        torso,
+        InstanceBuilder::new("WrapTarget")
+            .with_name("TorsoCage")
+            .with_property("CageMeshContent", Content::from_uri("rbxassetid://902")),
+    );
+    let mut bytes = Vec::new();
+    rbx_binary::to_writer(&mut bytes, &dom, &[model]).unwrap();
+    let input = dir.path().join("avatar.rbxm");
+    fs::write(&input, bytes).unwrap();
+    let cache = dir.path().join("cache");
+    fs::create_dir_all(&cache).unwrap();
+
+    let output = rbx_fbx()
+        .env_remove("RBX_FBX_API_KEY")
+        .arg("export")
+        .arg(&input)
+        .arg("--assets")
+        .arg(&cache)
+        .assert()
+        .success();
+    let stderr = String::from_utf8(output.get_output().stderr.clone()).unwrap();
+    assert!(
+        stderr.contains("The mesh rbxassetid://901 is a placeholder box"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("The mesh rbxassetid://902 keeps its URI"),
+        "{stderr}"
+    );
+    assert!(
+        !stderr.contains("The mesh rbxassetid://902 is a placeholder box"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn import_rejects_a_file_that_is_no_fbx() {
     let dir = TempDir::new().unwrap();
     let input = dir.path().join("text.fbx");

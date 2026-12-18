@@ -4,7 +4,8 @@
 
 use crate::delivery::{API_KEY_VARIABLE, Fetch};
 use anyhow::{Context, bail};
-use rbx_fbx::{AssetKey, AssetKind, Assets, Tree};
+use rbx_dom_weak::types::Ref;
+use rbx_fbx::{AssetKey, AssetKind, AssetRequest, Assets, Tree};
 use std::{
     collections::BTreeMap,
     ffi::OsStr,
@@ -94,15 +95,17 @@ pub fn export(export: &Export, fetch: &dyn Fetch) -> anyhow::Result<Exported> {
     let mut exported = Exported::default();
     let mut assets = Assets::new();
     let mut unkeyed: Vec<(String, AssetKind)> = Vec::new();
-    let mut missing_kinds: Vec<AssetKind> = Vec::new();
+    let mut unkeyed_fates: Vec<Fate> = Vec::new();
+    let mut missing_fates: Vec<Fate> = Vec::new();
     for request in rbx_fbx::assets_needed(&dom, &roots) {
         let AssetKey::Uri(uri) = &request.key else {
             continue;
         };
         let kind = request.kind;
+        let fate = Fate::of(&request);
         let mut miss = |why: String| {
             exported.missing.push((uri.clone(), why));
-            missing_kinds.push(kind);
+            missing_fates.push(fate);
         };
         let Some(id) = asset_id(uri) else {
             miss("it names no asset id to download".to_owned());
@@ -123,6 +126,7 @@ pub fn export(export: &Export, fetch: &dyn Fetch) -> anyhow::Result<Exported> {
         }
         let Some(key) = export.key else {
             unkeyed.push((uri.clone(), kind));
+            unkeyed_fates.push(fate);
             continue;
         };
         let bytes = match fetch.fetch(id, key) {
@@ -159,12 +163,12 @@ pub fn export(export: &Export, fetch: &dyn Fetch) -> anyhow::Result<Exported> {
         .filter(|(_, kind)| *kind == AssetKind::Mesh)
         .count();
     let unkeyed_images = unkeyed.len() - unkeyed_meshes;
-    for (uri, kind) in unkeyed {
+    for ((uri, _), fate) in unkeyed.into_iter().zip(unkeyed_fates) {
         exported.missing.push((
             uri,
             "it isn't in the assets folder and no API key was given".to_owned(),
         ));
-        missing_kinds.push(kind);
+        missing_fates.push(fate);
     }
     if unkeyed_meshes > 0 {
         log::warn!(
@@ -178,10 +182,15 @@ pub fn export(export: &Export, fetch: &dyn Fetch) -> anyhow::Result<Exported> {
              key (--api-key or {API_KEY_VARIABLE}) they aren't downloaded"
         );
     }
-    for ((uri, why), kind) in exported.missing.iter().zip(&missing_kinds) {
-        match kind {
-            AssetKind::Mesh => log::warn!("The mesh {uri} is a placeholder box: {why}"),
-            AssetKind::Image => log::warn!("The image {uri} keeps its URI: {why}"),
+    for ((uri, why), fate) in exported.missing.iter().zip(&missing_fates) {
+        match fate {
+            Fate::Box => log::warn!("The mesh {uri} is a placeholder box: {why}"),
+            Fate::Cage => log::warn!("The mesh {uri} keeps its URI, as only cages use it: {why}"),
+            Fate::BoxAndCage => log::warn!(
+                "The mesh {uri} is a placeholder box where a part or card uses it, and keeps its \
+                 URI where a cage does: {why}"
+            ),
+            Fate::Image => log::warn!("The image {uri} keeps its URI: {why}"),
         }
     }
 
@@ -197,6 +206,37 @@ pub fn export(export: &Export, fetch: &dyn Fetch) -> anyhow::Result<Exported> {
         exported.missing.len()
     );
     Ok(exported)
+}
+
+/// The properties that hold a layered clothing cage's mesh, which keeps its
+/// URI where its file is missing (`docs/mapping.md`, As built (slice 8)).
+const CAGE_PROPERTIES: [&str; 2] = ["CageMeshContent", "ReferenceMeshContent"];
+
+/// What becomes of an asset whose file is missing, by the properties that
+/// ask for it: a mesh of a part or card is a placeholder box, and a cage's
+/// mesh and an image keep their URIs.
+#[derive(Clone, Copy)]
+enum Fate {
+    Box,
+    Cage,
+    BoxAndCage,
+    Image,
+}
+
+impl Fate {
+    fn of(request: &AssetRequest) -> Fate {
+        if request.kind == AssetKind::Image {
+            return Fate::Image;
+        }
+        let is_cage = |(_, property): &(Ref, String)| CAGE_PROPERTIES.contains(&property.as_str());
+        let has_cage = request.users.iter().any(is_cage);
+        let is_all_cage = request.users.iter().all(is_cage);
+        match (has_cage, is_all_cage) {
+            (true, true) => Fate::Cage,
+            (true, false) => Fate::BoxAndCage,
+            _ => Fate::Box,
+        }
+    }
 }
 
 /// The extension a download that is no image the library embeds is kept
