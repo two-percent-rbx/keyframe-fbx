@@ -1560,27 +1560,161 @@ fn faces_play(take: &TakeIn, sampler: &Sampler, framed: &Sequence, rate: u32) ->
             .all(|control| take.is_still(control, sampler.count) || control_plays(control, None))
 }
 
-/// Whether a value is one Blender's exporter leaves out of a curve beside
-/// the key before it, at its default `bake_anim_simplify_factor` of 1: one
-/// that differs from it by no more than a thousandth of the two's size, or
-/// a ten-thousandth where they're near 0 (`fbx_utils.py`'s `simplify`). The
-/// float32 the file holds the key in is allowed for.
-fn is_left_out_by_blender(value: f64, key: f64) -> bool {
+/// Blender's exporter's threshold for two values of a curve at its default
+/// `bake_anim_simplify_factor` of 1 (`fbx_utils.py`'s `simplify`): they
+/// differ where they are more than a thousandth of the two's size apart, or
+/// a ten-thousandth where they're near 0.
+fn blender_threshold(a: f64, b: f64) -> f64 {
     const FACTOR: f64 = 0.001;
     const NEAR_ZERO: f64 = 0.1;
-    const NOISE: f64 = 0.000001;
-    (value - key).abs() <= FACTOR * (value.abs() + key.abs()).max(NEAR_ZERO) + NOISE
+    FACTOR * (a.abs() + b.abs()).max(NEAR_ZERO)
+}
+
+/// Whether a value is one Blender's exporter leaves out of a curve beside
+/// the key before it, at its default `bake_anim_simplify_factor` of 1: one
+/// that doesn't differ from it by Blender's threshold. `noise` is how far
+/// the value Blender had may be from `value`: its float32 work, and the
+/// float32 the file holds the key in.
+fn is_left_out_by_blender(value: f64, key: f64, noise: f64) -> bool {
+    (value - key).abs() <= blender_threshold(value, key) + noise
+}
+
+/// A curve's value at each frame as Blender's exporter writes it at its
+/// default `bake_anim_simplify_factor` of 1 and its importer reads it back:
+/// the frames `fbx_utils.py`'s `simplify` keeps, the first and the last,
+/// and a straight line between them. A frame is kept where it differs from
+/// the frame beside it, or from the frame kept last before it.
+fn blender_thinned(values: &[f64]) -> Vec<f64> {
+    let count = values.len();
+    let mut is_kept = vec![false; count];
+    for frame in 1..count {
+        if (values[frame] - values[frame - 1]).abs()
+            > blender_threshold(values[frame], values[frame - 1])
+        {
+            is_kept[frame - 1] = true;
+            is_kept[frame] = true;
+        }
+    }
+    let mut kept_last = 0;
+    for frame in 1..count {
+        if is_kept[frame] {
+            kept_last = frame;
+        } else if values[frame] != values[frame - 1]
+            && (values[frame] - values[kept_last]).abs()
+                > blender_threshold(values[frame], values[kept_last])
+        {
+            is_kept[frame] = true;
+            kept_last = frame;
+        }
+    }
+    if count > 0 {
+        is_kept[0] = true;
+        is_kept[count - 1] = true;
+    }
+    let mut thinned = values.to_vec();
+    let mut before = 0;
+    for after in (1..count).filter(|&frame| is_kept[frame]) {
+        for (frame, value) in thinned.iter_mut().enumerate().take(after).skip(before + 1) {
+            let along = (frame - before) as f64 / (after - before) as f64;
+            *value = values[before] + (values[after] - values[before]) * along;
+        }
+        before = after;
+    }
+    thinned
+}
+
+/// The turns, in degrees, by which Blender's Euler angles for an axis can
+/// differ from the ones read here and stand for the same turn: its Euler
+/// angles are of another branch on another trip (-165 on one, 195 on the
+/// next), and Blender's thinning is relative to the angle's size.
+const EULER_BRANCHES: [f64; 5] = [0.0, -180.0, 180.0, -360.0, 360.0];
+
+/// What a bone's `Lcl` curves would hold at each frame, frame 0 its rest,
+/// if they played `expected`, each axis as it is and as one and two of
+/// Blender's default exports thin it (`blender_thinned`): the first in any
+/// branch of its Euler angles, the second in the file's.
+struct Wanted {
+    /// By frame, then translation and rotation.
+    values: Vec<[Vec3; 2]>,
+    /// By translation and rotation, then axis: each thinned curve, by
+    /// frame.
+    thinned: [[Vec<Vec<f64>>; 3]; 2],
+}
+
+impl Wanted {
+    fn new(sampler: &Sampler, bone: usize, expected: &dyn Fn(usize) -> (Vec3, Quat)) -> Self {
+        let scene_bone = &sampler.scene.bones[bone];
+        let rest_rotation = local_matrix(scene_bone, &scene_bone.rotation.value);
+        let values: Vec<[Vec3; 2]> =
+            std::iter::once([scene_bone.translation.value, scene_bone.rotation.value])
+                .chain((0..sampler.count).map(|sample| {
+                    let (translation, turn) = expected(sample);
+                    let tick = frame_tick(sample + 1, sampler.scene.fps) as f64;
+                    let rotation = math::mul(&rest_rotation, &math::mat_from_quat(&turn));
+                    [
+                        math::add(
+                            &scene_bone.translation.value,
+                            &math::mul_vec(&rest_rotation, &translation),
+                        ),
+                        math::euler_xyz(&rotation, Some(&scene_bone.rotation.sample(tick))),
+                    ]
+                }))
+                .collect();
+        let thinned = [0, 1].map(|channel| {
+            let branches: &[f64] = if channel == 0 {
+                &[0.0]
+            } else {
+                &EULER_BRANCHES
+            };
+            [0, 1, 2].map(|axis| {
+                let curve: Vec<f64> = values.iter().map(|value| value[channel][axis]).collect();
+                branches
+                    .iter()
+                    .flat_map(|&branch| {
+                        let shifted: Vec<f64> = curve.iter().map(|value| value + branch).collect();
+                        let once: Vec<f64> = blender_thinned(&shifted)
+                            .into_iter()
+                            .map(|value| value - branch)
+                            .collect();
+                        let twice = blender_thinned(&once);
+                        [once, twice]
+                    })
+                    .collect()
+            })
+        });
+        Self { values, thinned }
+    }
+
+    /// The values Blender can have held on an axis at a frame: the wanted,
+    /// and the wanted thinned.
+    fn candidates(
+        &self,
+        channel: usize,
+        axis: usize,
+        frame: usize,
+    ) -> impl Iterator<Item = f64> + Clone {
+        std::iter::once(self.values[frame][channel][axis]).chain(
+            self.thinned[channel][axis]
+                .iter()
+                .map(move |curve| curve[frame]),
+        )
+    }
 }
 
 /// Whether a bone of a take plays `expected`, the pose at each sample: at
 /// every frame within the unedited level (its translation within
-/// `translation_tolerance`), where each axis of its `Lcl`
-/// curves that has no key at the frame is the value Blender's export would
-/// have left out there. Blender's default export drops a frame that differs
-/// little from the key before it, and the curve between the keys it keeps
-/// strays from the frame past the unedited level: that is no edit. An axis
-/// keyed at the frame is held to the level as it is. Only a bone with
-/// Blender's rotation order and no pre- or post-rotation is read so.
+/// `translation_tolerance`), where each axis of its `Lcl` curves holds a
+/// value Blender's default export gives it there. Blender's default export
+/// drops a frame that differs little from the key before it, and the curve
+/// between the keys it keeps strays from the frame past the unedited level:
+/// that is no edit. Taken through Blender again, the curve it bakes is that
+/// straight line, so a frame the first export dropped can be a key on the
+/// line. So an axis keyed at the frame is held to the unedited level
+/// against the value the stored sequence gives it, or that value thinned
+/// once or twice as Blender thins it (`blender_thinned`); an axis with no
+/// key at the frame is one Blender would have left out beside the key
+/// before it, from any of those values. Only a bone with Blender's rotation
+/// order and no pre- or post-rotation is read so.
 fn bone_plays(
     sampler: &Sampler,
     bone: usize,
@@ -1598,6 +1732,11 @@ fn bone_plays(
                     <= fit::ROTATION_TOLERANCE
         };
     let can_be_left_out = scene_bone.pre_post.is_none() && scene_bone.rotation_order == [0, 1, 2];
+    // How far an axis of each channel may be from a value Blender held: the
+    // translation's tolerance, and the unedited level's turn in degrees, as
+    // `Lcl Rotation` is.
+    let noises = [translation_tolerance, fit::ROTATION_TOLERANCE.to_degrees()];
+    let mut wanted: Option<Wanted> = None;
     (0..sampler.count).all(|sample| {
         let pose = expected(sample);
         let played = sampler.pose(bone, sample);
@@ -1607,26 +1746,19 @@ fn bone_plays(
         if !can_be_left_out {
             return false;
         }
+        let wanted = wanted.get_or_insert_with(|| Wanted::new(sampler, bone, expected));
         let frame = sample + 1;
         let tick = frame_tick(frame, fps) as f64;
-        let rotation = math::mul(&rest_rotation, &math::mat_from_quat(&pose.1));
-        let channels = [
-            (
-                &scene_bone.translation,
-                math::add(
-                    &scene_bone.translation.value,
-                    &math::mul_vec(&rest_rotation, &pose.0),
-                ),
-            ),
-            (
-                &scene_bone.rotation,
-                math::euler_xyz(&rotation, Some(&scene_bone.rotation.sample(tick))),
-            ),
-        ];
         let mut values = [[0.0; 3]; 2];
-        for (channel, (lcl, wanted)) in channels.iter().enumerate() {
-            for axis in 0..3 {
-                values[channel][axis] = match &lcl.axes[axis] {
+        for (channel, lcl) in [&scene_bone.translation, &scene_bone.rotation]
+            .into_iter()
+            .enumerate()
+        {
+            let noise = noises[channel];
+            for (axis, curve) in lcl.axes.iter().enumerate() {
+                let candidates = wanted.candidates(channel, axis, frame);
+                let value = wanted.values[frame][channel][axis];
+                let key = match curve {
                     Axis::Curve(curve) => {
                         let keyed = curve
                             .times
@@ -1638,24 +1770,26 @@ fn bone_plays(
                         let key_frame =
                             (curve.times[keyed] as f64 * fps / TICKS_PER_SECOND).round() as usize;
                         if key_frame == frame {
-                            curve.sample(tick)
-                        } else if is_left_out_by_blender(
-                            wanted[axis],
-                            f64::from(curve.values[keyed]),
-                        ) {
-                            wanted[axis]
-                        } else {
-                            return false;
+                            // A key on a line a thinning left, off the value.
+                            let sampled = curve.sample(tick);
+                            let is_thinned = candidates.clone().any(|candidate| {
+                                (sampled - candidate).abs() <= noise
+                                    && (candidate - value).abs() > noise
+                            });
+                            values[channel][axis] = if is_thinned { value } else { sampled };
+                            continue;
                         }
+                        f64::from(curve.values[keyed])
                     }
-                    Axis::Held(value) => {
-                        if is_left_out_by_blender(wanted[axis], *value) {
-                            wanted[axis]
-                        } else {
-                            return false;
-                        }
-                    }
+                    Axis::Held(held) => *held,
                 };
+                if !candidates
+                    .clone()
+                    .any(|candidate| is_left_out_by_blender(candidate, key, noise))
+                {
+                    return false;
+                }
+                values[channel][axis] = value;
             }
         }
         let translation = math::mul_vec(
