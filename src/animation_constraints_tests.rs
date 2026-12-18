@@ -9,11 +9,12 @@
 use super::{
     Assets, fbx_to_tree,
     generated_tests::{Capture, warnings_about},
-    generic, model,
+    generic, math, model,
     parts_tests::{as_read, cframe_of, near, through_blender_with},
     scene::{self, Kind},
     takes_tests::{
-        self, ON_FRAME_10, move_key, sequence, sequence_named, take_names, through_blender_takes,
+        self, ON_FRAME_10, move_key, sequence, sequence_named, take_names,
+        through_blender_simplified, through_blender_takes,
     },
     tree_tests::{child, differences, instance_named, name_of, property, section, through_blender},
     tree_to_fbx,
@@ -185,14 +186,11 @@ fn moved_by(dom: &WeakDom, root: Ref, by: [f32; 3]) -> (WeakDom, Ref) {
         .collect();
     for referent in all {
         let instance = dom.get_by_ref_mut(referent).unwrap();
-        let class = instance.class.to_string();
+        let is_part = model::is_a(instance, "BasePart");
         let properties = &mut instance.properties;
-        match properties.get(&"CFrame".into()) {
-            Some(Variant::CFrame(cframe)) if class != "Attachment" && class != "Bone" => {
-                let moved = shift(cframe);
-                properties.insert("CFrame".into(), Variant::CFrame(moved));
-            }
-            _ => {}
+        if is_part && let Some(Variant::CFrame(cframe)) = properties.get(&"CFrame".into()) {
+            let moved = shift(cframe);
+            properties.insert("CFrame".into(), Variant::CFrame(moved));
         }
         if let Some(Variant::OptionalCFrame(Some(pivot))) = properties.get(&"WorldPivotData".into())
         {
@@ -701,30 +699,13 @@ fn an_animation_constraint_r15_and_a_mixed_one_come_back_the_same_through_blende
             let (dom, model) = with_physics(&dom, model);
             let (dom, model) = moved_by(&dom, model, at);
             let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
-            let (motors, motors_model) = motor_r15(vec![sequence("Walk", &WALK)]);
-            let (motors, motors_model) = moved_by(&motors, motors_model, at);
-            let motors_fbx = tree_to_fbx(&motors, &[motors_model], &Assets::new()).unwrap();
-            let motor_trips = trips(&motors_fbx, "");
-            for ((what, once), (_, motors_once)) in trips(&fbx, "").into_iter().zip(motor_trips) {
+            for (what, once) in trips(&fbx, "") {
                 let what = format!("{at:?} {joints:?} {what}");
                 let tree = fbx_to_tree(&once, &BTreeMap::new(), "unused").unwrap();
                 assert_same(&dom, model, &tree, &what);
                 let twice = through_blender(&once);
                 let tree = fbx_to_tree(&twice, &BTreeMap::new(), "unused").unwrap();
-                let what = format!("{what}, twice");
-                // Far from the origin, a file Blender exported on frame 10
-                // comes back from a second trip with the rig posed, a
-                // Motor6D one too; there the joints are held to do as the
-                // Motor6D rig's do.
-                if at == FAR && what.contains("frame 10") {
-                    let motors_twice =
-                        fbx_to_tree(&through_blender(&motors_once), &BTreeMap::new(), "unused")
-                            .unwrap();
-                    assert_like_motors(&motors_twice, &tree, &what);
-                    assert_held(tree.dom(), tree.roots()[0], &what);
-                    continue;
-                }
-                assert_same(&dom, model, &tree, &what);
+                assert_same(&dom, model, &tree, &format!("{what}, twice"));
             }
         }
     }
@@ -772,26 +753,8 @@ fn a_bone_moved_in_edit_mode_in_blender_comes_back_in_its_attachments() {
                 let walk = sequence_named(&dom, model, "Walk")[0];
                 let found = differences(&dom, walk, tree.dom(), walk_of(&tree));
                 assert!(found.is_empty(), "{what}:\n{}", found.join("\n"));
-                // A second trip leaves the edit as it is. Far from the
-                // origin, from a file Blender exported on frame 10, it
-                // refits the take, a Motor6D rig's too: there the take is
-                // held to come back as the Motor6D rig's does.
+                // A second trip leaves the edit as it is.
                 let twice = again(&tree);
-                if at == FAR && what.contains("frame 10") {
-                    let motors_twice = again(&expected);
-                    assert_like_motors(&motors_twice, &twice, &format!("{what}, twice"));
-                    let found: Vec<String> = differences(
-                        motors_twice.dom(),
-                        walk_of(&motors_twice),
-                        twice.dom(),
-                        walk_of(&twice),
-                    )
-                    .into_iter()
-                    .filter(|line| !line.starts_with("/Walk.UniqueId:"))
-                    .collect();
-                    assert!(found.is_empty(), "{what}, twice:\n{}", found.join("\n"));
-                    continue;
-                }
                 let found = differences(tree.dom(), tree.roots()[0], twice.dom(), twice.roots()[0]);
                 assert!(found.is_empty(), "{what}, twice:\n{}", found.join("\n"));
             }
@@ -939,27 +902,135 @@ fn each_form_has_an_armature_of_its_animation_constraints_and_comes_back_the_sam
 #[test]
 #[ignore = "needs RBX_FBX_FORMS, the folder of omni-forge's forms, and Blender 5.3"]
 fn each_form_comes_back_the_same_through_blender() {
+    let _ = log::set_logger(&Capture);
+    log::set_max_level(log::LevelFilter::Warn);
     for name in FORMS {
-        let (dom, model) = form(name);
+        for at in [[0.0; 3], FAR] {
+            let (dom, model) = form(name);
+            let (dom, model) = moved_by(&dom, model, at);
+            let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+            for (what, once) in trips(&fbx, "") {
+                let what = format!("{name} {at:?} {what}");
+                let tree = fbx_to_tree(&once, &BTreeMap::new(), "unused").unwrap();
+                let found = without_take_ids(differences(&dom, model, tree.dom(), tree.roots()[0]));
+                assert!(found.is_empty(), "{what}:\n{}", found.join("\n"));
+                let twice = through_blender(&once);
+                let tree = fbx_to_tree(&twice, &BTreeMap::new(), "unused").unwrap();
+                let found = without_take_ids(differences(&dom, model, tree.dom(), tree.roots()[0]));
+                assert!(found.is_empty(), "{what}, twice:\n{}", found.join("\n"));
+            }
+        }
+    }
+    // Speed's tail joints are read at their rest, so none is warned of.
+    let warned = warnings_about("Tail");
+    assert!(warned.is_empty(), "{warned:?}");
+}
+
+/// Moves the middle key of a curve of speed's `Tail20`, deep in its tail, in
+/// TailRun: `PATH`'s axis `INDEX` by `BY`.
+const TAIL_MOVED: &str = r#"
+moved = 0
+for curve in curves(action("TailRun")):
+    if curve.data_path == 'pose.bones["Tail20"].PATH' and curve.array_index == INDEX:
+        points = curve.keyframe_points
+        points[len(points) // 2].co[1] += BY
+        curve.update()
+        moved += 1
+assert moved == 1, moved
+"#;
+
+/// The largest move of `bone` between two sequences over their keyframes'
+/// times: in studs and in radians.
+fn largest_move(dom: &WeakDom, sequence: Ref, other: &WeakDom, other_sequence: Ref) -> [f64; 2] {
+    let read = |dom: &WeakDom, sequence: Ref| {
+        super::sequence::read(&model::write_binary(dom, &[sequence]).unwrap()).unwrap()
+    };
+    let (first, second) = (read(dom, sequence), read(other, other_sequence));
+    let pose_of = |sequence: &super::sequence::Sequence| {
+        sequence
+            .names
+            .iter()
+            .position(|name| name == "Tail20")
+            .expect("Tail20 has a pose")
+    };
+    let (pose, other_pose) = (pose_of(&first), pose_of(&second));
+    let last = first.times.last().copied().unwrap_or_default();
+    (0..=600).map(|step| last * f64::from(step) / 600.0).fold(
+        [0.0f64; 2],
+        |[studs, radians], time| {
+            let rest = super::sequence::REST;
+            let (a, b) = (
+                first.sample(pose, time).unwrap_or(rest),
+                second.sample(other_pose, time).unwrap_or(rest),
+            );
+            [
+                studs.max(math::length(&math::sub(&a.0, &b.0))),
+                radians.max(math::angle_between(&a.1, &b.1)),
+            ]
+        },
+    )
+}
+
+/// The sequence named `name` under the tree's `Animations` folder.
+fn animation(dom: &WeakDom, model: Ref, name: &str) -> Ref {
+    child(dom, model, &["Animations", name])
+}
+
+#[test]
+#[ignore = "needs RBX_FBX_FORMS, the folder of omni-forge's forms, and Blender 5.3"]
+fn a_small_edit_deep_in_speed_s_tail_comes_back_near_and_far() {
+    // A hundredth of a stud along X, and about a tenth of a degree: the
+    // quaternion's X moved by the sine of half of it.
+    let edits = [
+        ("location", "0", "0.01", [0.005, 0.015], [0.0, 0.0005]),
+        (
+            "rotation_quaternion",
+            "1",
+            "0.000873",
+            [0.0, 0.005],
+            [0.1f64.to_radians() / 2.0, 0.1f64.to_radians() * 1.5],
+        ),
+    ];
+    for at in [[0.0; 3], FAR] {
+        let (dom, model) = form("speed");
+        let (dom, model) = moved_by(&dom, model, at);
         let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
-        for (what, once) in trips(&fbx, "") {
-            let tree = fbx_to_tree(&once, &BTreeMap::new(), "unused").unwrap();
+        for (path, index, by, studs, radians) in edits {
+            let what = format!("{at:?} {path} by {by}");
+            let edit = TAIL_MOVED
+                .replace("PATH", path)
+                .replace("INDEX", index)
+                .replace("BY", by);
+            let tree = fbx_to_tree(
+                &through_blender_simplified(&fbx, &edit, "1.0"),
+                &BTreeMap::new(),
+                "unused",
+            )
+            .unwrap();
+            // TailRun is fitted again, and all else comes back as it was.
             let found = without_take_ids(differences(&dom, model, tree.dom(), tree.roots()[0]));
-            assert!(found.is_empty(), "{name} {what}:\n{}", found.join("\n"));
-            // A second trip refits speed's tail sequences, as it does
-            // without AnimationConstraint bones (57ec3e5), so it checks
-            // all but the sequences.
-            let twice = through_blender(&once);
-            let tree = fbx_to_tree(&twice, &BTreeMap::new(), "unused").unwrap();
-            let found: Vec<String> =
-                without_take_ids(differences(&dom, model, tree.dom(), tree.roots()[0]))
-                    .into_iter()
-                    .filter(|line| !line.starts_with("/XLR8/Animations/"))
-                    .collect();
             assert!(
-                found.is_empty(),
-                "{name} {what}, twice:\n{}",
-                found.join("\n")
+                found
+                    .iter()
+                    .any(|line| line.starts_with("/XLR8/Animations/TailRun")),
+                "{what}: TailRun isn't fitted again"
+            );
+            let others: Vec<&String> = found
+                .iter()
+                .filter(|line| !line.starts_with("/XLR8/Animations/TailRun"))
+                .collect();
+            assert!(others.is_empty(), "{what}:\n{others:?}");
+            // The fit holds the edit.
+            let [moved_studs, moved_radians] = largest_move(
+                &dom,
+                animation(&dom, model, "TailRun"),
+                tree.dom(),
+                animation(tree.dom(), tree.roots()[0], "TailRun"),
+            );
+            assert!(
+                (studs[0]..=studs[1]).contains(&moved_studs)
+                    && (radians[0]..=radians[1]).contains(&moved_radians),
+                "{what}: Tail20 moved {moved_studs} studs and {moved_radians} radians"
             );
         }
     }
