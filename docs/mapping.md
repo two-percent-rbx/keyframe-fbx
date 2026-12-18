@@ -416,8 +416,10 @@ which tells an original from its duplicate (see Ids); coming back, the name of a
   Coming back, a mesh with `roblox_class` set to one of these is that class, its `CFrame` and `Size` from the mesh's
   frame and bounds, and its geometry ignored, with a warning where its hash changed (see Mesh hashes). Each axis whose
   bounds agree with the box the generic `Size` makes the mesh fill keeps the generic `Size`, so an unedited ball or
-  cylinder keeps the sides it is not round across; an axis that disagrees is the bounds' (an edit of a round side
-  reads as the smaller side it shows). Delete
+  cylinder keeps the sides it is not round across. The sides a shape is round across are read as one (all three of a
+  ball, Y and Z of a cylinder): where any of them disagrees with that box, each is the bounds', so the diameter
+  drawn is the smaller side Blender showed (a ball of `Size` 2, 4, 3 drawn 2 by 2 by 2 and scaled 2 on X comes back 4,
+  2, 2), with a warning where the bounds' sides differ, as the shape is drawn round at the smaller. Delete
   `roblox_class` in Blender to make it a `MeshPart` of that geometry; the shape classes' own properties a `MeshPart`
   lacks (`Shape`, `FormFactor`, `style`) are then left out with a warning, not made attributes.
 - **`UnionOperation`, `IntersectOperation`, `NegateOperation`, `PartOperation`**: a mesh of its solved shape, coming
@@ -1183,7 +1185,7 @@ or head's are that box's length and its smaller cross side twice. Coming back, a
 hash is warned of and left out; where the hash is unchanged and the size or middle of the bounds differ, each axis whose
 bounds agree with the box the generic values make the shape fill keeps its generic value, and each that doesn't has its
 `Scale` times the bounds over that box's side (the bounds over the part's `Size` where the shape fills it), and `Offset`
-the generic one moved by the difference. Each comparison allows the noise of the card's distance from the origin, as a
+the generic one moved by the difference (the sides a shape is round across are one, as for a part's `Size`). Each comparison allows the noise of the card's distance from the origin, as a
 part's place is compared (a sphere or a head turned 23 degrees at (5000, 50, 3500) comes back with no `Offset` through
 Blender; run). Scaling the card's object scales about the part's middle, so `Offset` scales with it: an object
 scaled 2 on Blender's X changed `Scale` x by 2 and `Offset` x by 2 (run). A change to the shape (an edit of vertices
@@ -1398,7 +1400,7 @@ FACS display and `CurveAnimation` aren't built. Code: `src/sequence.rs`, `src/ta
 tests: `src/face_tests.rs`.
 
 - **What a face value is.** A `NumberPose` is read where Roblox's own face clips put one (read: `MoodNeutral`, saved
-  by Studio, `tests/fixtures/MoodNeutral.rbxm`): in a `Folder` named `FaceControls` under the `Head` `Pose`, under
+  by Studio; its file isn't kept in the repo, see `tests/fixtures/README.md`): in a `Folder` named `FaceControls` under the `Head` `Pose`, under
   `HumanoidRootPart`, `LowerTorso` and `UpperTorso` poses, every body pose of `Weight` 0 and `Linear` `In`, each
   `NumberPose` named after a FACS control (a `Float32` property of `FaceControls` in the bundled database: `JawDrop`,
   `LeftEyeClosed`) with `Weight` 1, `Linear` `In` and a `Float64` `Value`. The sequence there is of `Core` priority
