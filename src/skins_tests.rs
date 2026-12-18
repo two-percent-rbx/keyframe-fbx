@@ -1330,3 +1330,173 @@ fn a_skinned_body_exported_posed_from_blender_comes_back_as_posed_exports_do() {
     let tree = fbx_to_tree(&again, &BTreeMap::new(), "unused").unwrap();
     assert_posed(&dom, model, tree);
 }
+
+/// The skinned body with its joints `AnimationConstraint`s.
+fn skinned_body_of_constraints(sequence: Option<InstanceBuilder>) -> (WeakDom, Ref, Assets) {
+    let (dom, model, assets) = skinned_body_with(sequence);
+    let (dom, model) =
+        super::animation_constraints_tests::with_animation_constraints(&dom, model, None);
+    (dom, model, assets)
+}
+
+/// That the body of `AnimationConstraint`s came back from an edit as the
+/// body of `Motor6D`s did from the same: each joint's attachments at the
+/// other's `C0` and `C1`, the parts and `Bone`s where it has them, the skins
+/// as `assert_skins` checks them and the joints holding their parts.
+fn assert_constraints_like_motors(
+    dom: &WeakDom,
+    model: Ref,
+    assets: &Assets,
+    motors: &Tree,
+    tree: Tree,
+) {
+    use super::animation_constraints_tests::{assert_held, attachments, frames};
+    let (motor_dom, motor_root) = (motors.dom(), motors.roots()[0]);
+    let root = tree.roots()[0];
+    for (joint, part) in [("Root", "LowerTorso"), ("Waist", "UpperTorso")] {
+        let wanted = frames(motor_dom, motor_root, part, joint);
+        let found = attachments(tree.dom(), root, part, joint);
+        for (found, wanted) in found.iter().zip(&wanted) {
+            assert!(
+                super::parts_tests::near(found, wanted),
+                "{joint}: {found:?}, not {wanted:?}"
+            );
+        }
+    }
+    let cframe_of = super::parts_tests::cframe_of;
+    for path in [
+        &["HumanoidRootPart"][..],
+        &["LowerTorso"],
+        &["UpperTorso"],
+        &["Badge"],
+        &["LowerTorso", "Tail"],
+        &["LowerTorso", "Tail", "TailTip"],
+    ] {
+        let (found, wanted) = (
+            cframe_of(tree.dom(), root, path),
+            cframe_of(motor_dom, motor_root, path),
+        );
+        assert!(
+            super::parts_tests::near(&found, &wanted),
+            "{path:?}: {found:?}, not {wanted:?}"
+        );
+    }
+    assert_held(tree.dom(), root, "skinned");
+    assert_skins(
+        dom,
+        model,
+        assets,
+        tree,
+        &[],
+        &["UpperTorso", "Badge", "LowerTorso"],
+    );
+}
+
+#[test]
+fn a_skinned_body_of_animation_constraints_comes_back_as_it_went_in() {
+    let (dom, model, assets) = skinned_body_of_constraints(Some(swing()));
+    let fbx = tree_to_fbx(&dom, &[model], &assets).unwrap();
+    let tree = fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap();
+    assert_skins(&dom, model, &assets, tree, &[], &[]);
+}
+
+/// The waist's bone and its binds raised 0.3 studs, as a move in edit mode
+/// makes them.
+fn raise_waist(nodes: &mut [Node]) {
+    for mesh in ["LowerTorso", "UpperTorso"] {
+        let Value::F64Array(link) = values(cluster(nodes, mesh, "UpperTorso"), "TransformLink")
+        else {
+            panic!("a matrix is doubles")
+        };
+        link[13] += 0.3;
+    }
+    let id = model_id(nodes, "UpperTorso", "LimbNode");
+    let bone = section(nodes, "Objects")
+        .iter_mut()
+        .find(|node| node.name == "Model" && id_of(node) == id)
+        .unwrap();
+    let translation = super::tree_tests::property(bone, "Lcl Translation");
+    let Value::F64(y) = &mut translation.props[5] else {
+        panic!("a translation is doubles")
+    };
+    *y += 0.3;
+}
+
+/// The waist's bone and the tail's turned half a radian, as an export made
+/// posed writes them.
+fn pose_waist(nodes: &mut [Node]) {
+    for name in ["UpperTorso", "Tail"] {
+        let id = model_id(nodes, name, "LimbNode");
+        let bone = section(nodes, "Objects")
+            .iter_mut()
+            .find(|node| node.name == "Model" && id_of(node) == id)
+            .unwrap();
+        let rotation = super::tree_tests::property(bone, "Lcl Rotation");
+        let Value::F64(x) = &mut rotation.props[4] else {
+            panic!("a rotation is doubles")
+        };
+        *x += 0.5f64.to_degrees();
+    }
+}
+
+#[test]
+fn a_skinned_part_s_animation_constraint_bone_moved_or_posed_comes_back_as_a_motor6d_s() {
+    let (motors, motors_model, motor_assets) = skinned_body();
+    let (dom, model, assets) = skinned_body_of_constraints(None);
+    for edit in [raise_waist as fn(&mut [Node]), pose_waist] {
+        let expected = edited(&motors, motors_model, &motor_assets, |nodes| edit(nodes));
+        let tree = edited(&dom, model, &assets, |nodes| edit(nodes));
+        assert_constraints_like_motors(&dom, model, &assets, &expected, tree);
+    }
+}
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn a_skinned_body_of_animation_constraints_comes_back_through_blender_edited_or_not() {
+    use super::{parts_tests::through_blender_with, takes_tests::through_blender_takes};
+    let (motors, motors_model, motor_assets) = skinned_body_with(Some(swing()));
+    let motors_fbx = tree_to_fbx(&motors, &[motors_model], &motor_assets).unwrap();
+    let (dom, model, assets) = skinned_body_of_constraints(Some(swing()));
+    let fbx = tree_to_fbx(&dom, &[model], &assets).unwrap();
+    for (what, script) in [
+        ("unedited", ""),
+        ("unedited on frame 10", super::takes_tests::ON_FRAME_10),
+        ("waist raised", WAIST_RAISED),
+    ] {
+        for (export, trip) in [
+            (
+                "default export",
+                through_blender_with as fn(&[u8], &str) -> Vec<u8>,
+            ),
+            ("takes' export", through_blender_takes),
+        ] {
+            println!("{what}, {export}");
+            let tree = fbx_to_tree(&trip(&fbx, script), &BTreeMap::new(), "unused").unwrap();
+            if script.is_empty() || script == super::takes_tests::ON_FRAME_10 {
+                assert_skins(&dom, model, &assets, tree, &[], &[]);
+                continue;
+            }
+            let expected =
+                fbx_to_tree(&trip(&motors_fbx, script), &BTreeMap::new(), "unused").unwrap();
+            assert_constraints_like_motors(&dom, model, &assets, &expected, tree);
+        }
+    }
+    // The posed export is made of the bodies with no take.
+    let (motors_bare, motors_bare_model, _) = skinned_body();
+    let motors_bare_fbx = tree_to_fbx(&motors_bare, &[motors_bare_model], &motor_assets).unwrap();
+    let expected = fbx_to_tree(
+        &through_blender_with(&motors_bare_fbx, POSED),
+        &BTreeMap::new(),
+        "unused",
+    )
+    .unwrap();
+    let (bare, bare_model, _) = skinned_body_of_constraints(None);
+    let bare_fbx = tree_to_fbx(&bare, &[bare_model], &assets).unwrap();
+    let tree = fbx_to_tree(
+        &through_blender_with(&bare_fbx, POSED),
+        &BTreeMap::new(),
+        "unused",
+    )
+    .unwrap();
+    assert_constraints_like_motors(&bare, bare_model, &assets, &expected, tree);
+}

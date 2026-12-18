@@ -898,7 +898,7 @@ fn each_form_s_unions_come_back_as_they_were() {
 /// The differences but the `UniqueId`s of a sequence stored on its take's
 /// empty: speed's are all 0, and `rbx_binary` gives each a new one as it
 /// reads the stored sequence back, whatever the unions are.
-fn without_take_ids(found: Vec<String>) -> Vec<String> {
+pub(super) fn without_take_ids(found: Vec<String>) -> Vec<String> {
     found
         .into_iter()
         .filter(|line| !(line.starts_with("/XLR8/Animations/Tail") && line.contains(".UniqueId:")))

@@ -792,6 +792,8 @@ fn write_keyframe_sequence(clip: &Clip, name: &str) -> anyhow::Result<Vec<u8>> {
 }
 
 #[cfg(test)]
+mod animation_constraints_tests;
+#[cfg(test)]
 mod assets_tests;
 #[cfg(test)]
 mod cages_tests;

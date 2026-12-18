@@ -773,3 +773,62 @@ fn a_clip_laid_out_as_roblox_s_mood_clips_are_comes_back_whole_from_blender() {
         }
     }
 }
+
+/// The tree with its joints `AnimationConstraint`s, as Roblox's Avatar Joint
+/// Upgrade makes an R15's.
+fn of_constraints((dom, model): (WeakDom, Ref)) -> (WeakDom, Ref) {
+    super::animation_constraints_tests::with_animation_constraints(&dom, model, None)
+}
+
+#[test]
+fn face_takes_on_a_rig_of_animation_constraints_come_back_whole() {
+    let (dom, model) = of_constraints(faces());
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    assert_eq!(take_names(&fbx), ["Smile", "Talk", "Walk"]);
+    assert_eq!(
+        control_bones(&fbx),
+        BTreeMap::from([
+            (FACE_CONTROLS.to_owned(), String::new()),
+            ("JawDrop".to_owned(), "JawDrop".to_owned()),
+            ("LeftEyeClosed".to_owned(), "LeftEyeClosed".to_owned()),
+        ])
+    );
+    assert_sequences_whole(&dom, model, &fbx, &["Talk", "Smile", "Walk"]);
+    let (dom, model) = of_constraints(rig(vec![mood("MoodNeutral")]));
+    let controls: Vec<&str> = MOOD_CONTROLS.iter().map(|&(control, _)| control).collect();
+    assert_mood_is_a_take(&dom, model, "MoodNeutral", &controls);
+}
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn face_takes_on_a_rig_of_animation_constraints_come_back_from_two_trips_through_blender() {
+    let (dom, model) = of_constraints(faces());
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    for frame in ["", super::takes_tests::ON_FRAME_10] {
+        for (simplify, label) in [
+            ("0.000001", "the Fixture's settings"),
+            ("1.0", "the default"),
+        ] {
+            println!("{label} {frame}");
+            let once = through_blender_simplified(&fbx, frame, simplify);
+            assert_sequences_whole(&dom, model, &once, &["Talk", "Smile", "Walk"]);
+            let twice = through_blender_simplified(&once, frame, simplify);
+            assert_sequences_whole(&dom, model, &twice, &["Talk", "Smile", "Walk"]);
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs RBX_FBX_MOOD, Roblox's MoodNeutral.rbxm, and Blender 5.3"]
+fn roblox_s_own_mood_clip_on_a_rig_of_animation_constraints_comes_back_whole_from_blender() {
+    let (dom, model) = of_constraints(rig(vec![real_mood()]));
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    for frame in ["", super::takes_tests::ON_FRAME_10] {
+        for (once, label) in through_blender_both(&fbx, frame) {
+            println!("{label}");
+            assert_mood_whole(&dom, model, &once, "MoodNeutral");
+            let twice = through_blender_simplified(&once, frame, "0.000001");
+            assert_mood_whole(&dom, model, &twice, "MoodNeutral");
+        }
+    }
+}
