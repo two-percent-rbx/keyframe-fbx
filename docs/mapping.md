@@ -748,15 +748,16 @@ joining the two `<joint>RigAttachment`s; 14 `BallSocketConstraint`s on the same 
 - **Exported posed**: as a `Motor6D`'s, the pose is baked into the rest, here `Attachment0` (`Attachment1` unchanged
   where only the bone turned), not `Transform`, which Roblox's `Animator` writes over every frame and which edit mode
   doesn't apply.
-- **Parts.** A bone hung in Blender from another part than `Attachment0`'s, or carrying another than `Attachment1`'s,
-  can't change an `AnimationConstraint`'s parts, which are its attachments' parents: it is kept as its attachments
+- **Parts.** A bone hung in Blender from another part than `Attachment0`'s (or its welded group's), or carrying another
+  than `Attachment1`'s, can't change an `AnimationConstraint`'s parts, which are its attachments' parents: it is kept as its attachments
   say, with a warning.
 - **Takes, skins and the face** are the `Motor6D`'s: a take keys the bone by its part's name, a skinned part rides it,
   and the face's control bones hang from the head's bone.
 - **Tested** (`src/animation_constraints_tests.rs`, `src/skins_tests.rs`): an R15 of `AnimationConstraint`s (the
   R15's `Motor6D`s made so, as Studio makes them) and a mixed one (waist, neck, a shoulder and a hip), near and far, with
   the same armature as the `Motor6D` R15; a bone moved in edit mode, a part moved off its bone, an attachment's empty
-  moved, a take and a key moved in it, each coming back as on the `Motor6D` R15; the skinned body of
+  moved, a take and a key moved in it, each coming back as on the `Motor6D` R15; a joint from a part welded to the one
+  its bone hangs from, its bone moved; the skinned body of
   `AnimationConstraint`s, its waist raised and posed, as the `Motor6D` body; the face's takes and a clip laid out as
   `MoodNeutral` on the rig, and the real one with `RBX_FBX_MOOD`; a saved `Transform`, `IsKinematic`, `MaxForce` and
   `MaxTorque` set on the neck, generic; with `RBX_FBX_AJU` (ignored) the rig Studio
