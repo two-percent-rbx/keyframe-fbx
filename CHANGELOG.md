@@ -8,6 +8,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- A take's bone plays its stored sequence or clip within Blender's float32
+  noise near the gimbal lock of its `Lcl Rotation` too, as a model's turn
+  agrees, up to 0.001 radians over the unedited level.
 - An `AnimationConstraint` joint, as Roblox's Avatar Joint Upgrade builds an
   R15, comes back from Blender as a `Motor6D` does: a bone moved in edit
   mode, a part moved off its bone or an export made posed is read into its
@@ -84,6 +87,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Curve animations (slice 10): a `CurveAnimation` laid out as its rig's
+  joints, a `Folder` per joint with a `Vector3Curve` `Position` and an
+  `EulerRotationCurve` or `RotationCurve` `Rotation` (inferred from Roblox's
+  documentation, to check on a clip saved from the Animation Editor), and a
+  `FaceControls` Folder of `FloatCurve`s for a face, is a take on its
+  assembly's bones as a `KeyframeSequence` is, played as Roblox documents its
+  `Constant`, `Linear` and `Cubic` keys, plus an empty holding the whole clip
+  with its ids. `FloatCurve`'s and `RotationCurve`'s `ValuesAndTimes` are
+  decoded and written again byte for byte (read on curves saved in Studio);
+  bytes the decoder doesn't know keep the clip generic with a warning. An
+  unedited take gives back its stored clip byte for byte; an edited one is
+  decided curve by curve, each position axis and Euler angle the take still
+  plays kept, the others fitted again into their own instances as `Linear`
+  and `Cubic` keys (a `RotationCurve` whole, as slerped keys), and an edit
+  dropped is warned of.
+
 - Face animation (slice 9): a `KeyframeSequence`'s `NumberPose`s, in a
   `FaceControls` Folder under a pose, are its take's moves of face control
   bones that `tree_to_fbx` adds under that pose's bone: a `FaceControls`
@@ -93,8 +112,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   gives back its stored sequence byte for byte; an edited one is fitted
   again with its face as `NumberPose`s, each value held between 0 and 1. A
   `NumberPose` anywhere else, or of a name that is no FACS control, keeps
-  its sequence generic. `CurveAnimation` stays generic: its curves'
-  `ValuesAndTimes` isn't decoded.
+  its sequence generic.
 - `TreeFile::node`, the name of the FBX node that holds a file as the file
   has it, after Blender's `.001` numbering and its cut at 63 bytes, which
   `files.json` lists as `node`; and `fbx_mesh_nodes`, every mesh node of an

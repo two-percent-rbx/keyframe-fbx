@@ -1541,8 +1541,8 @@ conflict on the Blender side: an open question for the face slice (see Open ques
 
 #### Curve animations: `CurveAnimation` and its curves
 
-`CurveAnimation` is the Animation Editor's curve clip. Under it (inferred, from Roblox's documentation as remembered; to
-check on a saved file) is a `Folder` for each joint, named after its part and nested as the joints are, each holding a
+`CurveAnimation` is the Animation Editor's curve clip. Under it (inferred, from Roblox's documentation; to check on a
+clip saved from the Animation Editor; built in slice 10, see As built (slice 10)) is a `Folder` for each joint, named after its part and nested as the joints are, each holding a
 `Vector3Curve` `Position` and an `EulerRotationCurve` (or `RotationCurve`) `Rotation` of three `FloatCurve`s, and
 `MarkerCurve`s for markers; each `FloatCurve`'s keys, interpolation and tangents are in `ValuesAndTimes`, a
 `BinaryString` (read, the database). Face channels would be `FloatCurve`s of FACS controls.
@@ -1551,14 +1551,15 @@ A take on its assembly's bones, as a `KeyframeSequence`'s, and an empty carrying
 stored (`roblox_sequence`'s equivalent). FBX curves hold cubic keys and tangents, so a writer could keep the keys, but
 Blender bakes every frame on export (run, see Animations), so coming back it follows the `KeyframeSequence` rule: the
 stored clip where the take still plays it, a fit otherwise (as `FloatCurve`s with linear or cubic keys). Face
-`FloatCurve`s go to blend shape channels as `NumberPose`s do. Needs `ValuesAndTimes` decoded. `CompositeValueCurve` and
+`FloatCurve`s go to blend shape channels as `NumberPose`s do (built as slice 9's control bones). Needs `ValuesAndTimes`
+decoded (done in slice 10). `CompositeValueCurve` and
 `ValueCurve`, curves of a value that is no transform, stay generic: Blender's FBX carries no animated custom property.
 
 #### As built (slice 9)
 
 Face animation is built, against the design above: as control bones, not shape keys, as Blender's default export, which
-writes every action as a take, writes no shape key animation (see The face, Blender). The face rig, `FaceControls`, the
-FACS display and `CurveAnimation` aren't built. Code: `src/sequence.rs`, `src/takes.rs`, `src/lib.rs`, `src/generic.rs`;
+writes every action as a take, writes no shape key animation (see The face, Blender). The face rig, `FaceControls` and
+the FACS display aren't built; `CurveAnimation` is built in slice 10 (As built (slice 10)). Code: `src/sequence.rs`, `src/takes.rs`, `src/lib.rs`, `src/generic.rs`;
 tests: `src/face_tests.rs`.
 
 - **What a face value is.** A `NumberPose` is read where Roblox's own face clips put one (read: `MoodNeutral`, saved
@@ -1601,15 +1602,105 @@ tests: `src/face_tests.rs`.
   5's level for such bones only.
 - **`to-fbx`** writes no face: it warns that a sequence's face values aren't written, and refuses a sequence that moves
   only its face.
-- **Not built.** Shape keys showing a face (the FACS chunk isn't decoded), the face rig, and `CurveAnimation`:
-  `FloatCurve`'s `ValuesAndTimes` isn't decoded and `rbx_dom` writes it only as bytes (the empty curve's 16 bytes are
-  the one value known), so no file could be built to test a reading against; it stays generic.
+- **Not built.** Shape keys showing a face (the FACS chunk isn't decoded) and the face rig. `CurveAnimation`, generic
+  in this slice as `ValuesAndTimes` wasn't decoded, is built in slice 10 from curves saved in Studio.
 
 **Run, Blender 5.3** (`src/face_tests.rs`, ignored): three takes, two with different faces and one of the body, came
 back each with its own face, byte for byte, through Blender's default export and the Fixture's settings, from frame 0
 and frame 10, and through two trips; a body take and a face take on a rig about 4,000 studs from the origin (3000, 1200, -2500) the same; two rigs
 in a folder, each with its faces, the same with Blender's copies of each action on the other rig left out; and a face
 key moved in Blender came back as a `NumberPose` of its new value.
+
+#### As built (slice 10)
+
+`CurveAnimation` is built, as the design above has it, with what Studio saved (read: `TestCurves`, a clip of each curve
+class we made in Studio; its file isn't kept in the repo, its bytes are, see below) and Roblox's documentation of the
+curve classes and keys (read). Code: `src/curves.rs` (the bytes, the layout, playback, Euler angles and the fits),
+`src/takes.rs` (the take and the empty, as a `KeyframeSequence`'s), `src/takes/curve_refit.rs` (an edited take back into
+curves); tests: `src/curves_tests.rs`, `src/curve_animation_tests.rs`.
+
+- **`ValuesAndTimes`** (read: every curve `TestCurves` holds). A `FloatCurve`'s is, little-endian: a `u32` version, 2; a
+  `u32` key count; for each key a byte of interpolation (0 `Constant`, 1 `Linear`, 2 `Cubic`, as
+  `KeyInterpolationMode`), a byte of tangent flags (bit 0 `LeftTangent` set, bit 1 `RightTangent` set), and `f32` value,
+  left tangent and right tangent (a tangent that isn't set is stored 0); then a `u32` 1, a `u32` count and a `u32` time
+  for each key, in ticks of 1/2400 seconds. The empty curve is the 16 bytes `02000000 00000000 01000000 00000000`. A
+  `RotationCurve`'s has version 1 and 25 bytes a key: a byte of `0x0c` above its interpolation, the rotation's
+  quaternion as `f32` X, Y, Z, W, and `f32` left and right tangents, then the same times. Studio wrote `0x0c` on every
+  key, tangents set or not, and what the bits mean isn't known. `Vector3Curve` and `EulerRotationCurve` hold no keys of
+  their own, only `FloatCurve`s `X`, `Y` and `Z`; `EulerRotationCurve` serialises `RotationOrder` (0, `XYZ`, in
+  `TestCurves`). Read and written again, every curve Studio saved is byte for byte the same, and the unit tests hold
+  their bytes. A version other than 2 (or 1), a flag bit, an interpolation or a rotation byte other than those, a count
+  past the bytes, bytes left over or times out of order are refused, never changed: the clip stays a generic empty, its
+  bytes as they were, with a warning. A `MarkerCurve`'s `ValuesAndTimes` isn't decoded: it is kept in the stored clip
+  byte for byte.
+- **The layout** (inferred, to check on a clip saved from the Animation Editor; `TestCurves` has no joints). Roblox's
+  documentation says the folders mirror the rig's joints, each holding a `Vector3Curve` `Position` and an
+  `EulerRotationCurve` or `RotationCurve` `Rotation`, and a face's curves are `FloatCurve`s named after `FaceControls`
+  properties in a folder named after the `FaceControls`. Built: a `Folder` per joint named after the part the joint
+  moves, nested as the bones are from the armature's root (the rule a `KeyframeSequence`'s poses follow), each with at
+  most a `Position` and a `Rotation` and its child folders; a face is a `Folder` `FaceControls` of `FloatCurve`s named
+  after FACS controls under a joint's folder, as a `NumberPose`'s; `MarkerCurve`s anywhere. A joint's position and
+  rotation are its `Transform`, as a `Pose`'s `CFrame` is. Anything else under the clip, a folder matching no bone, a
+  curve elsewhere, a clip whose curves have no key, keeps it a generic empty with a warning, as `TestCurves` is.
+  Roblox's documentation also lets a clip's root folder match a sub-hierarchy of the rig (a root `UpperTorso`); that
+  isn't built: such a clip is generic.
+- **Playback** (read, the documentation of `FloatCurveKey`, `RotationCurveKey` and the Curve Editor; units inferred). A
+  key's interpolation shapes the segment after it: `Constant` holds its value; `Linear` lerps (a rotation slerps);
+  `Cubic` is a Hermite spline of the key's `RightTangent` and the next key's `LeftTangent`, a tangent that isn't set
+  being 0 ("evaluated as 0", the documentation says; Studio's editor fills ones it shows). Verified: the documentation
+  names the Hermite spline and the tangents' roles, and Studio stored the Linear key it saved a tangent of 3.0 where the
+  line rises 3.0 a second, so tangents are taken in value per second, scaled by the segment's length. Not stated
+  anywhere, inferred: per second rather than per tick or per segment, a curve holding its first key's value before it
+  and its last's after it, and Euler angles in radians. A `RotationCurve`'s `Cubic` segment is the slerp eased by the
+  Hermite spline from 0 to 1 with the keys' tangents (the editor's documentation: a quaternion curve's segment "always
+  begins at 0 and ends at 1"). An `EulerRotationCurve`'s angles are turns about X, Y and Z composed in its
+  `RotationOrder` as the documentation says, `XYZ` being Rx·Ry·Rz, as `CFrame.Angles`; a channel with no keys is 0.
+- **The take.** A clip laid out so is a take on its assembly's bones, as a `KeyframeSequence` is, played as its curves
+  give it at each frame: frame 0 the rest, frame 1 the clip's time 0, at the lowest of 60, 120, 300 and 600 frames a
+  second whose frames hold every key's tick (else 600), or at the file's rate where other takes join at a higher one. A
+  clip too long at that rate (`MAX_POSES`) stays a generic empty with a warning. Its face curves move control bones as
+  slice 9 built. The take's half turn is the model's, as every take's is. The `CurveAnimation` is an empty carrying its
+  properties and, in `roblox_sequence`, the whole clip as an `.rbxm`, its ids with it (the owner's decision: an
+  animation instance keeps its ids); `roblox_nlerp` isn't written, as a curve clip slerps.
+- **Coming back.** Unedited, the stored clip comes back byte for byte, as a `KeyframeSequence` does, by the same rule
+  (each bone plays it within the unedited level, Blender's thinning, a bone's distance from the origin and its gimbal
+  lock taken into account). Edited, it is decided curve by curve, never the whole clip: for each joint, each axis of its
+  `Position` and each angle of its Euler `Rotation` keeps its stored curve where the take plays the stored value of that
+  axis with the take's own for the rest, and only the others are fitted again; an Euler rotation's outer and inner
+  angles are kept together where neither plays alone, as near the gimbal lock the two turn about one axis, and where the
+  axes kept don't play together none is kept. Angles are solved nearest the stored ones and run on without jumps. A
+  `RotationCurve` is kept or fitted whole. A fitted `FloatCurve` has `Linear` and `Cubic` keys (its tangents set on
+  `Cubic` keys, a `Linear` key storing its slope as Studio does), a fitted `RotationCurve` slerped `Linear` keys
+  (`0x0d`), each within a quarter of the unedited level, on ticks of the take's frames. A curve fitted again is written
+  into its own instance, which keeps its ids; a bone the clip has no joint for that the take moves gets a folder (and
+  its parents' folders) with a `Position` and an `XYZ` `EulerRotationCurve` as needed. A face curve is kept where its
+  control bone plays it, fitted again where it doesn't, and left out with a warning where the take no longer moves the
+  control; a control the take moves that the clip has no curve of gets one. Markers, attributes and every other instance
+  under the clip come back as stored.
+- **Edits that are dropped warn**: a bone of the clip the take no longer has (its curves are kept as stored), a face
+  curve left out, a fit that fails (the stored clip comes back whole), an edit Blender's thinning could have absorbed.
+  An edit within Blender's float32 noise near the gimbal lock (below) is taken as noise, as Conflicts has it for a
+  model's turn.
+- **Gimbal lock in a take.** Blender exports a bone's turn as XYZ Euler angles worked out in float32, so a bone whose
+  `Lcl Rotation` nears a Y of ±90 degrees comes back off by up to about a float32 step over the cosine of that Y (run: a
+  chest 0.0001 radians off its lock, a Y of 89.9943 degrees in its `Lcl Rotation`, came back 0.00113 radians off through
+  the Fixture's settings, eleven times the unedited level). This changes slice 5's level for every take,
+  `KeyframeSequence`s too: a bone plays its stored clip within the unedited level plus `generic::euler_noise` of its
+  `Lcl Rotation`, four float32 steps over that cosine, at most 0.001 radians, as Conflicts allows a model's turn. A pose
+  within about 0.0001 radians of the lock in its `Lcl Rotation` (not at it) comes back past that and is fitted again;
+  the tests' chest is 0.0003 radians off it.
+- **Not built.** A root folder matching part of a rig (above), `to-fbx` of a curve clip (it takes a `KeyframeSequence`),
+  and a `MarkerCurve` shown in Blender. `CompositeValueCurve` and `ValueCurve` stay generic, as the design says.
+
+**Run, Blender 5.3** (`src/curve_animation_tests.rs`, ignored): an R15 with two curve clips (a waist with `Constant`,
+`Linear` and `Cubic` position keys and an Euler rotation of `XYZ` and of `YXZ` order with `Cubic` and `Linear` angles, a
+chest's `RotationCurve` of `Linear` and `Cubic` keys, a face control's curve and a `MarkerCurve`), a clip with its waist
+at the gimbal lock and its chest beside it, both with position curves, and a `KeyframeSequence`, came back with each
+clip byte for byte through Blender's default export and the Fixture's settings, from frame 0 and frame 10, through two
+trips, at the origin and about 4,000 studs out (3000, 1200, -2500); waist position keys moved in Blender came back with
+only the waist's position curves fitted again, through both settings; `TestCurves`' clip came back whole as a generic
+empty. Not run: a clip saved from the Animation Editor, Roblox's playback of one (both Studio checks).
+
 
 #### What was run, and what wasn't
 
@@ -1631,7 +1722,9 @@ distance; no custom properties).
 
 **Run on rbx-fbx's own files** (slices 7 and 8, Blender 5.3.1): as As built (slice 7) and As built (slice 8) say. **Not run**: a real Roblox layered accessory's cages, a real Roblox dynamic head
 through Blender, and every Studio check (light placement in a part, `WrapLayer`'s inner and outer properties,
-`SpecialMesh`'s scale, `CurveAnimation`'s layout, `JointOffset`).
+`SpecialMesh`'s scale, `CurveAnimation`'s layout on a clip saved from the Animation Editor and Roblox's playback of
+its curves, `JointOffset`). Read in Studio's saves: `TestCurves`, a `CurveAnimation` of each curve class we made, for
+`ValuesAndTimes` (As built (slice 10)).
 
 ### Assets of every class
 
@@ -2124,7 +2217,8 @@ over `cy` of the node's own FBX turn or any of its FBX ancestors', where that is
 more than 0.001 radians, so an edit near the lock that is smaller than that is taken as noise, and a node with a `cy`
 under that comes back turned by Blender's noise. A `cy` under 16 steps is the lock itself, where Blender works the
 angles out another way and keeps them (a plain quarter turn came back within 0.0000006 radians), and allows nothing
-more.
+more. A take's bone plays its stored clip within the same allowance of its `Lcl Rotation` over the unedited level
+(see Curve animations, As built (slice 10)).
 
 **A bone's rest far from the origin.** Blender rebuilds a bone from its head and tail, each in float32 in its armature's
 space, so far from the origin a bone that isn't along the armature's axes comes back turned by up to a float32 step of
@@ -2191,8 +2285,8 @@ Each is a warning unless it says otherwise, and the converter carries on.
   to keep the id, the original loses them instead, and Refs go to the copy; the warning names both.
 - **An integer past 32 bits** (`Int64`, `SecurityCapabilities`) is text in Blender, not a number.
 - **A `Tags` of one empty tag** is the empty string, and comes back as no tags.
-- **Classes Blender could show that aren't native yet**: a dynamic head's face rig (`FaceControls`) and curve
-  animations (`CurveAnimation`) are planned (see Planned forms). GUIs stay generic empties, as does every class
+- **Classes Blender could show that aren't native yet**: a dynamic head's face rig (`FaceControls`) is planned (see
+  Planned forms). GUIs stay generic empties, as does every class
   [`classes.md`](classes.md) lists as generic only.
 - **A string edited in Blender**: Blender's custom property panel edits a string on one line, so a script's `Source` is
   carried but not edited there (not tried).
@@ -2363,9 +2457,15 @@ The design is built in slices, each one useful alone and tested before the next.
    `.mesh` files, `to-model` and `import`.
 9. **The face and curve animations.** Face animation built: `NumberPose` as control bones in the sequence's take (see
    The face, As built (slice 9)). Not built: `FaceControls` with the head's FACS data as face bones and a pose a frame
-   as Roblox's head importer reads them, shape keys showing a face, and `CurveAnimation` with its curves. They need the
-   mesh file's FACS chunk and `FloatCurve`'s `ValuesAndTimes` decoded. Tested in `src/face_tests.rs`, and through
-   Blender (ignored).
+   as Roblox's head importer reads them, and shape keys showing a face. They need the mesh file's FACS chunk decoded.
+   Tested in `src/face_tests.rs`, and through Blender (ignored).
+10. **Curve animations.** Built (`src/curves.rs`, `ValuesAndTimes`, the layout, playback and fits; `src/takes.rs` and
+   `src/takes/curve_refit.rs`, the take both ways): `CurveAnimation` with its `FloatCurve`, `Vector3Curve`,
+   `EulerRotationCurve`, `RotationCurve` and `MarkerCurve` as a take and a stored clip, an edit fitted again curve by
+   curve (see Curve animations, As built (slice 10)); a bone's gimbal lock in every take's level. Tested in
+   `src/curves_tests.rs` (Studio's bytes both ways) and `src/curve_animation_tests.rs`, and through Blender (ignored)
+   near and far, from frames 0 and 10, at the default and the Fixture's settings, over two trips; omni-forge's 57
+   clips and `watch.fbx` convert byte-identically to before.
 
 Unions are built off the list: shown, and made `MeshPart`s with the export option (see Unions, As built); their
 operands aren't.
@@ -2422,8 +2522,15 @@ To check when built:
   option off, as one take of the scene, and animated shape key values come back baked at every frame and shifted one
   frame. Slice 9 picked control bones (see The face, As built (slice 9)); shape keys showing a face, once the FACS
   chunk is decoded, would be display only, driven by nothing Blender writes.
+- **Curve animations** (slice 10, inferred until a clip saved from the Animation Editor is read). Whether an
+  `EulerRotationCurve`'s `RotationOrder` composes as built (`XYZ` as Rx·Ry·Rz, `CFrame.Angles`; the documentation
+  says only that the angles are composed in the order given) and its default for a new curve (`TestCurves`' is 0,
+  `XYZ`); whether a joint's curves are its `Transform`, as built, or in its `C0`'s space; how folders nest (from the
+  armature's root, as built, or from any matching sub-hierarchy, as the documentation allows); tangents per second,
+  a curve held before its first key and after its last, and Euler angles in radians (inferred); what a
+  `RotationCurve` key's `0x0c` bits mean.
 - **Studio checks the forms need.** A light's place in a part or an attachment, `SpecialMesh`'s `Scale` for its
   primitive types and the shapes of `Prism`, `Pyramid`, `ParallelRamp` and `RightAngleRamp` (`CylinderMesh`'s axis,
   `Cylinder`'s and `Head`'s, and that every round shape is round, are settled), which direction a `Beam`'s `CurveSize1`
-  bends and how long a `Trail` is, whether `CharacterMesh`'s overlay is drawn over its base, `CurveAnimation`'s layout,
-  and whether `MeshPart.JointOffset` moves a skinned mesh against its bones.
+  bends and how long a `Trail` is, whether `CharacterMesh`'s overlay is drawn over its base, `CurveAnimation`'s layout
+  (see Curve animations, above), and whether `MeshPart.JointOffset` moves a skinned mesh against its bones.

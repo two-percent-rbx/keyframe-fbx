@@ -6,7 +6,7 @@
 //! fits the take again where it doesn't.
 
 use super::{
-    FaceChannel, Faces, Sampler, clip_from_scene_with,
+    FaceChannel, Faces, Sampler, clip_from_scene_with, curves,
     encoding::{Custom, Raw},
     export::{self, Checked},
     fit, frame_tick,
@@ -32,6 +32,8 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
 };
+
+mod curve_refit;
 
 /// The custom property of a sequence's empty that holds the sequence, an
 /// `.rbxm` in base64.
@@ -92,7 +94,17 @@ pub struct Chosen {
     /// The part whose bone the face controls hang from, where the sequence
     /// keys a face control off neutral.
     face_part: Option<Ref>,
+    /// The curves of a `CurveAnimation`, which `sequence` plays at every
+    /// frame; `None` for a `KeyframeSequence`.
+    curves: Option<curves::Clip>,
 }
+
+/// Whether a class is an animation clip the writer makes a take.
+fn is_clip(class: &str) -> bool {
+    class == "KeyframeSequence" || class == CURVE_ANIMATION
+}
+
+pub const CURVE_ANIMATION: &str = "CurveAnimation";
 
 /// The sequences of the walk that are takes, at the one frame rate of the
 /// file: each `KeyframeSequence` whose poses are bones of its armature, as
@@ -106,7 +118,7 @@ pub fn choose(
     let parents: Vec<Option<usize>> = walked.iter().map(|walk| walk.parent).collect();
     let instance = |index: usize| dom.get_by_ref(referents[index]).unwrap();
     let sequences: Vec<usize> = (0..walked.len())
-        .filter(|&index| instance(index).class == "KeyframeSequence")
+        .filter(|&index| is_clip(&instance(index).class))
         .collect();
     if sequences.is_empty() {
         return (Vec::new(), None);
@@ -122,9 +134,10 @@ pub fn choose(
     for index in sequences {
         let ks = instance(index);
         let name = &ks.name;
+        let class = &ks.class;
         let why = |reason: &str| {
             warn!(
-                "The KeyframeSequence {name} is a generic empty, with what is under it, as it can't be a take: {reason}"
+                "The {class} {name} is a generic empty, with what is under it, as it can't be a take: {reason}"
             );
         };
         let parent_of = |referent: Ref| {
@@ -146,7 +159,7 @@ pub fn choose(
                                 .is_some_and(|pose| pose.class == "Pose")
                     })
             });
-        if has_stray_number_pose {
+        if has_stray_number_pose && *class != CURVE_ANIMATION {
             why(&format!(
                 "it holds a NumberPose outside a {FACE_CONTROLS} Folder under a Pose, which is no \
                  face's value"
@@ -159,8 +172,16 @@ pub fn choose(
             why("it is in no assembly with bones, and no Model above it has one");
             continue;
         };
-        let sequence = match sequence::from_instance(dom, ks) {
-            Ok(sequence) => sequence,
+        let read = if *class == CURVE_ANIMATION {
+            curves::from_instance(dom, ks).and_then(|clip| {
+                let sequence = clip.to_sequence(clip.frame_rate())?;
+                Ok((sequence, Some(clip)))
+            })
+        } else {
+            sequence::from_instance(dom, ks).map(|sequence| (sequence, None))
+        };
+        let (sequence, curves) = match read {
+            Ok(read) => read,
             Err(error) => {
                 why(&format!("{error:#}"));
                 continue;
@@ -229,6 +250,9 @@ pub fn choose(
             ));
             continue;
         }
+        // A curve clip's rate divides a second's ticks, as 1000 doesn't, and
+        // no other rate joins 1000, so a joined rate keeps its frames whole
+        // ticks.
         let joined = match rate {
             None => Some(checked.rate),
             Some(rate) => FRAME_RATES
@@ -259,6 +283,50 @@ pub fn choose(
             checked,
             bones,
             face_part,
+            curves,
+        });
+    }
+    // A curve clip is played at the file's rate, which can be above its own;
+    // one that can't be is a generic empty.
+    if let Some(rate) = rate {
+        chosen.retain_mut(|chosen| {
+            let Some(clip) = &chosen.curves else {
+                return true;
+            };
+            if chosen.checked.rate == rate {
+                return true;
+            }
+            let bones = &chosen.bones;
+            let parent_name = |name: &str| -> Option<Option<String>> {
+                let part = bones.get(name)?;
+                let index = walked.iter().position(|walk| walk.referent == *part)?;
+                let bone = layout.bone_of[index]?;
+                Some(
+                    layout.nodes[bone]
+                        .parent
+                        .filter(|&parent| armatures.is_bone(parent))
+                        .map(|parent| instance(armatures.part_of[&parent]).name.clone()),
+                )
+            };
+            let played = clip.to_sequence(rate).and_then(|sequence| {
+                let checked = export::check(&sequence, &parent_name)?;
+                Ok((sequence, checked))
+            });
+            match played {
+                Ok((sequence, checked)) => {
+                    chosen.sequence = sequence;
+                    chosen.checked = Checked { rate, ..checked };
+                    true
+                }
+                Err(error) => {
+                    warn!(
+                        "The CurveAnimation {} is a generic empty, with what is under it, as it \
+                         can't be a take at the file's {rate} frames a second: {error:#}",
+                        clip.name
+                    );
+                    false
+                }
+            }
         });
     }
     (chosen, rate)
@@ -375,7 +443,7 @@ pub fn place<'a>(
     let mut name_counts: HashMap<&str, usize> = HashMap::new();
     for walk in walked {
         let instance = dom.get_by_ref(walk.referent).unwrap();
-        if instance.class == "KeyframeSequence" {
+        if is_clip(&instance.class) {
             *name_counts.entry(instance.name.as_str()).or_default() += 1;
         }
     }
@@ -432,13 +500,14 @@ pub fn settings(dom: &WeakDom, take: &Take) -> anyhow::Result<Vec<(String, Custo
         .iter()
         .map(|&pose| take.chosen.sequence.names[pose].as_str())
         .collect();
-    let mut found = vec![
-        (SEQUENCE.to_owned(), Custom::Text(base64::encode(stored))),
-        (
+    let mut found = vec![(SEQUENCE.to_owned(), Custom::Text(base64::encode(stored)))];
+    // A curve clip has no fast path.
+    if take.chosen.curves.is_none() {
+        found.push((
             NLERP.to_owned(),
             Custom::Int(i32::from(take.chosen.sequence.is_nlerp)),
-        ),
-    ];
+        ));
+    }
     if !held.is_empty() {
         found.push((HELD.to_owned(), Custom::Text(held.join(","))));
     }
@@ -825,7 +894,11 @@ struct Empty {
     name: String,
     id: Option<i64>,
     stored: Vec<u8>,
+    /// The stored clip as a sequence: a `CurveAnimation`'s keyed at every
+    /// frame of the file's rate, as its take was written.
     sequence: Sequence,
+    /// Whether the stored clip is a `CurveAnimation`.
+    is_curves: bool,
     is_nlerp: Option<bool>,
     held: Vec<String>,
 }
@@ -852,7 +925,13 @@ impl Matched {
 /// Blender's naming, by play, by name, and the last one left.
 pub fn matched(nodes: &[ReaderNode], objects: &Objects) -> anyhow::Result<Matched> {
     let takes = read_takes(nodes, objects)?;
-    let empties = read_empties(objects);
+    // A file has one frame rate, at which a curve clip's take was written.
+    let rate = takes
+        .first()
+        .map(|take| take.scene.fps.round())
+        .filter(|rate| (1.0..=1000.0).contains(rate))
+        .map_or(curves::FRAME_RATES[0], |rate| rate as u32);
+    let empties = read_empties(objects, rate);
     let mut take_of: Vec<Option<usize>> = vec![None; empties.len()];
     let is_taken = |take_of: &[Option<usize>], take: usize| take_of.contains(&Some(take));
 
@@ -1150,7 +1229,17 @@ pub fn read(matched: &Matched, objects: &Objects, read: &mut Read) -> anyhow::Re
                         );
                     }
                     restore(&mut read.dom, referent, empty)?;
-                } else if let Err(error) = refit(&mut read.dom, referent, take, empty) {
+                } else if let Err(error) = if empty.is_curves {
+                    curve_refit::refit(
+                        &mut read.dom,
+                        referent,
+                        take,
+                        empty,
+                        &others_of(takes, at, &played),
+                    )
+                } else {
+                    refit(&mut read.dom, referent, take, empty)
+                } {
                     warn!(
                         "The take {} of {name} was edited but can't be fitted again, so the edit \
                          is dropped and {name} is the sequence it stored: {error:#}",
@@ -1431,8 +1520,9 @@ fn read_takes(nodes: &[ReaderNode], objects: &Objects) -> anyhow::Result<Vec<Tak
     Ok(takes)
 }
 
-/// The empties that store a sequence, by id.
-fn read_empties(objects: &Objects) -> Vec<Empty> {
+/// The empties that store a sequence or a curve clip, by id, a curve clip
+/// played at `rate`.
+fn read_empties(objects: &Objects, rate: u32) -> Vec<Empty> {
     let mut empties = Vec::new();
     for (node, object) in objects.objects.iter().enumerate() {
         let setting = |name: &str| {
@@ -1445,20 +1535,30 @@ fn read_empties(objects: &Objects) -> Vec<Empty> {
         let Some(stored) = setting(SEQUENCE) else {
             continue;
         };
-        let is_sequence = setting(generic::CLASS)
-            .is_some_and(|raw| raw.text().is_ok_and(|class| class == "KeyframeSequence"));
-        if !is_sequence {
+        let class = setting(generic::CLASS)
+            .and_then(|raw| raw.text().ok().map(str::to_owned))
+            .filter(|class| is_clip(class));
+        let Some(class) = class else {
             continue;
-        }
+        };
+        let is_curves = class == CURVE_ANIMATION;
         let bytes = stored
             .text()
             .ok()
             .and_then(|text| base64::decode(text).ok());
-        let Some((stored, sequence)) =
-            bytes.and_then(|bytes| Some((bytes.clone(), sequence::read(&bytes).ok()?)))
+        let read = |bytes: &[u8]| {
+            if is_curves {
+                curves::read(bytes)
+                    .ok()
+                    .and_then(|(_, clip)| clip.to_sequence(rate).ok())
+            } else {
+                sequence::read(bytes).ok()
+            }
+        };
+        let Some((stored, sequence)) = bytes.and_then(|bytes| Some((bytes.clone(), read(&bytes)?)))
         else {
             warn!(
-                "{}'s {SEQUENCE} isn't a KeyframeSequence, so it's left out",
+                "{}'s {SEQUENCE} isn't a {class}, so it's left out",
                 object.name
             );
             continue;
@@ -1473,6 +1573,7 @@ fn read_empties(objects: &Objects) -> Vec<Empty> {
             id: setting(generic::ID).and_then(|raw| raw.int().ok()),
             stored,
             sequence,
+            is_curves,
             is_nlerp: setting(NLERP)
                 .and_then(|raw| raw.int().ok())
                 .map(|value| value != 0),
@@ -2254,11 +2355,15 @@ fn bone_plays(
     let fps = sampler.scene.fps;
     let rest_rotation = local_matrix(scene_bone, &scene_bone.rotation.value);
     let rest_inverse = math::transpose(&rest_rotation);
+    // A turn agrees within the unedited level and, near Blender's gimbal
+    // lock, the noise its float32 Euler angles leave in the bone's `Lcl
+    // Rotation` there (`generic::euler_noise`, `docs/mapping.md`, Conflicts).
     let is_within =
         |translation: &Vec3, rotation: &Mat3, (to_translation, to_rotation): &(Vec3, Quat)| {
+            let lcl = math::mul(&rest_rotation, rotation);
             math::length(&math::sub(translation, to_translation)) <= translation_tolerance
                 && math::angle_between(&math::quat_from_mat(rotation), to_rotation)
-                    <= fit::ROTATION_TOLERANCE
+                    <= fit::ROTATION_TOLERANCE + generic::euler_noise(&lcl)
         };
     let can_be_left_out = scene_bone.pre_post.is_none() && scene_bone.rotation_order == [0, 1, 2];
     // How far an axis of each channel may be from a value Blender held: the

@@ -58,6 +58,7 @@ use std::fmt;
 mod cages;
 mod cards;
 mod compare;
+mod curves;
 mod encoding;
 mod export;
 mod fit;
@@ -799,6 +800,10 @@ mod assets_tests;
 mod cages_tests;
 #[cfg(test)]
 mod classes_tests;
+#[cfg(test)]
+mod curve_animation_tests;
+#[cfg(test)]
+mod curves_tests;
 #[cfg(test)]
 mod encoding_tests;
 #[cfg(test)]

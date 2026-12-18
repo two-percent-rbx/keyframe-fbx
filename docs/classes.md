@@ -32,8 +32,8 @@ class is decided here.
 
 | Native form | Classes |
 |---|---|
-| built | 70 |
-| planned | 7 |
+| built | 76 |
+| planned | 1 |
 | generic only | 271 |
 
 ## Every creatable class
@@ -115,15 +115,16 @@ class is decided here.
 
 ### Animation
 
-22 classes: 5 built, 6 planned, 11 generic only.
+22 classes: 11 built, 0 planned, 11 generic only.
 
 | Class | Native form | Why |
 |---|---|---|
 | `KeyframeSequence` | native, built | an animation take, plus an empty holding the stored sequence |
 | `Keyframe`, `KeyframeMarker`, `Pose` | native, built | inside its `KeyframeSequence`'s take and stored sequence, not a node |
 | `NumberPose` | native, built | a face (FACS) control's value in a `KeyframeSequence`: in a `FaceControls` Folder under a pose, its control bone's move along X in the sequence's take (slice 9); anywhere else, its sequence is generic |
-| `EulerRotationCurve`, `FloatCurve`, `MarkerCurve`, `RotationCurve`, `Vector3Curve` | native, planned (once `ValuesAndTimes` is decoded) | a curve of a `CurveAnimation`: inside its take, not a node; generic until then (mapping.md, Curve animations) |
-| `CurveAnimation` | native, planned (once `ValuesAndTimes` is decoded) | the Animation Editor's curve clip: a take as a `KeyframeSequence`'s, the stored clip kept for an unedited round trip; generic until then |
+| `EulerRotationCurve`, `FloatCurve`, `RotationCurve`, `Vector3Curve` | native, built | a curve of a `CurveAnimation` laid out as its rig's joints: inside its take and stored clip, not a node, an edited one fitted again curve by curve (slice 10, mapping.md, Curve animations); anywhere else, its clip is generic |
+| `MarkerCurve` | native, built | inside its `CurveAnimation`'s stored clip, kept byte for byte, as a `KeyframeMarker` is: its `ValuesAndTimes` isn't decoded and no take shows it |
+| `CurveAnimation` | native, built | the Animation Editor's curve clip: a take as a `KeyframeSequence`'s, plus an empty holding the stored clip, kept for an unedited round trip (slice 10); one not laid out as its rig's joints, or with curves that can't be read, is a generic empty |
 | `Animation` | generic only | an asset id (owner's decision: an Animation keeps its id) |
 | `CompositeValueCurve`, `ValueCurve` | generic only | curve of a non-transform value: Blender's FBX carries no animated custom property |
 | `AnimationRigData` | generic only | opaque binary rig data |
