@@ -8,6 +8,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- `fbx_to_tree` takes a bone's rest from a take that moves it before one
+  that holds it still, as Blender gives a bone an action doesn't key the
+  scene's current pose at every frame, and a take that holds a bone still
+  no longer has it at a different rest from another; a take whose other
+  bones are still is Blender's copy of a take on another rig as before. A
+  take's bone far from the origin plays its stored sequence within sixteen
+  float32 steps of its distance where that is more than the unedited
+  level.
+- `to-fbx` refuses a sequence that moves only its face, and warns that a
+  sequence's face values aren't written.
 - The minimum Rust version is 1.94, which `rbx_mesh` needs.
 - `to-fbx` turns a rig half a turn about Y, as `to-model` and `tree_to_fbx`
   do, so a clip and its model face the same way in Blender: only a root
@@ -46,6 +56,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Face animation (slice 9): a `KeyframeSequence`'s `NumberPose`s, in a
+  `FaceControls` Folder under a pose, are its take's moves of face control
+  bones that `tree_to_fbx` adds under that pose's bone: a `FaceControls`
+  bone, marked `roblox_face_control`, with a bone for each FACS control the
+  sequences key, its value the bone's move along its X. Each take keeps its
+  own face through Blender, as shape keys can't. An unedited take still
+  gives back its stored sequence byte for byte; an edited one is fitted
+  again with its face as `NumberPose`s, each value held between 0 and 1. A
+  `NumberPose` anywhere else, or of a name that is no FACS control, keeps
+  its sequence generic. `CurveAnimation` stays generic: its curves'
+  `ValuesAndTimes` isn't decoded.
 - `TreeFile::node`, the name of the FBX node that holds a file as the file
   has it, after Blender's `.001` numbering and its cut at 63 bytes, which
   `files.json` lists as `node`; and `fbx_mesh_nodes`, every mesh node of an
