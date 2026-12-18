@@ -393,7 +393,35 @@ fn a_caged_body_comes_back_as_it_went_in() {
     for place in [NEAR, FAR] {
         let (dom, model, assets) = caged(place);
         let fbx = tree_to_fbx(&dom, &[model], &assets).unwrap();
+        // Roblox's importer takes `_InnerCage` and `_OuterCage` as cages,
+        // and a WrapDeformer's `_Cage` as a mesh like any other; each file's
+        // node is its cage's mesh.
+        let mesh_nodes = super::fbx_mesh_nodes(&fbx).unwrap();
+        for node in &mesh_nodes {
+            let is_cage = node.name.ends_with("_InnerCage") || node.name.ends_with("_OuterCage");
+            assert_eq!(node.is_cage, is_cage, "{}", node.name);
+        }
+        assert!(mesh_nodes.iter().any(|node| node.is_cage));
         let mut tree = fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap();
+        for file in tree.files() {
+            let suffix = match file.property.as_str() {
+                "ReferenceMeshContent" => "_InnerCage",
+                "CageMeshContent"
+                    if tree.dom().get_by_ref(file.instance).unwrap().class == "WrapDeformer" =>
+                {
+                    "_Cage"
+                }
+                "CageMeshContent" => "_OuterCage",
+                _ => continue,
+            };
+            assert!(
+                file.node.ends_with(suffix),
+                "{} {}",
+                file.node,
+                file.property
+            );
+            assert!(mesh_nodes.iter().any(|node| node.name == file.node));
+        }
         let files: Vec<(String, Vec<u8>)> = tree
             .files()
             .iter()

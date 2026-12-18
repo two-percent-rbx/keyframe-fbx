@@ -48,9 +48,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `TreeFile::node`, the name of the FBX node that holds a file as the file
   has it, after Blender's `.001` numbering and its cut at 63 bytes, which
-  `files.json` lists as `node`; and `fbx_mesh_node_names`, the name of every
-  mesh node of an FBX, each of which Roblox's FBX importer makes a
-  `MeshPart` of, so a caller can check they're unique before an upload.
+  `files.json` lists as `node`; and `fbx_mesh_nodes`, every mesh node of an
+  FBX by name, each with whether Roblox's 3D importer takes it as a cage
+  (`_InnerCage`, `_OuterCage`) rather than a `MeshPart`, so a caller can
+  check the `MeshPart`s' names are unique before an upload.
 - Unions: `tree_to_fbx` reads a union's solved shape from its
   `SolidMeshHolder` (the format is in `docs/mapping.md`, Unions) and shows
   the union as a mesh of it, which comes back as the union it was, edited

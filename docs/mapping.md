@@ -456,7 +456,10 @@ run and Open questions) is not built, kept for the day it is wanted.
   `SolidMeshHolder`, `UsePartColor`, `FormFactor` and the rest) and the physics data Roblox works out from a mesh are
   left out, listed in one warning. Where the code had to differ from that: a `MeshPart` is centred on its mesh, so one
   made of a shape off its origin is moved to the shape's centre, its `PivotOffset`, the `Attachment`s and `Bone`s under
-  it and the `C0` or `C1` of a joint on it moved back, so that each stays where it was; a `NegateOperation` stays as it
+  it, the `C0` or `C1` of a joint on it and a `WeldConstraint`'s `CFrame0` (its `Part1` in its `Part0`'s frame) moved
+  back, so that each stays where it was, while what Roblox places at a part's centre or on its faces (a light, a
+  `Sound`, `Fire`, `Smoke`, `Sparkles`, a `ParticleEmitter`, a `BillboardGui`, a `ProximityPrompt`, a `SurfaceGui`, a
+  `Decal` or `Texture`) moves with it, with a warning that names it; a `NegateOperation` stays as it
   is, with a warning, as a `MeshPart` of its shape would be solid; a union with `UsePartColor` off is drawn in its
   `Color`, with a warning; and a `MeshPart` file is written at its `InitialSize` when only its `Size` changed in
   Blender, so that its `InitialSize` keeps.
@@ -1612,9 +1615,17 @@ pub fn check_mesh(bytes: &[u8]) -> Result<(), Error>;
 /// The extension of an image the library embeds, `png`, `jpg`, `tga` or `bmp`, by its header.
 pub fn check_image(bytes: &[u8]) -> Result<&'static str, Error>;
 
-/// The name of every mesh node of an FBX as the file has it, in its order: each node Roblox's FBX
-/// importer makes a `MeshPart` of, a cage's mesh among them, for a caller to check they're unique.
-pub fn fbx_mesh_node_names(fbx: &[u8]) -> Result<Vec<String>, Error>;
+/// Every mesh node of an FBX, in its order, for a caller to check the names of the `MeshPart`s
+/// Roblox's 3D importer makes of them are unique.
+pub fn fbx_mesh_nodes(fbx: &[u8]) -> Result<Vec<MeshNode>, Error>;
+
+pub struct MeshNode {
+    /// Its name as the file has it (Blender's `.001` and 63-byte cut included).
+    pub name: String,
+    /// Whether Roblox's importer takes it as a cage, its name ending `_InnerCage` or `_OuterCage`, not a
+    /// `MeshPart`. A `WrapDeformer`'s `_Cage` isn't one, and nor is a cage Blender numbered (`_OuterCage.001`).
+    pub is_cage: bool,
+}
 
 /// The files an FBX names beside it (`RelativeFilename` with no `Content`), for the caller to read.
 pub fn fbx_files_needed(fbx: &[u8]) -> Result<Vec<String>, Error>;

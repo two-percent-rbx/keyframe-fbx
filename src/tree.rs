@@ -205,10 +205,24 @@ pub fn fbx_files_needed(fbx: &[u8]) -> Result<Vec<String>, Error> {
     Ok(files)
 }
 
-/// The name of every mesh node of an FBX, as the file has it, in the
-/// file's order: each node Roblox's FBX importer makes a `MeshPart` of,
-/// which it names after the node. A cage's mesh is among them.
-pub fn fbx_mesh_node_names(fbx: &[u8]) -> Result<Vec<String>, Error> {
+/// A mesh node of an FBX, as [`fbx_mesh_nodes`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MeshNode {
+    /// Its name as the file has it, after Blender's `.001` numbering and
+    /// its cut at 63 bytes.
+    pub name: String,
+    /// Whether Roblox's 3D importer takes it as a cage, not a `MeshPart`:
+    /// its name ends `_InnerCage` or `_OuterCage`.
+    pub is_cage: bool,
+}
+
+/// The suffixes by which Roblox's 3D importer takes a mesh as a cage of the
+/// mesh its name starts with.
+const CAGE_SUFFIXES: [&str; 2] = ["_InnerCage", "_OuterCage"];
+
+/// Every mesh node of an FBX, in the file's order: each one Roblox's 3D
+/// importer makes a `MeshPart` of, named after the node, but a cage.
+pub fn fbx_mesh_nodes(fbx: &[u8]) -> Result<Vec<MeshNode>, Error> {
     let nodes = reader::read(fbx)
         .context("Failed to read the FBX")
         .map_err(Error)?;
@@ -217,7 +231,12 @@ pub fn fbx_mesh_node_names(fbx: &[u8]) -> Result<Vec<String>, Error> {
         .objects
         .iter()
         .filter(|object| object.kind == Kind::Mesh)
-        .map(|object| object.name.clone())
+        .map(|object| MeshNode {
+            name: object.name.clone(),
+            is_cage: CAGE_SUFFIXES
+                .iter()
+                .any(|suffix| object.name.ends_with(suffix)),
+        })
         .collect())
 }
 

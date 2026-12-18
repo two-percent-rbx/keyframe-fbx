@@ -549,6 +549,13 @@ fn same_named() -> Vec<Given> {
         .collect()
 }
 
+/// The names of an FBX's mesh nodes, none of them a cage.
+fn mesh_node_names(fbx: &[u8]) -> Vec<String> {
+    let nodes = super::fbx_mesh_nodes(fbx).unwrap();
+    assert!(nodes.iter().all(|node| !node.is_cage), "{nodes:?}");
+    nodes.into_iter().map(|node| node.name).collect()
+}
+
 /// The names, sorted.
 fn sorted(mut names: Vec<String>) -> Vec<String> {
     names.sort();
@@ -565,10 +572,7 @@ fn each_file_names_the_node_that_holds_it_and_each_mesh_node_is_listed() {
     // The writer names a part's node after it, so Roblox's importer would
     // give four MeshParts one name, which the list shows.
     let names: Vec<String> = given.iter().map(|given| given.name.clone()).collect();
-    assert_eq!(
-        sorted(super::fbx_mesh_node_names(&fbx).unwrap()),
-        sorted(names.clone())
-    );
+    assert_eq!(sorted(mesh_node_names(&fbx)), sorted(names.clone()));
     assert_eq!(tree.files().len(), given.len());
     for file in tree.files() {
         let instance = tree.dom().get_by_ref(file.instance).unwrap();
@@ -585,7 +589,7 @@ fn each_file_names_the_node_blender_numbered_or_cut() {
     let again = through_blender(&fbx);
     // Blender numbers the four, and cuts the long name to 63 bytes, which
     // Blender 5.3 ends with a hash of the name in place of its last bytes.
-    let expected = sorted(super::fbx_mesh_node_names(&again).unwrap());
+    let expected = sorted(mesh_node_names(&again));
     let numbered = ["Panel", "Panel.001", "Panel.002", "Panel.003"];
     assert_eq!(&expected[1..], numbered.map(str::to_owned).as_slice());
     let cut = &expected[0];
