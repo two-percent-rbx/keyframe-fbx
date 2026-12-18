@@ -247,8 +247,15 @@ fn unions_model(at: [f32; 3]) -> (WeakDom, Ref) {
         InstanceBuilder::new("WeldConstraint")
             .with_name("Hold")
             .with_property("Part0", base)
-            .with_property("Part1", union),
+            .with_property("Part1", union)
+            .with_property("CFrame0", {
+                let between = super::model::frame_of(&turned(at, 5.0))
+                    .inverse()
+                    .mul(&super::model::frame_of(&turned(at, 23.0)));
+                super::to_model::cframe(&between)
+            }),
     );
+    dom.insert(union, InstanceBuilder::new("PointLight").with_name("Glow"));
     dom.insert(
         union,
         InstanceBuilder::new("Weld")
@@ -652,6 +659,9 @@ fn unions_written_as_mesh_parts_come_back_as_mesh_parts_of_their_shapes() {
         let (dom, model) = unions_model(at);
         let fbx = tree_to_fbx_with(&dom, &[model], &Assets::new(), &options).unwrap();
         let tree = fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap();
+        let (furthest, welds) = weld_constraints_off(tree.dom(), tree.roots()[0]);
+        assert_eq!(welds, 1);
+        assert!(furthest <= 1e-5 * (1.0 + f64::from(at[0])), "{furthest}");
         let made = assert_made_mesh_parts(
             &dom,
             model,
@@ -746,6 +756,14 @@ fn unions_written_as_mesh_parts_come_back_as_mesh_parts_of_their_shapes() {
         );
     }
     assert!(!warnings_about("Hole stays a NegateOperation").is_empty());
+    let moved = warnings_about("Flame's shape is off its origin");
+    assert!(
+        moved
+            .iter()
+            .all(|warning| warning.contains("Glow (PointLight)"))
+            && !moved.is_empty(),
+        "{moved:?}"
+    );
 }
 
 #[test]
@@ -899,6 +917,45 @@ fn counts(dom: &WeakDom, root: Ref) -> (usize, usize) {
     )
 }
 
+/// Each `WeldConstraint`'s `CFrame0` against `Part1` in `Part0`'s frame,
+/// as Roblox keeps it: the furthest apart, and how many were compared.
+fn weld_constraints_off(dom: &WeakDom, root: Ref) -> (f64, usize) {
+    let frame = |referent: &Ref| match dom
+        .get_by_ref(*referent)
+        .and_then(|instance| instance.properties.get(&"CFrame".into()))
+    {
+        Some(Variant::CFrame(cframe)) => Some(super::model::frame_of(cframe)),
+        _ => None,
+    };
+    let mut furthest = 0.0f64;
+    let mut count = 0;
+    for weld in dom
+        .descendants_of(root)
+        .filter(|instance| instance.class == "WeldConstraint")
+    {
+        let property = |name: &str| weld.properties.get(&name.into());
+        let (Some(Variant::Ref(part0)), Some(Variant::Ref(part1)), Some(Variant::CFrame(cframe0))) =
+            (property("Part0"), property("Part1"), property("CFrame0"))
+        else {
+            continue;
+        };
+        let (Some(frame0), Some(frame1)) = (frame(part0), frame(part1)) else {
+            continue;
+        };
+        let between = frame0.inverse().mul(&frame1);
+        let stored = super::model::frame_of(cframe0);
+        for axis in 0..3 {
+            furthest = furthest.max((between.position[axis] - stored.position[axis]).abs());
+            for column in 0..3 {
+                furthest = furthest
+                    .max((between.rotation[axis][column] - stored.rotation[axis][column]).abs());
+            }
+        }
+        count += 1;
+    }
+    (furthest, count)
+}
+
 fn assert_form_as_mesh_parts(
     name: &str,
     dom: &WeakDom,
@@ -906,6 +963,15 @@ fn assert_form_as_mesh_parts(
     tree: &super::Tree,
     label: &str,
 ) {
+    // Each WeldConstraint's CFrame0 still puts its Part1 where its Part0
+    // holds it.
+    let (before, welds) = weld_constraints_off(dom, root);
+    let (after, welds_after) = weld_constraints_off(tree.dom(), tree.roots()[0]);
+    assert_eq!(welds, welds_after, "{label}");
+    assert!(
+        after <= before.max(1e-4),
+        "{label}: {before} then {after}, of {welds}"
+    );
     let (mesh_parts, union_count) = counts(dom, root);
     let made = assert_made_mesh_parts(dom, root, tree, 1e-4, label);
     assert_eq!(made, union_count, "{label}");

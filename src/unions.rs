@@ -536,7 +536,7 @@ pub fn as_mesh_parts(
             .insert(AssetKey::Instance(referent), mesh_file(&solved));
     }
     for (referent, offset) in moved {
-        move_to_centre(&mut converted, referent, offset);
+        move_to_centre(&mut converted, referent, offset, database);
     }
     if !left_out.is_empty() {
         warn!(
@@ -555,21 +555,39 @@ pub fn as_mesh_parts(
     Ok((converted, assets))
 }
 
+/// The classes Roblox places at their part's centre, or on its faces, which
+/// move with a `MeshPart` made of a shape off its union's origin.
+const AT_CENTRE: [&str; 10] = [
+    "Light",
+    "Sound",
+    "Fire",
+    "Smoke",
+    "Sparkles",
+    "ParticleEmitter",
+    "BillboardGui",
+    "ProximityPrompt",
+    "SurfaceGui",
+    "Decal",
+];
+
 /// A part moved by `offset` in its own frame, to the centre of its mesh, as
 /// a `MeshPart` is at its mesh's centre and a union's shape may be off its
-/// origin: what is placed on it, its pivot, the `Attachment`s under it and
-/// the joints' `C0` and `C1` on it, stays where it was.
-fn move_to_centre(dom: &mut WeakDom, part: Ref, offset: Vec3) {
+/// origin: what is placed on it, its pivot, the `Attachment`s under it, the
+/// joints' `C0` and `C1` on it and a `WeldConstraint`'s `CFrame0`, stays
+/// where it was. What Roblox places at its centre moves with it, with a
+/// warning.
+fn move_to_centre(dom: &mut WeakDom, part: Ref, offset: Vec3, database: &ReflectionDatabase) {
     if offset == [0.0; 3] {
         return;
     }
+    // T(-offset) * cframe: a place in the part's frame, kept in the world.
     let back = |cframe: &mut CFrame| {
         let [x, y, z] = offset.map(|value| value as f32);
         let position = cframe.position;
         cframe.position = Vector3::new(position.x - x, position.y - y, position.z - z);
     };
-    let instance = dom.get_by_ref_mut(part).unwrap();
-    if let Some(Variant::CFrame(cframe)) = instance.properties.get_mut(&"CFrame".into()) {
+    // cframe * T(offset): a place moved along its own axes.
+    let along = |cframe: &mut CFrame| {
         let [x, y, z] = offset.map(|value| value as f32);
         let turn = cframe.orientation;
         let along = |row: Vector3| row.x * x + row.y * y + row.z * z;
@@ -579,18 +597,37 @@ fn move_to_centre(dom: &mut WeakDom, part: Ref, offset: Vec3) {
             position.y + along(turn.y),
             position.z + along(turn.z),
         );
+    };
+    let instance = dom.get_by_ref_mut(part).unwrap();
+    let name = instance.name.clone();
+    if let Some(Variant::CFrame(cframe)) = instance.properties.get_mut(&"CFrame".into()) {
+        along(cframe);
     }
     if let Some(Variant::CFrame(pivot)) = instance.properties.get_mut(&"PivotOffset".into()) {
         back(pivot);
     }
     let children = instance.children().to_vec();
+    let mut at_centre = Vec::new();
     for child in children {
         let child = dom.get_by_ref_mut(child).unwrap();
         if (child.class == "Attachment" || child.class == "Bone")
             && let Some(Variant::CFrame(cframe)) = child.properties.get_mut(&"CFrame".into())
         {
             back(cframe);
+        } else if AT_CENTRE
+            .iter()
+            .any(|class| schema::is_a(database, &child.class, class))
+        {
+            at_centre.push(format!("{} ({})", child.name, child.class));
         }
+    }
+    if !at_centre.is_empty() {
+        warn!(
+            "{name}'s shape is off its origin, so as a MeshPart it is {:.3} studs from where it \
+             was, and so is what Roblox places at its centre or on its faces: {}",
+            math::length(&offset),
+            at_centre.join(", ")
+        );
     }
     let joints: Vec<Ref> = dom
         .descendants()
@@ -603,11 +640,21 @@ fn move_to_centre(dom: &mut WeakDom, part: Ref, offset: Vec3) {
         .collect();
     for joint in joints {
         let joint = dom.get_by_ref_mut(joint).unwrap();
-        for (end, frame) in [("Part0", "C0"), ("Part1", "C1")] {
-            if !matches!(joint.properties.get(&end.into()), Some(Variant::Ref(to)) if *to == part) {
-                continue;
+        let is_on = |joint: &Instance, end: &str| matches!(joint.properties.get(&end.into()), Some(Variant::Ref(to)) if *to == part);
+        let (is_part0, is_part1) = (is_on(joint, "Part0"), is_on(joint, "Part1"));
+        for (is_moved, frame) in [(is_part0, "C0"), (is_part1, "C1")] {
+            if is_moved
+                && let Some(Variant::CFrame(cframe)) = joint.properties.get_mut(&frame.into())
+            {
+                back(cframe);
             }
-            if let Some(Variant::CFrame(cframe)) = joint.properties.get_mut(&frame.into()) {
+        }
+        // A WeldConstraint's CFrame0 is Part1 in Part0's frame.
+        if let Some(Variant::CFrame(cframe)) = joint.properties.get_mut(&"CFrame0".into()) {
+            if is_part1 {
+                along(cframe);
+            }
+            if is_part0 {
                 back(cframe);
             }
         }
