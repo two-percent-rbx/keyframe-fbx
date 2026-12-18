@@ -32,15 +32,15 @@ class is decided here.
 
 | Native form | Classes |
 |---|---|
-| built | 65 |
+| built | 69 |
 | planned | 8 |
-| generic only | 275 |
+| generic only | 271 |
 
 ## Every creatable class
 
 ### Parts
 
-14 classes: 10 built, 0 planned, 4 generic only.
+14 classes: 14 built, 0 planned, 0 generic only.
 
 | Class | Native form | Why |
 |---|---|---|
@@ -51,7 +51,7 @@ class is decided here.
 | `Part` | native, built | a generated mesh of its `Shape` (`Block`, `Ball`, `Cylinder`, `Wedge`, `CornerWedge`) |
 | `WedgePart` | native, built | a generated wedge mesh |
 | `MeshPart` | native, built | the mesh from its mesh file, a placeholder box without one |
-| `IntersectOperation`, `NegateOperation`, `PartOperation`, `UnionOperation` | a mesh | its solved shape from `SolidMeshHolder`, with every property, coming back from its stored bytes edited or not; a `MeshPart` of its shape with the export option (a `NegateOperation` stays); an empty where the shape can't be read (see `docs/mapping.md`, Unions) |
+| `IntersectOperation`, `NegateOperation`, `PartOperation`, `UnionOperation` | native, built | a mesh of its solved shape from `SolidMeshHolder`, with every property, coming back from its stored bytes edited or not; a `MeshPart` of its shape with the export option (a `NegateOperation` stays); an empty where the shape can't be read (see `docs/mapping.md`, Unions) |
 
 ### Meshes (DataModelMesh)
 
