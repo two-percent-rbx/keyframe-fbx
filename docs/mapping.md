@@ -31,7 +31,7 @@ Words used here:
 | `Model` and every class under it (`Tool`, `Actor`, `WorldModel`, ...), `Folder`, `Accessory`, `Accoutrement`, `Hat` | an empty; a `Model` at its `WorldPivotData` | the same | `to-model` makes the `Model` |
 | `MeshPart` | a mesh, from the mesh file the caller supplies for its `MeshContent` | `MeshPart`, a new `.mesh` file where the mesh changed | `to-model`, `tree_to_fbx`, `fbx_to_tree` (slice 3); a placeholder box without a file |
 | `Part` (`Block`, `Ball`, `Cylinder`, `Wedge`, `CornerWedge`), `WedgePart`, `CornerWedgePart`, `TrussPart`, every class under them (`Seat`, `SpawnLocation`, `FlagStand`, `SkateboardPlatform`), and `VehicleSeat` (a `BasePart`, drawn as a block) | a generated mesh, `roblox_class` and `Shape` | the class, sized from the mesh's bounds, its geometry ignored; a `MeshPart` once `roblox_class` is deleted | `tree_to_fbx`, `fbx_to_tree` (slice 2) |
-| `UnionOperation`, `IntersectOperation`, `NegateOperation`, `PartOperation` | not planned (the owner dropped unions): generic only, an empty at its `CFrame` with every property | the same | `tree_to_fbx`, `fbx_to_tree` |
+| `UnionOperation`, `IntersectOperation`, `NegateOperation`, `PartOperation` | a mesh of its solved shape (`SolidMeshHolder`), `roblox_class` and every property; an empty where the shape can't be read | the same, from its stored bytes, edited or not; a `MeshPart` of its shape with `--unions-as-meshparts` | `tree_to_fbx`, `fbx_to_tree`, `tree_to_fbx_with` (see Unions, As built) |
 | `Motor6D`, `Motor` (its base class) | a bone, its part's mesh parented to it unless the part is skinned | the same | `to-model`, `to-fbx`, `tree_to_fbx`, `fbx_to_tree` |
 | `AnimationConstraint` | a bone between its two attachments | `AnimationConstraint` | `to-fbx`, `tree_to_fbx`, `fbx_to_tree` |
 | `Weld`, `ManualWeld`, `Snap`, `WeldConstraint`, `RigidConstraint`, and the legacy joints `Glue`, `ManualGlue`, `Rotate`, `RotateP`, `RotateV`, `VelocityMotor` | the welded part's mesh parented to the other's, and an empty for the weld | the joint | `to-model` (`Weld`), `tree_to_fbx`, `fbx_to_tree` |
@@ -70,8 +70,9 @@ layer); any other is an empty, at its place where it has one (see Places). Each 
 | `roblox_attributes` | `KString` | the attributes that can't be custom properties of their own | where one can't |
 | `roblox_properties` | `KString` | the properties the database doesn't know for the class, or holds as another type (see Unknown properties) | where it has any |
 | `roblox_ids` | `KString` | the asset ids the native form holds the files of, and each image's hash (see Assets and ids) | where it has any |
-| `roblox_operands` | `int` | 1: the node is a union's operand container (see Unions; not planned) | on that container only |
-| `roblox_operand` | `int` | the node's place among its union's operands, from 1 (see Unions; not planned) | on each operand only |
+| `roblox_shape_centre` | `KString` | the centre of a union's shape's bounds as a fraction of their extent, `x,y,z` (see Unions) | on a union's mesh whose shape is off its origin |
+| `roblox_operands` | `int` | 1: the node is a union's operand container (see Unions; not built) | on that container only |
+| `roblox_operand` | `int` | the node's place among its union's operands, from 1 (see Unions; not built) | on each operand only |
 | one per property | as Encodings says | a property's value, named after the property; every serialised property but `Name` | for each property the instance holds |
 | one per attribute | as Encodings says | an attribute's value, named after the attribute | for each attribute |
 
@@ -414,8 +415,8 @@ which tells an original from its duplicate (see Ids); coming back, the name of a
   frame and bounds, and its geometry ignored, with a warning where its hash changed (see Mesh hashes). Delete
   `roblox_class` in Blender to make it a `MeshPart` of that geometry; the shape classes' own properties a `MeshPart`
   lacks (`Shape`, `FormFactor`, `style`) are then left out with a warning, not made attributes.
-- **`UnionOperation`, `IntersectOperation`, `NegateOperation`, `PartOperation`**: not planned: generic only, an empty at its `CFrame`
-  (see Unions).
+- **`UnionOperation`, `IntersectOperation`, `NegateOperation`, `PartOperation`**: a mesh of its solved shape, coming
+  back from its stored bytes (see Unions).
 
 A mesh hangs from another mesh only where a weld joins them, as today, so a part whose parent is a part it isn't
 welded to is under the node of its nearest ancestor that is no part, with `roblox_parent`.
@@ -427,13 +428,40 @@ that Roblox does so on load isn't checked in Studio (see Open questions). Where 
 
 ### Unions
 
-**Not planned.** The owner dropped union support: a `UnionOperation`, `IntersectOperation`, `NegateOperation`,
-`PartOperation` and `PartOperationAsset` are generic only, an empty with every property, which comes back as it was (`shapes::of` gives a
-union no mesh). Nothing below is built or on the Slices list, and every other mention of unions in this document
-(`roblox_operands`, `roblox_operand`, `Tree::unsolved`, Conflicts, What can't round-trip, the Blender run, Open
-questions) is the same design, kept for the day it is wanted.
+**As built** (`src/unions.rs`): a union is shown, and comes back as it was; or, with the export option, it is made a
+`MeshPart` of its shape. Its operands aren't shown, and nothing re-solves a union: the operand design below
+(`roblox_operands`, `roblox_operand`, `Tree::unsolved`, and their rows in Conflicts, What can't round-trip, the Blender
+run and Open questions) is not built, kept for the day it is wanted.
 
-Decision (the design if it is built): a union comes back as a union, edited or not. A `PartOperation` (`UnionOperation`, `IntersectOperation`,
+- **Shown.** A `PartOperation` (every class under it) whose `SolidMeshHolder` reads is a mesh with `roblox_class`: its
+  solved shape's triangles scaled by `Size` over `InitialSize`, in its material (the slice 4 look), with every property
+  generic as well, `SolidMeshHolder`, `ChildData2` and `PhysicalConfigData` among them. The shape's per-corner colours
+  (its operands' colours, as `UsePartColor` is off) and its UVs aren't written. Coming back, an unedited union, its
+  mesh's `roblox_mesh_hash` the same, is its stored bytes exactly; one whose mesh was edited in Blender comes back as it
+  was, with a warning, as a union's shape is Roblox's to solve. One whose `SolidMeshHolder` doesn't read, or that
+  has none (an older `MeshData`, a published union's `SolidModel`), is an empty with every property, with a warning
+  that says why.
+- **Off its origin.** Roblox doesn't always solve a shape centred on its union's origin: 12 of omni-forge's 185 unions,
+  all in `speed.rbxm`, are off by more than 0.0001 studs at `InitialSize` (one by 12 studs); the operands in
+  `ChildData2` are in the union's frame too, so the shape is drawn where it is, not centred. A mesh's node is at its
+  bounds' centre (see Conflicts), so the union's node carries `roblox_shape_centre`, the centre of its shape's bounds
+  as a fraction of their extent on each axis (`x,y,z`, written only where it isn't the origin), and the reader puts the
+  union that far from its mesh's bounds, its `CFrame` and its children generic.
+- **As `MeshPart`s.** `ExportOptions { unions_as_mesh_parts: true }` with `tree_to_fbx_with`, or `rbx-fbx export
+  --unions-as-meshparts`, writes each union whose shape reads as a `MeshPart` at the union's referent, so every Ref to
+  it (a `Weld`'s, a `WeldConstraint`'s, a `Model`'s `PrimaryPart`) is a Ref to the `MeshPart`, with the union's name,
+  parent, children, tags, attributes and each property a `MeshPart` has, its `InitialSize` the union's. Its mesh is a
+  `.mesh` file (2.00) of the shape at `InitialSize`, given by the instance (`AssetKey::Instance`), so coming back the
+  `MeshPart` has a new mesh file in `files.json`, which the caller uploads. What a `MeshPart` hasn't (`ChildData2`,
+  `SolidMeshHolder`, `UsePartColor`, `FormFactor` and the rest) and the physics data Roblox works out from a mesh are
+  left out, listed in one warning. Where the code had to differ from that: a `MeshPart` is centred on its mesh, so one
+  made of a shape off its origin is moved to the shape's centre, its `PivotOffset`, the `Attachment`s and `Bone`s under
+  it and the `C0` or `C1` of a joint on it moved back, so that each stays where it was; a `NegateOperation` stays as it
+  is, with a warning, as a `MeshPart` of its shape would be solid; a union with `UsePartColor` off is drawn in its
+  `Color`, with a warning; and a `MeshPart` file is written at its `InitialSize` when only its `Size` changed in
+  Blender, so that its `InitialSize` keeps.
+
+Decision (the operand design, not built): a union comes back as a union, edited or not. A `PartOperation` (`UnionOperation`, `IntersectOperation`,
 `NegateOperation`) holds two things: the parts it was made of, and the shape Roblox solved from them. Neither is a
 mesh file Blender can read as it is, and Roblox's solver isn't public, so rbx-fbx never solves one: it carries both,
 shows them, and hands an edited union back to Roblox to solve.
@@ -448,9 +476,14 @@ So resizing a union in Studio changes only its `Size`, `CFrame` and the rest of 
 
 **The solved shape**, in one of three forms:
 
-- `SolidMeshHolder`, as Studio solves a union now: a `NetAssetRef` whose blob is tagged `SolidMesh`. Its positions and
-  normals are plain float32s, its extents equal to `InitialSize` (run, on `cinder.rbxm`); its triangle indices are
-  packed in a form not yet decoded (see Open questions).
+- `SolidMeshHolder`, as Studio solves a union now: a `NetAssetRef` whose blob is tagged `SolidMesh`, its extents equal
+  to `InitialSize` (run, on all 185 unions of omni-forge's forms). Little-endian: bytes `3`, `1`; a `u32` size (the
+  blob's length less 14), a `u32` 0, the size again; `SolidMesh`; a `u32` 0. Then four arrays, each a `u32` count, a
+  `u32` 0 and the values as float32s: positions (3 each), normals (3), UVs (2, empty in every union read) and colours
+  (4). Then four arrays of per-corner indices into them, in that order, each a `u32` count (the same for all four, a
+  multiple of 3), a `u32` 0, and the indices delta-coded, each from the one before (from 0), modulo 2^23: a byte under
+  64 adds itself, a byte from 64 to 127 adds itself less 128, and a byte from 128 starts three that make a 23-bit
+  big-endian delta, the first less 128. The UV array is empty where there are no UVs. Nothing follows.
 - `MeshData`, older: an XOR'd `CSGMDL` mesh, which `rbx_mesh` reads (read).
 - A published union: its mesh fields empty and its `AssetId` (or `Content`) naming a `SolidModel` asset, which the
   caller fetches (see Assets of every class).
@@ -1376,10 +1409,10 @@ The database has 66 `Content` and 14 `ContentId` properties. By class:
 
 | Asked for as a file | Properties |
 |---|---|
-| a mesh | `MeshPart.MeshContent`; a published union's `PartOperation.AssetId`, its `SolidModel` (a union with its solved shape in `SolidMeshHolder` or `MeshData` needs none); `FileMesh.MeshContent` (`SpecialMesh` of `MeshType` `FileMesh`), `CharacterMesh.MeshContent`; `BaseWrap.CageMeshContent` and `WrapLayer.ReferenceMeshContent` |
+| a mesh | `MeshPart.MeshContent`; a published union's `PartOperation.AssetId`, its `SolidModel` (not built; a union with its solved shape in `SolidMeshHolder` needs none); `FileMesh.MeshContent` (`SpecialMesh` of `MeshType` `FileMesh`), `CharacterMesh.MeshContent`; `BaseWrap.CageMeshContent` and `WrapLayer.ReferenceMeshContent` |
 | an image | `MeshPart.TextureContent` (where it has no `SurfaceAppearance`); `SurfaceAppearance`'s five maps; `Decal`'s and `Texture`'s four; `MaterialVariant`'s and `TerrainDetail`'s five; `Shirt.ShirtTemplateContent`, `Pants.PantsTemplateContent`, `ShirtGraphic.TextureContent`, where the clothing has a body to wear it; `ParticleEmitter`, `Beam`, `Trail` `TextureContent`; `FileMesh.TextureContent`; `CharacterMesh.BaseTextureContent` and `OverlayTextureContent` |
 
-Built in slices 3, 4, 7 and 8: every row but unions (dropped). An instance asks only where it
+Built in slices 3, 4, 7 and 8: every row but a published union's `SolidModel`. An instance asks only where it
 has its native form: a `SurfaceAppearance` on a `MeshPart`, clothing with a body, a `Decal`, `Texture` or file mesh on
 a part, a `CharacterMesh` anywhere, a wrap on a part. A `Content` paired with an older id asks for the older id's URI where it holds none of its own.
 
@@ -1559,6 +1592,17 @@ pub struct Assets(HashMap<AssetKey, Vec<u8>>);
 /// A binary FBX of the tree under `roots`.
 pub fn tree_to_fbx(dom: &WeakDom, roots: &[Ref], assets: &Assets) -> Result<Vec<u8>, Error>;
 
+/// How `tree_to_fbx_with` writes a tree; the default is `tree_to_fbx`'s.
+#[derive(Clone, Debug, Default)]
+pub struct ExportOptions {
+    /// Each union whose shape reads written as a `MeshPart` of it (see Unions, As built).
+    pub unions_as_mesh_parts: bool,
+}
+
+/// A binary FBX of the tree under `roots`, written as `options` say.
+pub fn tree_to_fbx_with(dom: &WeakDom, roots: &[Ref], assets: &Assets, options: &ExportOptions)
+    -> Result<Vec<u8>, Error>;
+
 /// A model file, `.rbxm` or `.rbxmx`, read with the bundled database, as `tree_to_fbx` writes with it.
 pub fn read_model_file(data: &[u8]) -> Result<WeakDom, Error>;
 
@@ -1597,7 +1641,7 @@ impl Tree {
     pub fn roots(&self) -> &[Ref];
     pub fn files(&self) -> &[TreeFile];
     pub fn unresolved(&self) -> &[UnresolvedRef];
-    /// The unions whose operands were edited in Blender, for Roblox to solve again (see Unions). Not planned.
+    /// The unions whose operands were edited in Blender, for Roblox to solve again (see Unions). Not built.
     pub fn unsolved(&self) -> &[Ref];
     /// Sets a content property the library left empty, as `Model::set_mesh_id` does today,
     /// and the older id paired with it (see Paired ids).
@@ -1770,7 +1814,7 @@ and, through a Normal Map node, Normal:
 - Not run: how far Blender moves a transform through a trip (it keeps object transforms in float32), and whether an
   FBX the library writes, rather than Blender, comes back with its geometry arrays the same.
 
-**Unions** (not planned; operands as hidden meshes under a union's mesh):
+**Unions** (operands as hidden meshes under a union's mesh, not built):
 
 - Run: hidden child objects (`hide_viewport`) came back hidden, under the same parent, at the same place, with their
   custom properties, through two trips.
@@ -1843,8 +1887,8 @@ and 1.
 | content (`MeshContent`, `TextureContent`, maps) | the files | see Assets and ids, In |
 | `SurfaceAppearance.AlphaMode` | the alpha connection | generic: only `Transparency` has a form |
 | `Part.Shape` | the geometry | generic; the geometry is ignored |
-| a union's solved shape (not planned) | the union's mesh | generic: the edit is dropped with a warning (see Unions) |
-| a union's operands (not planned) | the operand nodes | native where any reads back other than its stored instance (place or `Size` past the noise, any other property or its look at all), and the union flagged for re-solving; generic otherwise |
+| a union's solved shape | the union's mesh | generic: the edit is dropped with a warning (see Unions) |
+| a union's operands (not built) | the operand nodes | native where any reads back other than its stored instance (place or `Size` past the noise, any other property or its look at all), and the union flagged for re-solving; generic otherwise |
 | clothing's template | the image on its material | see Assets and ids, In; the faces' slots mean nothing |
 | a `KeyframeSequence`'s keyframes | the take | the stored sequence where the take still plays it, the take otherwise |
 | `Loop`, `Priority` of a `KeyframeSequence` | `roblox_looped`, `roblox_priority` on the armature | the `KeyframeSequence` empty's |
@@ -1854,8 +1898,8 @@ and 1.
 
 Each is a warning unless it says otherwise, and the converter carries on.
 
-- **A union's solved shape edited in Blender** (unions are not planned). Dropped; the union comes back from its stored bytes. A union whose
-  operands were edited comes back with its old shape and collision until Roblox solves it again (see Unions).
+- **A union's solved shape edited in Blender.** Dropped; the union comes back from its stored bytes. Export with
+  `--unions-as-meshparts` to edit its shape as a `MeshPart`'s (see Unions).
 - **Clothing's faces.** Which faces use which clothing slot isn't read back; the layers are what Roblox draws.
 - **A part's shape, or a card, edited in Blender.** The geometry of a `Part`, `WedgePart`, `CornerWedgePart`,
   `TrussPart` or card is ignored; a changed hash is warned of.
@@ -2045,7 +2089,8 @@ The design is built in slices, each one useful alone and tested before the next.
    and `CurveAnimation` with its curves (see the open question on Blender's shape keys and takes). Needs the mesh file's
    FACS chunk and `FloatCurve`'s `ValuesAndTimes` decoded.
 
-Unions are not on the list: the owner dropped them (see Unions).
+Unions are built off the list: shown, and made `MeshPart`s with the export option (see Unions, As built); their
+operands aren't.
 
 The audit's quick fixes are built in slice 2's code, not a slice of their own: the legacy joints (`Glue`, `ManualGlue`,
 `Rotate`, `RotateP`, `RotateV` and `VelocityMotor` as welds, a plain `Motor` as a bone), `VehicleSeat`'s block and a
@@ -2053,7 +2098,7 @@ The audit's quick fixes are built in slice 2's code, not a slice of their own: t
 
 ## Open questions
 
-Settled by the owner: unions are dropped (see Unions: generic only, not planned); one material per part (see Materials); clothing is a
+Settled by the owner: unions are shown and can be made `MeshPart`s, their operands not (see Unions); one material per part (see Materials); clothing is a
 texture on the body, not a card (see Clothing); an `Animation` keeps its id and isn't fetched; `to-fbx` takes the half
 turn (see Changes to the rules today). Cards for `MaterialVariant`s, `TerrainDetail`s and effects stay as Cards says;
 the owner's decision on cards was about clothing.
@@ -2081,11 +2126,11 @@ To check when built:
   Blender's export (As built (slice 8)). `ReferenceMeshContent` is the inner cage (read). Studio checks: whether Roblox
   scales a cage with its part's `Size` against `InitialSize`, as slice 8 does, the origin's place on the part with it,
   whether a `Part`'s cages scale with its `Size` at all, and what a `WrapDeformer`'s cage is for.
-- **Re-solving a written union** (unions are not planned). Whether Studio's Separate and then Union of a union whose `ChildData2` rbx-fbx wrote
+- **Re-solving a written union** (the operand design, not built). Whether Studio's Separate and then Union of a union whose `ChildData2` rbx-fbx wrote
   puts its operands where they were moved and solves them right (a Studio check, which the owner may run by hand).
-- **`SolidMeshHolder`'s triangles** (unions are not planned). Its positions and normals are plain, but its triangle indices are packed in a form
-  not yet decoded; until they are, a union solved so is a placeholder box in Blender.
-- **A scaled operand container** (unions are not planned). Whether an operand turned under a container scaled unevenly shows in Blender where
+- **A union as a `MeshPart` in Studio.** Whether a `MeshPart` made of a union's shape draws and collides in Studio as
+  the union did once its mesh is uploaded (a Studio check).
+- **A scaled operand container** (the operand design, not built). Whether an operand turned under a container scaled unevenly shows in Blender where
   Roblox puts it.
 - **The clothing template on body meshes.** Whether a template lines up on Roblox's R15 and R6 body meshes in Blender
   as Roblox draws it (read, not run), and how a `Shirt` and `Pants` on the torso are layered where both cover it.

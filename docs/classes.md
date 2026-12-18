@@ -51,7 +51,7 @@ class is decided here.
 | `Part` | native, built | a generated mesh of its `Shape` (`Block`, `Ball`, `Cylinder`, `Wedge`, `CornerWedge`) |
 | `WedgePart` | native, built | a generated wedge mesh |
 | `MeshPart` | native, built | the mesh from its mesh file, a placeholder box without one |
-| `IntersectOperation`, `NegateOperation`, `PartOperation`, `UnionOperation` | generic only | unions are not planned (the owner dropped them): a generic empty at its `CFrame` with every property, so it comes back as it was |
+| `IntersectOperation`, `NegateOperation`, `PartOperation`, `UnionOperation` | a mesh | its solved shape from `SolidMeshHolder`, with every property, coming back from its stored bytes edited or not; a `MeshPart` of its shape with the export option (a `NegateOperation` stays); an empty where the shape can't be read (see `docs/mapping.md`, Unions) |
 
 ### Meshes (DataModelMesh)
 
@@ -258,7 +258,7 @@ class is decided here.
 
 | Class | Native form | Why |
 |---|---|---|
-| `PartOperationAsset` | generic only | a published union's stored data; unions are generic only |
+| `PartOperationAsset` | generic only | a published union's stored data; a published union's `SolidModel` isn't read |
 | `TerrainRegion` | generic only | voxels (a TerrainRegion copy): a mesh could be made one way, never read back into voxels |
 
 ### Studio, plugins, debugging, tests
@@ -282,7 +282,7 @@ The converter meets these too (read, the database and the code):
 ## Abstract classes that decide a family
 
 `BasePart` (a place, `CFrame`), `FormFactorPart` and `Part` (the generated shapes), `TriangleMeshPart` (physics data),
-`PartOperation` (unions, not planned), `JointInstance` (`Part0`, `Part1`, `C0`, `C1`, `Enabled`: every class under it is
+`PartOperation` (unions, their solved shape), `JointInstance` (`Part0`, `Part1`, `C0`, `C1`, `Enabled`: every class under it is
 a joint, a bone if it is a `Motor` and a weld otherwise), `Constraint` (attachment-based), `Light` (`Brightness`,
 `Color`, `Enabled`, `Shadows`), `DataModelMesh` (`Scale`, `Offset`, `VertexColor`), `BaseWrap` (cages),
 `CharacterAppearance`, `PVInstance` (`Model` and `Camera`), `GuiBase2d`, `ValueBase` and `LuaSourceContainer`.

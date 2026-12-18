@@ -30,8 +30,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   armature, not an empty, and `fbx_to_tree` places a tree's nodes by their
   `Lcl` values, not their bind pose, so a skinned armature's posed bones come
   back at their pose.
-- `docs/mapping.md` takes unions out of the slices: the owner dropped them,
-  so they are generic only, and the design stays marked not planned.
+- `docs/mapping.md` takes unions out of the slices: they are shown and can
+  be made `MeshPart`s (see Added), and the operand design stays not built.
+- A `MeshPart` whose mesh came back with only its size changed in Blender
+  keeps its `InitialSize`: its new mesh file is written at that size.
 - `docs/mapping.md` moves `CharacterMesh` from slice 4's cards to slice 7,
   where it goes on the R6 part its `BodyPart` names, and takes a
   `SurfaceAppearance` as a material only on a `MeshPart`, its first.
@@ -44,6 +46,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Unions: `tree_to_fbx` reads a union's solved shape from its
+  `SolidMeshHolder` (the format is in `docs/mapping.md`, Unions) and shows
+  the union as a mesh of it, which comes back as the union it was, edited
+  or not; a shape off its union's origin is kept so with
+  `roblox_shape_centre`. One whose shape can't be read is an empty, with a
+  warning.
+- `tree_to_fbx_with` and `ExportOptions { unions_as_mesh_parts }`, and
+  `rbx-fbx export --unions-as-meshparts`: each union is written as a
+  `MeshPart` of its shape at the union's referent, so Refs and joints hold
+  it, its mesh given by the instance (`AssetKey::Instance`) and coming back
+  as a new mesh file. What a `MeshPart` hasn't is left out, in one warning.
 - Layered clothing's cages, slice 8 of `docs/mapping.md`: in `tree_to_fbx` a
   `WrapLayer`, `WrapTarget` or `WrapDeformer` on a part is an empty under the
   part's mesh, scaled along the part's axes by its `Size` against
