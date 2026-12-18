@@ -1584,9 +1584,10 @@ fn is_left_out_by_blender(value: f64, key: f64, noise: f64) -> bool {
 /// the frames `fbx_utils.py`'s `simplify` keeps, the first and the last,
 /// and a straight line between them. A frame is kept where it differs from
 /// the frame beside it, or from the frame kept last before it (the first
-/// where none is), unless it equals the frame before. Blender keeps the
-/// first and the last only on a curve it keys elsewhere; one it keys
-/// nowhere it leaves out, each frame within its threshold of the first.
+/// where none is), unless it equals the frame before. A bone's curves keep
+/// the first and the last whatever else they keep, as Blender's defaults
+/// (`bake_anim_use_all_bones` and `bake_anim_force_startend_keying`) key
+/// them.
 pub fn blender_thinned(values: &[f64]) -> Vec<f64> {
     let count = values.len();
     let mut is_kept = vec![false; count];
@@ -1627,28 +1628,29 @@ pub fn blender_thinned(values: &[f64]) -> Vec<f64> {
 }
 
 /// The turns, in degrees, by which the Euler angles an earlier trip through
-/// Blender gave an axis's curve, `curve` as the file's angles give it, can
-/// differ from the file's, so that its thinning was of angles of another
-/// size: none, and a whole turn back where the curve reaches 180 degrees
-/// (within `noise`) or on where it reaches -180. Blender's exporter starts
-/// an axis's curve at its Euler angle, within half a turn, made compatible
-/// with the scene's pose, and keeps each frame compatible with the one
-/// before, so a curve gets past ±180 through it, and another trip can have
-/// started it on the other side: speed's `Tail01`, its Y angle 179.8 to
-/// 195.5 degrees in a file and -180.2 to -164.5 in the one before. A curve
-/// that doesn't reach ±180 is taken in its own branch only: another trip
-/// has it a turn away only where Blender started it compatible with a pose
-/// across ±180 from it, and that reads as an edit, fitted again, never as
-/// dropped. Turned, its angles would have Blender's threshold, a thousandth
-/// of their size, of angles near 360 degrees: 0.72 degrees in place of a
+/// Blender gave an axis's curve, `curve` as the file's angles give it from
+/// frame 0 (the rest) on, can differ from the file's, so that its thinning
+/// was of angles of another size: none, and a whole turn back where Blender
+/// starts the curve at 180 degrees, or on where it starts it at -180: its
+/// first two values that far within `noise`. Blender's exporter starts an
+/// axis's curve at the scene's pose's Euler angle, within half a turn
+/// (`fbx_utils.py`'s `fbx_object_tx`), and keeps each frame compatible with
+/// the one before (`export_fbx_bin.py`'s bake), so only a curve it starts
+/// at ±180 can start on the other side on another trip: speed's `Tail01`,
+/// its Y angle starting at 180 and running to 195.5 degrees in a file, -180
+/// to -164.5 in the one before. A curve started elsewhere is in its branch
+/// on every trip, even where it passes ±180 later, and is taken in it only.
+/// Turned, its angles would have Blender's threshold, a thousandth of their
+/// size, of angles near 360 degrees: 0.72 degrees in place of a
 /// ten-thousandth near 0, and an edit that size would read as thinned.
 pub fn euler_branches(curve: &[f64], noise: f64) -> Vec<f64> {
     const HALF_TURN: f64 = 180.0;
+    let start = &curve[..curve.len().min(2)];
     let mut branches = vec![0.0];
-    if curve.iter().any(|&angle| angle >= HALF_TURN - noise) {
+    if start.iter().any(|&angle| angle >= HALF_TURN - noise) {
         branches.push(-2.0 * HALF_TURN);
     }
-    if curve.iter().any(|&angle| angle <= noise - HALF_TURN) {
+    if start.iter().any(|&angle| angle <= noise - HALF_TURN) {
         branches.push(2.0 * HALF_TURN);
     }
     branches

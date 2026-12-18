@@ -1273,9 +1273,27 @@ fn sway(name: &str) -> InstanceBuilder {
     )
 }
 
-/// Replaces the `Lcl Rotation` curve of the take whose values range the
-/// most with the straight line from its first key to its last, by time.
-fn flatten(nodes: &mut [Node], take: &str) {
+/// The sway, then on about X to `peak` degrees: half of it at a second and
+/// a half and all of it at two, so that the curve passes 180 degrees after
+/// Blender starts it near 0 where `peak` is past 180.
+fn sway_then_turn(name: &str, peak: f32) -> InstanceBuilder {
+    sequence(
+        name,
+        &[
+            (0.0, 0.0, 0.0),
+            (0.5, 0.6f32.to_radians(), 0.0),
+            (1.0, 0.3f32.to_radians(), 0.0),
+            (1.5, (peak / 2.0).to_radians(), 0.0),
+            (2.0, peak.to_radians(), 0.0),
+        ],
+    )
+}
+
+/// Replaces the keys of the take's `Lcl Rotation` curve whose values range
+/// the most, from its first (the rest) through the one at the take's time
+/// `through`, with the straight line between those two, by time.
+fn flatten(nodes: &mut [Node], take: &str, through: f64) {
+    const TICKS_PER_SECOND: f64 = 46_186_158_000.0;
     let rotations: Vec<i64> = curves_of(nodes, take)
         .into_iter()
         .filter(|animated| animated.property == "Lcl Rotation")
@@ -1309,14 +1327,23 @@ fn flatten(nodes: &mut [Node], take: &str) {
         .filter(|node| node.name == "AnimationCurve" && rotations.contains(&object_id(node)))
         .max_by(|a, b| range(&keys(a).1).total_cmp(&range(&keys(b).1)))
         .unwrap();
-    let (times, values) = keys(curve);
+    let (times, mut values) = keys(curve);
     assert!(range(&values) > 0.5, "the take sways: {values:?}");
-    let (first, last) = (values[0], values[values.len() - 1]);
-    let (start, end) = (times[0], times[times.len() - 1]);
-    let line: Vec<f32> = times
-        .iter()
-        .map(|&time| first + (last - first) * ((time - start) as f64 / (end - start) as f64) as f32)
-        .collect();
+    // The take's keys start at the rest, a frame before its time 0.
+    let seconds = |at: usize| (times[at] - times[1]) as f64 / TICKS_PER_SECOND;
+    let last = (0..times.len())
+        .rfind(|&at| seconds(at) <= through + 0.001)
+        .unwrap();
+    assert!(
+        (seconds(last) - through).abs() < 0.001,
+        "no key at {through}"
+    );
+    let (first_value, last_value) = (values[0], values[last]);
+    for at in 0..=last {
+        let along = ((times[at] - times[0]) as f64 / (times[last] - times[0]) as f64) as f32;
+        values[at] = first_value + (last_value - first_value) * along;
+    }
+    let line = values;
     let node = curve
         .children
         .iter_mut()
@@ -1325,21 +1352,35 @@ fn flatten(nodes: &mut [Node], take: &str) {
     node.props[0] = Value::F32Array(line);
 }
 
-#[test]
-fn a_small_sway_flattened_to_a_straight_line_is_an_edit() {
-    let (dom, model) = rig(vec![sway("Sway"), sequence("Walk", &WALK)]);
+/// That `sequence` comes back as stored, and with its sway flattened to the
+/// straight line from 0 to 0.3 degrees through a second (about 0.45 degrees
+/// off at half a second, far past what Blender's thinning leaves near 0)
+/// comes back fitted again, holding the line, and Walk as stored.
+fn assert_flattened_sway_is_an_edit(sequence_of: impl Fn() -> InstanceBuilder, what: &str) {
+    let (dom, model) = rig(vec![sequence_of(), sequence("Walk", &WALK)]);
+    let name = dom
+        .get_by_ref(model)
+        .unwrap()
+        .children()
+        .iter()
+        .map(|&child| dom.get_by_ref(child).unwrap())
+        .find(|child| child.class == "KeyframeSequence" && child.name != "Walk")
+        .unwrap()
+        .name
+        .clone();
     let tree = edited(&dom, model, |_| ());
     assert_same(&dom, model, &tree);
-    // The line is about 0.45 degrees off the sway at half a second, far past
-    // what Blender's thinning leaves near 0: an edit, fitted again.
-    let tree = edited(&dom, model, |nodes| flatten(nodes, "Sway"));
-    let expected = sequence_named(&dom, model, "Sway")[0];
-    let back = sequence_named(tree.dom(), tree.roots()[0], "Sway")[0];
-    assert!(!differences(&dom, expected, tree.dom(), back).is_empty());
+    let tree = edited(&dom, model, |nodes| flatten(nodes, &name, 1.0));
+    let expected = sequence_named(&dom, model, &name)[0];
+    let back = sequence_named(tree.dom(), tree.roots()[0], &name)[0];
+    assert!(
+        !differences(&dom, expected, tree.dom(), back).is_empty(),
+        "{what}: the flattened sway came back as stored"
+    );
     let walk = sequence_named(&dom, model, "Walk")[0];
     let walk_back = sequence_named(tree.dom(), tree.roots()[0], "Walk")[0];
     let found = differences(&dom, walk, tree.dom(), walk_back);
-    assert!(found.is_empty(), "{}", found.join("\n"));
+    assert!(found.is_empty(), "{what}: {}", found.join("\n"));
     // The fit holds the line: LowerTorso turned 0.15 degrees at half a
     // second, not 0.6.
     let fitted = super::sequence::read(&model::write_binary(tree.dom(), &[back]).unwrap()).unwrap();
@@ -1350,7 +1391,21 @@ fn a_small_sway_flattened_to_a_straight_line_is_an_edit() {
         .unwrap();
     let (_, turn) = fitted.sample(pose, 0.5).unwrap_or(super::sequence::REST);
     let degrees = super::math::angle_between(&turn, &super::sequence::REST.1).to_degrees();
-    assert!((degrees - 0.15).abs() < 0.02, "{degrees}");
+    assert!((degrees - 0.15).abs() < 0.02, "{what}: {degrees}");
+}
+
+#[test]
+fn a_small_sway_flattened_to_a_straight_line_is_an_edit() {
+    assert_flattened_sway_is_an_edit(|| sway("Sway"), "the sway");
+}
+
+#[test]
+fn a_sway_flattened_before_a_turn_past_180_degrees_is_an_edit() {
+    // Blender starts the curve near 0, so it is in one branch on every trip
+    // however far it turns later, and the line is no thinning of it.
+    for peak in [190.0, 181.0, 170.0] {
+        assert_flattened_sway_is_an_edit(|| sway_then_turn("Turn", peak), &format!("peak {peak}"));
+    }
 }
 
 /// The frames Blender 5.3's `AnimationCurveNodeWrapper.simplify`
@@ -1493,7 +1548,7 @@ fn blender_thinned_keeps_the_frames_blender_s_simplify_keeps() {
 }
 
 #[test]
-fn blender_thinned_turns_a_curve_only_where_it_reaches_180_degrees() {
+fn blender_thinned_turns_a_curve_only_where_blender_starts_it_at_180_degrees() {
     let noise = super::fit::ROTATION_TOLERANCE.to_degrees();
     // A small sway is in one branch on every trip, so it is thinned in the
     // file's only, at its own threshold.
@@ -1506,17 +1561,29 @@ fn blender_thinned_turns_a_curve_only_where_it_reaches_180_degrees() {
     assert_eq!(takes::euler_branches(&up, noise), [0.0, -360.0]);
     let down: Vec<f64> = up.iter().map(|angle| -angle).collect();
     assert_eq!(takes::euler_branches(&down, noise), [0.0, 360.0]);
+    // Started near 0, reaching 180 only later: one branch, as Blender keeps
+    // it compatible from frame to frame on every trip.
+    let later: Vec<f64> = (0..=30)
+        .map(|frame| 190.0 * f64::from(frame) / 30.0)
+        .collect();
+    assert_eq!(takes::euler_branches(&later, noise), [0.0]);
+    let later: Vec<f64> = later.iter().map(|angle| -angle).collect();
+    assert_eq!(takes::euler_branches(&later, noise), [0.0]);
     // Near 180 but not reaching it, as near -180: one branch.
     let near: Vec<f64> = up.iter().map(|angle| angle - 16.0).collect();
     assert_eq!(takes::euler_branches(&near, noise), [0.0]);
     let near: Vec<f64> = near.iter().map(|angle| -angle).collect();
     assert_eq!(takes::euler_branches(&near, noise), [0.0]);
-    // Reaching 180 within the noise, as atan2 gives it on either side.
+    // Started at 180 within the noise, as atan2 gives it on either side,
+    // at the rest or at the first frame after it.
     let touching: Vec<f64> = (0..=30)
-        .map(|frame| 170.0 + (10.0 - noise / 2.0) * f64::from(frame) / 30.0)
+        .map(|frame| 180.0 - noise / 2.0 - f64::from(frame))
         .collect();
-    assert!(touching.iter().all(|&angle| angle < 180.0));
     assert_eq!(takes::euler_branches(&touching, noise), [0.0, -360.0]);
+    let second: Vec<f64> = std::iter::once(179.9912).chain(touching).collect();
+    assert_eq!(takes::euler_branches(&second, noise), [0.0, -360.0]);
+    let third: Vec<f64> = std::iter::once(179.9).chain(second).collect();
+    assert_eq!(takes::euler_branches(&third, noise), [0.0]);
 
     // The sway flattened to the line from its first frame to its last,
     // 0.45 degrees off at frame 15, is no thinning of it in the branches

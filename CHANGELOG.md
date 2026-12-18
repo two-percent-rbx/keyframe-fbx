@@ -267,12 +267,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A take Blender's default export thinned comes back as its stored sequence
   from a second trip too, and far from the origin: the reader allows the
   straight line a first thinning leaves, which a second trip keys, the Euler
-  angles Blender turns a whole turn where an axis's curve reaches ±180
+  angles Blender turns a whole turn where it starts an axis's curve at ±180
   degrees, and the float32 noise of a key far out, within the unedited level.
   Speed's tail sequences, refitted after a second trip or far out, come back
-  exact; an edited key is still a new fit. An axis whose curve doesn't reach
-  ±180 degrees is thinned in its own branch only, so a small sway flattened
-  to a straight line is a new fit, not read as thinned and dropped.
+  exact; an edited key is still a new fit. An axis whose curve Blender starts
+  elsewhere is thinned in its own branch only, even where it passes ±180
+  later, so a small sway flattened to a straight line is a new fit, not read
+  as thinned and dropped.
 - A bone's rest far from the origin, rebuilt by Blender from its head and
   tail in float32, is no edit within the turn that noise allows over its
   length, so a rig exported on frame 10 comes back unposed from a second trip

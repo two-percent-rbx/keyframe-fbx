@@ -911,33 +911,36 @@ An FBX with no node that has `roblox_class` is a file of today, a clip or a mode
   Taken through Blender again, its importer bakes that straight line, and the second export keeps frames on it that the
   first left out, off the stored sequence by up to two of Blender's thresholds (run: speed's TailIdle, `Tail04`'s Y
   angle at frame 235 0.0077 degrees off against a threshold of 0.004; the most stayed at two over trips three to five).
-  Blender's exporter starts an axis's Euler angles within half a turn and keeps each frame compatible with the one
-  before, so a curve that reaches ±180 degrees can be a whole turn apart on another trip (`Tail01`'s Y angle, 179.8 to
-  195.5 degrees on one trip and -180.2 to -164.5 on the trip before), and the threshold is of the angles' size. So a
-  take plays its stored sequence where, at each frame and bone, the pose is within the unedited level, or it is once
-  each axis of the bone's `Lcl` curves takes a value Blender can have given it there: the value the stored sequence
-  gives it, or that value as one or two default exports thin the axis (`blender_thinned`, the second in the file's
-  branch of the angles and the first in it too or, where the axis's curve reaches 180 degrees within the unedited level,
-  a turn back, and -180 a turn on: `euler_branches`), within the unedited level where the axis is keyed at the frame,
-  and one Blender would have left out beside the key before it where it isn't. A curve that doesn't reach ±180 is
-  thinned in its branch only (another trip has it a turn away only where Blender started it compatible with a pose
-  across ±180 from it, and that reads as an edit, a new fit, never as dropped): turned, its threshold would be that of
-  angles near 360 degrees, 0.72 degrees where near 0 it is a ten-thousandth, and an edit that size would read as thinned
-  and be dropped with no warning (run: a sway of `LowerTorso` about X through 0, 0.6 degrees at half a second and 0.3 at
-  a second, its curve in the file made the straight line from 0 to 0.3, 0.45 degrees off, came back as the stored
-  sequence when every rotation curve was thinned a whole turn away too; it is now a new fit that holds the line, and
-  over every Blender run below only `Tail01`'s Y angle was thinned a turn away). The noise allowed on an axis is the
-  unedited level, a bone's translation's as far from the origin (A bone far from the origin, below): far from the origin
-  a kept key carries about 0.001 studs of Blender's float32 noise (run: speed 5000 studs out, its tail bones' keys
-  0.0011 to 0.0015 studs off, and `Tail10`'s TailIdle at frame 100 0.00017 studs off a value Blender would leave out by
-  0.00011). An edited key is off every one of those values past it, and is seen. Only a bone with Blender's rotation
-  order (XYZ) and no pre- or post-rotation is read so. Run: five of the game's clips (`walk`, `run`, `idle`, `jump`,
-  `combat/block`) on the R15, one trip with Blender's default bake, each came back whole (each came back fitted again
-  before), and a key of each moved a degree came back as a new fit; `walk` through three trips at the default came back
-  whole (from the second it was fitted again before, its left-out frames back as keys up to 0.0004 studs off);
-  omni-forge's forms near and far, on frame 0 and on frame 10, twice; and a key of speed's `Tail20` moved 0.01 studs or
-  a tenth of a degree came back as a new fit, near and far. With the bake settings of [`conversion.md`](conversion.md)'s
-  Fixture (`bake_anim_simplify_factor` 0.000001) every trip comes back whole.
+  Blender's exporter starts an axis's curve at the scene's pose's Euler angle, within half a turn (`fbx_utils.py`'s
+  `fbx_object_tx`), and keeps each frame compatible with the one before (`export_fbx_bin.py`'s bake), so a curve Blender
+  starts at ±180 degrees can be a whole turn apart on another trip (`Tail01`'s Y angle, from 180 to 195.5 degrees on one
+  trip and from -180 to -164.5 on the trip before), and the threshold is of the angles' size. So a take plays its stored
+  sequence where, at each frame and bone, the pose is within the unedited level, or it is once each axis of the bone's
+  `Lcl` curves takes a value Blender can have given it there: the value the stored sequence gives it, or that value as
+  one or two default exports thin the axis (`blender_thinned`, the second in the file's branch of the angles and the
+  first in it too or, where Blender starts the axis's curve at 180 degrees (its rest or first frame there within the
+  unedited level), a turn back, and at -180 a turn on: `euler_branches`), within the unedited level where the axis is
+  keyed at the frame, and one Blender would have left out beside the key before it where it isn't. A curve Blender
+  starts elsewhere is in its branch on every trip, even where it passes ±180 later, and is thinned in it only (another
+  trip has it a turn away only where Blender started it compatible with a pose across ±180 from it, and that reads as an
+  edit, a new fit, never as dropped): turned, its threshold would be that of angles near 360 degrees, 0.72 degrees where
+  near 0 it is a ten-thousandth, and an edit that size would read as thinned and be dropped with no warning (run: a sway
+  of `LowerTorso` about X through 0, 0.6 degrees at half a second and 0.3 at a second, its curve in the file made the
+  straight line from 0 to 0.3, 0.45 degrees off, came back as the stored sequence when every rotation curve was thinned
+  a whole turn away too, and so did the same sway turning on to 181 or 190 degrees by two seconds when a curve was
+  thinned a turn away wherever it reached ±180; each is now a new fit that holds the line, and over every Blender run
+  below only `Tail01`'s Y angle, started at ±180, was thinned a turn away). The noise allowed on an axis is the unedited
+  level, a bone's translation's as far from the origin (A bone far from the origin, below): far from the origin a kept
+  key carries about 0.001 studs of Blender's float32 noise (run: speed 5000 studs out, its tail bones' keys 0.0011 to
+  0.0015 studs off, and `Tail10`'s TailIdle at frame 100 0.00017 studs off a value Blender would leave out by 0.00011).
+  An edited key is off every one of those values past it, and is seen. Only a bone with Blender's rotation order (XYZ)
+  and no pre- or post-rotation is read so. Run: five of the game's clips (`walk`, `run`, `idle`, `jump`, `combat/block`)
+  on the R15, one trip with Blender's default bake, each came back whole (each came back fitted again before), and a key
+  of each moved a degree came back as a new fit; `walk` through three trips at the default came back whole (from the
+  second it was fitted again before, its left-out frames back as keys up to 0.0004 studs off); omni-forge's forms near
+  and far, on frame 0 and on frame 10, twice; and a key of speed's `Tail20` moved 0.01 studs or a tenth of a degree came
+  back as a new fit, near and far. With the bake settings of [`conversion.md`](conversion.md)'s Fixture
+  (`bake_anim_simplify_factor` 0.000001) every trip comes back whole.
 
 ### Materials
 
