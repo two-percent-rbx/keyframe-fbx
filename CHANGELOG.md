@@ -8,6 +8,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- A `Ball` part is a sphere of its `Size`'s smallest side and a `Cylinder`
+  part is round across the smaller of its Y and Z, never elliptical, as
+  Studio draws them; a `SpecialMesh` `Cylinder` runs along X, a `Head` and a
+  `CylinderMesh` along Y, each round the same way, and a `SpecialMesh`
+  `Sphere` is an ellipsoid filling its box. Coming back, an axis whose
+  bounds agree with the box the shape fills keeps the generic `Size` (or
+  `Scale`), so an unedited part keeps the sides it isn't round across.
+- A skinned part's bone records whose clusters bind at a joint's bone stay
+  as stored when only the joint's pivot moves: Roblox bends a part-named bone
+  by its part's `CFrame`, so no new mesh file is written, and the joint's
+  move still comes back as its `C0` and `C1`. The warning of a record off its
+  joint is dropped, as every real body's records are.
+- The spec marks the face layout of a `NumberPose` as read from Roblox's own
+  `MoodNeutral` clip, a `Core` sequence with an `AnimationRigData` child, which
+  is a take and comes back whole, through Blender too (a test on the fixture
+  `tests/fixtures/MoodNeutral.rbxm`). It records what Studio showed of a
+  union-made `MeshPart`'s collision, cages scaling with `Size` and
+  `CageOriginWorld`.
 - `fbx_to_tree` takes a bone's rest from a take that moves it before one
   that holds it still, as Blender gives a bone an action doesn't key the
   scene's current pose at every frame, and a take that holds a bone still

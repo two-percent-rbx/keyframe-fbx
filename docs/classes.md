@@ -48,7 +48,7 @@ class is decided here.
 | `TrussPart` | native, built | a generated box (the truss lattice is not drawn) |
 | `VehicleSeat` | native, built | a generated box of its `Size`: a `BasePart` with no `Shape` (not a `Part`) |
 | `CornerWedgePart` | native, built | a generated corner wedge mesh |
-| `Part` | native, built | a generated mesh of its `Shape` (`Block`, `Ball`, `Cylinder`, `Wedge`, `CornerWedge`) |
+| `Part` | native, built | a generated mesh of its `Shape` (`Block`, `Ball`, `Cylinder`, `Wedge`, `CornerWedge`); a `Ball` and a `Cylinder` are round, as Roblox draws them |
 | `WedgePart` | native, built | a generated wedge mesh |
 | `MeshPart` | native, built | the mesh from its mesh file, a placeholder box without one |
 | `IntersectOperation`, `NegateOperation`, `PartOperation`, `UnionOperation` | native, built | a mesh of its solved shape from `SolidMeshHolder`, with every property, coming back from its stored bytes edited or not; a `MeshPart` of its shape with the export option (a `NegateOperation` stays); an empty where the shape can't be read (see `docs/mapping.md`, Unions) |
@@ -62,7 +62,7 @@ class is decided here.
 | `CharacterMesh` | native, built | a card: its mesh file, on the R6 part its `BodyPart` names (it has no `Scale` or `Offset`), that part hidden; `BaseTextureContent` and `OverlayTextureContent` on Base Color and Emission; with no such part, a card where it is |
 | `FileMesh` | native, built | a card on its part: its mesh file, scaled by `Scale` (in the file's own units) and moved by `Offset`; a placeholder box where the file isn't given |
 | `SpecialMesh` | native, built | a card: its mesh file for `MeshType` `FileMesh`, a generated mesh of the part's `Size` times `Scale` at `Offset` (the part hidden) for every other `MeshType` |
-| `BlockMesh`, `CylinderMesh` | native, built | reshapes its part as Roblox draws it: a box or a cylinder along Y of `Size` times `Scale` at `Offset`, the part's own shape hidden |
+| `BlockMesh`, `CylinderMesh` | native, built | reshapes its part as Roblox draws it: a box or a round cylinder along Y of `Size` times `Scale` at `Offset`, the part's own shape hidden |
 
 ### Joints
 

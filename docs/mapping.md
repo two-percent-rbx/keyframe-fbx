@@ -408,12 +408,16 @@ which tells an original from its duplicate (see Ids); coming back, the name of a
   peak is over the corner at +X, +Y and -Z, its right front top (not yet checked in Studio, see Open questions);
   `TrussPart` a box. Flat faces have flat normals, a ball's are smooth, and a cylinder's side is smooth with flat
   caps. The node carries
-  `roblox_class` and, for a `Part`, `Shape`. Decision: a shape that doesn't fill its `Size` (a cylinder with Y and Z
-  apart, a ball not round) is stretched to fill it, so the bounds give the `Size` back; Blender then shows it a little
-  unlike Roblox.
+  `roblox_class` and, for a `Part`, `Shape`. A round shape is round, never elliptical (run, in Studio): a `Ball` is a
+  sphere of its `Size`'s smallest side, and a `Cylinder` is as long as its X and as wide across as the smaller of its Y
+  and Z. So the mesh fills no more than that box (`shapes::bounds`), and its bounds give back the `Size` on the sides it
+  is not round across only.
 
   Coming back, a mesh with `roblox_class` set to one of these is that class, its `CFrame` and `Size` from the mesh's
-  frame and bounds, and its geometry ignored, with a warning where its hash changed (see Mesh hashes). Delete
+  frame and bounds, and its geometry ignored, with a warning where its hash changed (see Mesh hashes). Each axis whose
+  bounds agree with the box the generic `Size` makes the mesh fill keeps the generic `Size`, so an unedited ball or
+  cylinder keeps the sides it is not round across; an axis that disagrees is the bounds' (an edit of a round side
+  reads as the smaller side it shows). Delete
   `roblox_class` in Blender to make it a `MeshPart` of that geometry; the shape classes' own properties a `MeshPart`
   lacks (`Shape`, `FormFactor`, `style`) are then left out with a warning, not made attributes.
 - **`UnionOperation`, `IntersectOperation`, `NegateOperation`, `PartOperation`**: a mesh of its solved shape, coming
@@ -463,7 +467,8 @@ run and Open questions) is not built, kept for the day it is wanted.
   `Decal` or `Texture`) moves with it, with a warning that names it; a `NegateOperation` stays as it
   is, with a warning, as a `MeshPart` of its shape would be solid; a union with `UsePartColor` off is drawn in its
   `Color`, with a warning; and a `MeshPart` file is written at its `InitialSize` when only its `Size` changed in
-  Blender, so that its `InitialSize` keeps.
+  Blender, so that its `InitialSize` keeps. A `MeshPart` collides as its shape, where the stored union collided as its
+  bounding box (run, in Studio), so a union made a `MeshPart` collides differently.
 
 Decision (the operand design, not built): a union comes back as a union, edited or not. A `PartOperation` (`UnionOperation`, `IntersectOperation`,
 `NegateOperation`) holds two things: the parts it was made of, and the shape Roblox solved from them. Neither is a
@@ -571,8 +576,10 @@ A `MeshPart` whose mesh is skinned (`HasSkinnedMesh`) is a mesh node with an FBX
   its bind came in resting at the bind and posed 30 degrees, the mesh where it was exported, and at its bind with the
   pose cleared), so Blender draws the mesh as Roblox does. A joint's bone rests at its joint, which an animation is
   posed against (see Joints and [`conversion.md`](conversion.md), The convention the FBX follows), so a cluster on one
-  has the joint's frame as its `TransformLink`; a record more than float32 noise from it is warned of, and comes back as
-  the joint's frame.
+  has the joint's frame as its `TransformLink`, whatever its record is. Roblox bends a part-named bone's vertices by
+  its part's `CFrame`, not by the bone's record (run, in Studio: a `Motor6D`'s pivot moved, `C0` and `C1` by the same
+  offset, left the skinned mesh as it was), so the record isn't the joint's, and Roblox's own meshes' records are off
+  their joints for every real body: nothing is warned of, and the record comes back as stored.
 - Coming back, the clusters' weights are written into a skinned `.mesh`, each bone's record from its `TransformLink`;
   the bones are `Bone`s, each `CFrame` from its `Lcl` (but see Conflicts), and `HasSkinnedMesh` is set.
 
@@ -597,18 +604,12 @@ rules above, or other than them:
   parent's bone, or the assembly's root bone where its record has none, and its cluster binds at its record. A name
   first matches a `Bone` of the assembly, then a part of it (its joint's bone, or the root's container bone), then an
   earlier bone of the skin's own of that name.
-- **A record more than float32 noise from its joint's bone** is warned of, its cluster binding at the joint as the rules
-  say, but it comes back as it was, not as the joint's frame: the record is in `roblox_skin`, so an unchanged skin is
-  exact. A record of a `Bone` or of a bone of the skin's own comes back from its cluster's `TransformLink` where that
-  moved, and as stored where it didn't.
-- **A record keeps its place against its joint.** Where a cluster that binds at a joint's bone (or the root's) binds
-  elsewhere in the part's space than it was written, as a joint's bone moved in edit mode does, the bone's record moves
-  with it: the record times the move, so a record at its joint is at the joint's new frame, as the rules have it, and
-  one off it stays as far off, and the file is a new one. The rules are silent on a joint edited in Blender. Decision: a
-  record left behind would sit off the joint the part's `C1` now holds, which the next export warns of, and wherever
-  Roblox bends a skinned mesh by a part-named bone's record against its joint (see Open questions, Skinned bones), the
-  mesh would stand off by the edit; the cost is a new file where only the pivot moved, Roblox's own meshes, their
-  records off their joints already, included.
+- **A record whose cluster binds at a joint's bone** (a part-named bone) **comes back as stored**, whether or not the
+  joint moved: the cluster binds at the joint, as an animation poses it there, and the record is the file's, kept in
+  `roblox_skin`. Roblox bends such a bone by its part's `CFrame` (run, in Studio), so moving a joint's pivot, its `C0`
+  and `C1` by the same offset, which comes back as that `C0` and `C1` from the bone moved in edit mode, changes
+  nothing of the mesh, and no new mesh file is written for it. A record of a `Bone` or of a bone of the skin's own
+  comes back from its cluster's `TransformLink` where that moved, and as stored where it didn't.
 - **`Transform`** is the `TransformLink` inverted times the mesh's world, as Blender writes it (the FBX SDK's own
   convention is the mesh's world alone); Blender's importer reads the mesh's bind from the two together. Each cluster
   has `TransformAssociateModel`, the armature's world, as Blender writes. One `BindPose` a skinned mesh holds the mesh,
@@ -617,13 +618,12 @@ rules above, or other than them:
   doesn't name is no bone of the skin.
 - **What keeps a skin unchanged.** The mesh's node has `roblox_skin`, each of the file's bones an item of its name, its
   parent's name, its cull distance, whether its cluster binds at its record, its record's twelve components in the
-  part's space at its `Size` (the rotation as the file has it, the position put there as the vertices are) and, for a
-  bone whose cluster binds elsewhere (a joint's or the root's bone), that bind's twelve in the same space, and
+  part's space at its `Size` (the rotation as the file has it, the position put there as the vertices are), and
   `roblox_skin_hash`, the SHA-256 of each point's bones by name and weights out of 255. Coming back the mesh file is the
   one it was written with where its geometry's hash, its weights' hash and every stored bone are as written: a bone
-  still with a cluster, a record that binds at its cluster still there within float32 noise, and a cluster that binds
-  elsewhere still at its stored bind. Otherwise it is a new 4.00 file of the clusters, its vertices in the part's space
-  at its `Size` and its bones the stored ones that still have a cluster, then each other bone whose cluster moves a
+  still with a cluster, and a record that binds at its cluster still there within float32 noise (a record whose cluster
+  binds at a joint's bone, which the joint moving doesn't change, is always as stored). Otherwise it is a new 4.00 file
+  of the clusters, its vertices in the part's space at its `Size` and its bones the stored ones that still have a cluster, then each other bone whose cluster moves a
   point, each record as above, a new bone's cull distance 0. A weight is written out of 255, the four largest scaled to
   add to 255 and the remainder going to the largest remainders; a point no cluster moves goes wholly to the part's own
   bone (the one named after it, else the first) with a warning. A new skinned file sets `HasSkinnedMesh`, and any other
@@ -650,7 +650,7 @@ rules above, or other than them:
   where `C1` puts it on `Part1`; otherwise `C0` and `C1` are both the bone's rest on their parts, each by the rule of
   Conflicts, and the parts stay (run: the body's `UpperTorso` bone 0.3 studs up in edit mode came back with the waist's
   `C0` and `C1` 0.3 studs up, every part and `Bone` where it was, and with its takes, exported on frame 10, the same and
-  the take whole). The skins' records of the bone move with it (see above).
+  the take whole). The skins' records of the bone stay as they were, and so do their files (see above).
 - **A skinned part rides its joint's bone.** Its mesh doesn't hang from the bone, so where the bone is off its bind, as
   an export made posed leaves it, the part and what hangs from its mesh (a welded badge) are moved with the bone, as the
   skin moves its vertices. The posed export rule then holds as for any joint: the pose is baked into `C0` and the parts
@@ -1092,12 +1092,15 @@ be wanted.
 A `DataModelMesh` under a part replaces how Roblox draws the part. Cards has the row for a file mesh only.
 
 - **`SpecialMesh`** with `MeshType` `Brick`, `Sphere`, `Cylinder`, `Wedge`, `Head`, `Torso`, `Prism`, `Pyramid`,
-  `ParallelRamp`, `RightAngleRamp` or `CornerWedge`: a generated mesh, as a part's (a sphere, a box, a wedge; `Head` a
-  rounded cylinder; the rest their Roblox shapes), filling the part's `Size` times `Scale`, moved by `Offset`. For
-  `FileMesh`, `Scale` scales the mesh file's own units, not the part's `Size` (inferred from Roblox's behaviour: Cards'
+  `ParallelRamp`, `RightAngleRamp` or `CornerWedge`: a generated mesh, as a part's (a box, a wedge; the rest their
+  Roblox shapes), filling the part's `Size` times `Scale`, moved by `Offset`. Studio showed (run): `Sphere` stretches to
+  an ellipsoid filling it; `Cylinder` runs along X, as a `Cylinder` part does, and `Head` is round along Y; both are
+  round, never elliptical, as long as the size along the axis and as wide across as the smaller of the other two.
+  For `FileMesh`, `Scale` scales the mesh file's own units, not the part's `Size` (inferred from Roblox's behaviour: Cards'
   "scaled by `Scale`" is right for that type alone).
-- **`BlockMesh`**: a box of `Size` times `Scale` at `Offset`. **`CylinderMesh`**: a cylinder along the part's Y (unlike a
-  `Part`'s cylinder, along X) of `Size` times `Scale` at `Offset` (inferred).
+- **`BlockMesh`**: a box of `Size` times `Scale` at `Offset`. **`CylinderMesh`**: a round cylinder along the part's Y
+  (unlike a `Part`'s cylinder, along X; run, in Studio), as long as `Size` times `Scale` along Y and as wide across as
+  the smaller of its X and Z, at `Offset`.
 - Generic: `VertexColor` (tints the texture), `Bevel`, `Bevel Roundness` and `Bulge`.
 - With any of them Roblox doesn't draw the part's own shape, so the part's mesh is hidden (`hide_viewport`, which Blender
   keeps: run in slice 2), not shown overlapping the card.
@@ -1166,22 +1169,23 @@ warns when written and keeps the generic `FieldOfView`; the clip planes are igno
 **`SpecialMesh`, `BlockMesh`, `CylinderMesh`** (`src/cards.rs`). A card whose geometry is the shape filling the part's
 `Size` times `Scale`, at `Offset`, and the part's node hidden: a `Visibility` of 0 on the part's `Model`, which Blender
 imports as `hide_viewport` and keeps (run: every such part came back hidden, every other not). The shapes:
-`Torso`, `Brick`, `BlockMesh` a block; `Sphere` a ball; `Wedge`, `RightAngleRamp`, `CornerWedge` the part shapes of
-those names; `Cylinder`, `Head`, `CylinderMesh` a cylinder along Y; `Prism` and `ParallelRamp` a triangular prism, its
+`Torso`, `Brick`, `BlockMesh` a block; `Sphere` an ellipsoid (`Shape::Ellipsoid`) filling the box; `Wedge`,
+`RightAngleRamp`, `CornerWedge` the part shapes of those names; `Cylinder` a cylinder along X, `Head` and `CylinderMesh`
+a cylinder along Y, each round, its length the box's along the axis and its diameter the smaller of the other two
+(`cards::primitive_bounds`; run, in Studio, where each was drawn so); `Prism` and `ParallelRamp` a triangular prism, its
 ridge along X over the middle of the top; `Pyramid` a square pyramid. `Prism`, `Pyramid`, `ParallelRamp`,
 `RightAngleRamp` and `CornerWedge` are deprecated `MeshType`s (the `MeshType` enum's documentation page), kept for old
 places, and their shapes here are **inferred** from their names, as Roblox's own meshes weren't read. `Head` and `Torso`
 are **approximations**: Roblox's head is a rounded cylinder and its torso tapers, where these are a plain cylinder and
-a box. **Unverified in Studio: `MeshType` `Cylinder` is drawn along Y here, like `CylinderMesh`**; a `Cylinder` part runs
-along X, and Roblox's `SpecialMesh` `Cylinder` may too. The Studio open at the time held another place, not a
-fresh Baseplate, so nothing was inserted or looked at; it is a one-line change in `mesh_type_shape` (`src/cards.rs`) once
-seen. The mesh's bounds
-are the size exactly (run: a sphere, pyramid, prism, wedge, corner wedge, brick, torso, head, cylinder and `BlockMesh`
-each had the extents of `Size` times `Scale`, and the offset was the middle of the bounds). Coming back, a changed
-hash is warned of and left out; where the hash is unchanged and the size or middle of the bounds differ, `Scale` is the
-bounds over the part's `Size` and `Offset` the generic one moved by the difference, each axis that agrees with the
-generic value keeping it. Each comparison allows the noise of the card's distance from the origin, as a part's place is
-compared (a sphere or a head turned 23 degrees at (5000, 50, 3500) comes back with no `Offset` through Blender; run). Scaling the card's object scales about the part's middle, so `Offset` scales with it: an object
+a box. The mesh's bounds are the box it fills exactly (run: a sphere, pyramid, prism, wedge, corner wedge, brick, torso
+and `BlockMesh` each had the extents of `Size` times `Scale`, and the offset was the middle of the bounds); a cylinder's
+or head's are that box's length and its smaller cross side twice. Coming back, a changed
+hash is warned of and left out; where the hash is unchanged and the size or middle of the bounds differ, each axis whose
+bounds agree with the box the generic values make the shape fill keeps its generic value, and each that doesn't has its
+`Scale` times the bounds over that box's side (the bounds over the part's `Size` where the shape fills it), and `Offset`
+the generic one moved by the difference. Each comparison allows the noise of the card's distance from the origin, as a
+part's place is compared (a sphere or a head turned 23 degrees at (5000, 50, 3500) comes back with no `Offset` through
+Blender; run). Scaling the card's object scales about the part's middle, so `Offset` scales with it: an object
 scaled 2 on Blender's X changed `Scale` x by 2 and `Offset` x by 2 (run). A change to the shape (an edit of vertices
 that isn't a scale) is warned of and left out, as before.
 
@@ -1268,17 +1272,18 @@ or for a `WrapDeformer`, which Roblox's importer doesn't name, `<part>_Cage`; `<
   Coming back, the wrap is
   the nearest node above the cage that is an instance, so a cage moved under another node of the same wrap still comes
   back to it.
-- **The mesh is the file's vertices as they are, scaled with its part** (inferred, pending a Studio check): not
+- **The mesh is the file's vertices as they are, scaled with its part** (settled in Studio, run): not
   centred on its bounds, as a part's mesh is, and scaled along each of the part's axes by its `Size` against
   `InitialSize` (1 where the part has no `InitialSize`). Roblox's body scaling resizes `MeshPart`s and layered
-  clothing still fits them, so a cage almost certainly scales with its part; unscaled, every cage on a scaled avatar
-  would sit off its body in Blender, and an edit made to fit it would go back at the wrong scale. The scale is the
+  clothing still fits them, and Studio drew a cage scaled with `Size` over `InitialSize`; unscaled, every cage on a
+  scaled avatar would sit off its body in Blender, and an edit made to fit it would go back at the wrong scale. The scale is the
   `Lcl Scaling` of the wrap's empty, along its part's axes, which its cages inherit: a cage's own `Lcl` is its plain
   origin and its vertices are the file's, so Blender's float32 storage keeps them exact, and a turned origin is
   scaled along the part's axes, as the part's mesh is, not its own. So the origin's place on the part scales with the
-  part too (inferred, pending the same Studio check): an origin 0.05 studs up a part scaled 1.2 is drawn 0.06 up.
+  part too (likely right, judged from Studio screenshots): an origin 0.05 studs up a part scaled 1.2 is drawn 0.06 up.
   Roblox's API reference doesn't say whether `CageOrigin` is in the part's scaled or unscaled space; scaled is what
-  keeps a cage off its part's centre where it was against the mesh it fits.
+  keeps a cage off its part's centre where it was against the mesh it fits. `CageOriginWorld` reports the origin
+  unscaled in Studio, so it isn't to be read for the place of a cage.
 - **The wrap's scale divided out** (run). Coming back, a cage's world is taken through the inverse of its wrap's
   world scale, whatever made it: the scale written, a part scaled in Blender, or the wrap's empty scaled itself. So a
   part scaled in Blender and a `Size` changed are one: the cage's file comes back unchanged and its origin exact,
@@ -1331,8 +1336,7 @@ point of the scaled torso's cage moved a quarter stud in the world, back a quart
 cages hidden with `H` and their parts moved, every file unchanged and every origin as it was; the torso and the cape
 (a `Part`) scaled in Blender by 1.2, by 1.5 along X and by 1.5 along Blender's Z (Roblox's Y, about which the body
 cage's origin turns), every file unchanged, every origin exact and each part's `Size` scaled. **Not run**: a cage
-from a real Roblox layered accessory, and every Studio check (whether Roblox scales a cage with its part as above,
-and what a `WrapDeformer`'s cage is for).
+from a real Roblox layered accessory, and what a `WrapDeformer`'s cage is for (a Studio check).
 
 #### The face: `FaceControls`, a dynamic head's FACS data, and `NumberPose`
 
@@ -1393,9 +1397,13 @@ writes every action as a take, writes no shape key animation (see The face, Blen
 FACS display and `CurveAnimation` aren't built. Code: `src/sequence.rs`, `src/takes.rs`, `src/lib.rs`, `src/generic.rs`;
 tests: `src/face_tests.rs`.
 
-- **What a face value is.** A `NumberPose` is read where Roblox's Animation Editor puts one (inferred, from the
-  sequences it saves as remembered; to check against a face animation saved from Roblox's editor): in a `Folder` named `FaceControls` under a `Pose`, named after a
-  FACS control, a `Float32` property of `FaceControls` in the bundled database (`JawDrop`, `LeftEyeClosed`). Its
+- **What a face value is.** A `NumberPose` is read where Roblox's own face clips put one (read: `MoodNeutral`, saved
+  by Studio, `tests/fixtures/MoodNeutral.rbxm`): in a `Folder` named `FaceControls` under the `Head` `Pose`, under
+  `HumanoidRootPart`, `LowerTorso` and `UpperTorso` poses, every body pose of `Weight` 0 and `Linear` `In`, each
+  `NumberPose` named after a FACS control (a `Float32` property of `FaceControls` in the bundled database: `JawDrop`,
+  `LeftEyeClosed`) with `Weight` 1, `Linear` `In` and a `Float64` `Value`. The sequence there is of `Core` priority
+  and has an `AnimationRigData` child beside its keyframe, which stays a generic child; it is still a take, and comes
+  back whole, through Blender too (`src/face_tests.rs`). Its
   `Value` is the control's value at that keyframe, its `EasingStyle` and `EasingDirection` the segment after it, as a
   `Pose`'s (assumed: Roblox's playback of a `NumberPose` isn't measured); its `Weight` is kept in the stored sequence
   and not shown. A control is neutral, 0, before its first key and held after its last. Anything else, a `NumberPose`
@@ -1459,7 +1467,7 @@ distance; no custom properties).
 
 **Run on rbx-fbx's own files** (slices 7 and 8, Blender 5.3.1): as As built (slice 7) and As built (slice 8) say. **Not run**: a real Roblox layered accessory's cages, a real Roblox dynamic head
 through Blender, and every Studio check (light placement in a part, `WrapLayer`'s inner and outer properties,
-`CylinderMesh`'s axis, `SpecialMesh`'s scale, `CurveAnimation`'s layout, `JointOffset`).
+`SpecialMesh`'s scale, `CurveAnimation`'s layout, `JointOffset`).
 
 ### Assets of every class
 
@@ -2204,9 +2212,11 @@ To check when built:
 - **Physics data.** That Roblox works a `MeshPart`'s physics data out again on load when it is left out (a Studio
   check).
 - **Skinned bones.** How Roblox finds the bone a skinned mesh's bone name means (a `Bone`, or a part, as an R15 body's
-  are taken to be), which frame it bends a part's vertices by, and how a mesh's bone records sit against its part's
-  `Size` over `InitialSize` (Studio checks). Slice 6 found a body part mesh's records at a whole body's heights, not in
-  its vertices' space (see Skinned meshes, As built), and takes them as the vertices are until Studio says otherwise.
+  are taken to be), and how a mesh's bone records sit against its part's `Size` over `InitialSize` (Studio checks). The
+  frame a part-named bone bends a part's vertices by is its part's `CFrame`, not its record (settled in Studio: a
+  joint's pivot moved leaves the skinned mesh as it was). Slice 6 found a body part mesh's records at a whole body's
+  heights, not in its vertices' space (see Skinned meshes, As built), and takes them as the vertices are until Studio
+  says otherwise.
 - **The corner wedge.** Which corner the `CornerWedge` Roblox draws rises to (a Studio check); slice 2 takes +X, +Y,
   -Z (see Parts).
 - **Emission and normal maps.** Whether Blender's exporter writes Emission Strength on `EmissiveFactor` and reads it
@@ -2215,13 +2225,16 @@ To check when built:
   noise Conflicts allows. Measured in slice 2 on the R15 and the parts model only: up to about five float32 steps for a
   part under bones, within the sixteen Conflicts allows there.
 - **Layered clothing.** Built as meshes in Blender (slice 8), visible, as a hidden one doesn't keep its place through
-  Blender's export (As built (slice 8)). `ReferenceMeshContent` is the inner cage (read). Studio checks: whether Roblox
-  scales a cage with its part's `Size` against `InitialSize`, as slice 8 does, the origin's place on the part with it,
-  whether a `Part`'s cages scale with its `Size` at all, and what a `WrapDeformer`'s cage is for.
+  Blender's export (As built (slice 8)). `ReferenceMeshContent` is the inner cage (read). Settled in Studio (run): a
+  cage scales with its part's `Size` against `InitialSize`, as slice 8 does; the cage's origin is taken in the scaled
+  space too (`CageOrigin`, likely, judged from screenshots); `CageOriginWorld` reports the origin unscaled, so it isn't
+  to be read for it. Still to check: whether a `Part`'s cages scale with its `Size` at all, and what a
+  `WrapDeformer`'s cage is for.
 - **Re-solving a written union** (the operand design, not built). Whether Studio's Separate and then Union of a union whose `ChildData2` rbx-fbx wrote
   puts its operands where they were moved and solves them right (a Studio check, which the owner may run by hand).
-- **A union as a `MeshPart` in Studio.** Whether a `MeshPart` made of a union's shape draws and collides in Studio as
-  the union did once its mesh is uploaded (a Studio check).
+- **A union as a `MeshPart` in Studio.** Whether a `MeshPart` made of a union's shape draws as the union did once its
+  mesh is uploaded (a Studio check). Collision is settled (run, in Studio): it differs. A union-made `MeshPart`
+  collides as its shape, where the stored union collided as its bounding box.
 - **A scaled operand container** (the operand design, not built). Whether an operand turned under a container scaled unevenly shows in Blender where
   Roblox puts it.
 - **The clothing template on body meshes.** Whether a template lines up on Roblox's R15 and R6 body meshes in Blender
@@ -2231,8 +2244,8 @@ To check when built:
   option off, as one take of the scene, and animated shape key values come back baked at every frame and shifted one
   frame. Slice 9 picked control bones (see The face, As built (slice 9)); shape keys showing a face, once the FACS
   chunk is decoded, would be display only, driven by nothing Blender writes.
-- **Studio checks the forms need.** A light's place in a part or an attachment, `CylinderMesh`'s axis (Y,
-  inferred), `SpecialMesh`'s `Scale` for its primitive types and the shapes of `Head`, `Prism`, `Pyramid`, `ParallelRamp` and
-  `RightAngleRamp`, which direction a `Beam`'s `CurveSize1` bends and how long a `Trail` is, whether `CharacterMesh`'s
-  overlay is drawn over its base, whether a cage scales with its part,
-  `CurveAnimation`'s layout, and whether `MeshPart.JointOffset` moves a skinned mesh against its bones.
+- **Studio checks the forms need.** A light's place in a part or an attachment, `SpecialMesh`'s `Scale` for its
+  primitive types and the shapes of `Prism`, `Pyramid`, `ParallelRamp` and `RightAngleRamp` (`CylinderMesh`'s axis,
+  `Cylinder`'s and `Head`'s, and that every round shape is round, are settled), which direction a `Beam`'s `CurveSize1`
+  bends and how long a `Trail` is, whether `CharacterMesh`'s overlay is drawn over its base, `CurveAnimation`'s layout,
+  and whether `MeshPart.JointOffset` moves a skinned mesh against its bones.
