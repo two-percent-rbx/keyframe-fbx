@@ -6,19 +6,19 @@
 //! fits the take again where it doesn't.
 
 use super::{
-    Sampler, clip_from_scene,
+    FaceChannel, Faces, Sampler, clip_from_scene_with,
     encoding::{Custom, Raw},
     export::{self, Checked},
     fit, frame_tick,
     generic::{self, Read, Walked},
     local_matrix, looks, math,
-    math::{Mat3, Quat, Vec3},
+    math::{Frame, Mat3, Quat, Vec3},
     model, names,
     native::{self, Layout},
     reader::{Node as ReaderNode, Property},
     scene::{self, Axis, Kind, Objects, Scene, TICKS_PER_SECOND},
     schema,
-    sequence::{self, FRAME_RATES, Sequence},
+    sequence::{self, FACE_CONTROLS, FRAME_RATES, Sequence},
     to_model::CENTIMETRES_PER_STUD,
     write_keyframe_sequence,
 };
@@ -28,13 +28,24 @@ use rbx_dom_weak::{
     types::{Ref, Variant},
 };
 use rbx_reflection::ReflectionDatabase;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// The custom property of a sequence's empty that holds the sequence, an
 /// `.rbxm` in base64.
 pub const SEQUENCE: &str = "roblox_sequence";
 pub const NLERP: &str = "roblox_nlerp";
 pub const HELD: &str = "roblox_held";
+/// The custom property of a face control bone (`docs/mapping.md`, The face,
+/// As built (slice 9)): the name of the FACS control it stands for, or empty
+/// on the `FaceControls` bone the controls hang from. Such a bone stands for
+/// no instance.
+pub const FACE_CONTROL: &str = "roblox_face_control";
+/// Where the `FaceControls` bone rests on its head's bone, and how far apart
+/// its controls rest along its Z, in studs: off each bone's Y, along which
+/// Blender's importer joins a bone to its parent's tail and so takes away
+/// its moves.
+const FACE_CONTROLS_OFFSET: f64 = 0.5;
+const FACE_CONTROL_SPACING: f64 = 0.1;
 
 /// A take's name: the sequence's with `%`, `#` and `|` escaped as a URL
 /// escapes them, so that it holds no `|` and no `#` but its id's.
@@ -75,6 +86,9 @@ pub struct Chosen {
     pub checked: Checked,
     /// Each pose's bone, by the part the bone carries.
     bones: HashMap<String, Ref>,
+    /// The part whose bone the face controls hang from, where the sequence
+    /// keys a face control off neutral.
+    face_part: Option<Ref>,
 }
 
 /// The sequences of the walk that are takes, at the one frame rate of the
@@ -100,6 +114,8 @@ pub fn choose(
 
     let mut chosen = Vec::new();
     let mut rate: Option<u32> = None;
+    // Each armature's head: the pose its face controls are under.
+    let mut face_head: HashMap<usize, String> = HashMap::new();
     for index in sequences {
         let ks = instance(index);
         let name = &ks.name;
@@ -108,16 +124,30 @@ pub fn choose(
                 "The KeyframeSequence {name} is a generic empty, with what is under it, as it can't be a take: {reason}"
             );
         };
-        let has_number_pose = ks
+        let parent_of = |referent: Ref| {
+            dom.get_by_ref(referent)
+                .and_then(|found| dom.get_by_ref(found.parent()))
+        };
+        let has_stray_number_pose = ks
             .children()
             .iter()
             .flat_map(|&keyframe| descendants(dom, keyframe))
             .any(|referent| {
                 dom.get_by_ref(referent)
                     .is_some_and(|found| found.class == "NumberPose")
+                    && !parent_of(referent).is_some_and(|folder| {
+                        folder.class == "Folder"
+                            && folder.name == FACE_CONTROLS
+                            && dom
+                                .get_by_ref(folder.parent())
+                                .is_some_and(|pose| pose.class == "Pose")
+                    })
             });
-        if has_number_pose {
-            why("it holds a NumberPose, a face's value, which slice 9 carries");
+        if has_stray_number_pose {
+            why(&format!(
+                "it holds a NumberPose outside a {FACE_CONTROLS} Folder under a Pose, which is no \
+                 face's value"
+            ));
             continue;
         }
         let Some(armature) = armatures.of_sequence(index, &parents, &|at| {
@@ -149,6 +179,53 @@ pub fn choose(
                 continue;
             }
         };
+        let face_names: BTreeSet<&str> = checked
+            .faces
+            .iter()
+            .map(|&face| sequence.faces[face].name.as_str())
+            .collect();
+        let face_poses: BTreeSet<&str> = checked
+            .faces
+            .iter()
+            .map(|&face| sequence.names[sequence.faces[face].pose].as_str())
+            .collect();
+        if let Some(name) = face_names
+            .iter()
+            .find(|name| !is_facs_control(database, name))
+        {
+            why(&format!(
+                "its NumberPose {name} is no FACS control, a property of FaceControls"
+            ));
+            continue;
+        }
+        if let Some(name) = std::iter::once(FACE_CONTROLS)
+            .chain(face_names.iter().copied())
+            .filter(|_| !face_names.is_empty())
+            .find(|name| bones.contains_key(*name))
+        {
+            why(&format!(
+                "its face control bone {name} would have the name of a bone of its rig"
+            ));
+            continue;
+        }
+        let face_pose = match face_poses.len() {
+            0 => None,
+            1 => face_poses.first().map(|&pose| pose.to_owned()),
+            _ => {
+                why("its face controls are under more than one pose");
+                continue;
+            }
+        };
+        if let Some(pose) = &face_pose
+            && let Some(other) = face_head.get(&armature)
+            && other != pose
+        {
+            why(&format!(
+                "its face controls are under {pose}, and another sequence's on its rig under \
+                 {other}; a rig has one face"
+            ));
+            continue;
+        }
         let joined = match rate {
             None => Some(checked.rate),
             Some(rate) => FRAME_RATES
@@ -165,14 +242,20 @@ pub fn choose(
             continue;
         };
         rate = Some(joined);
+        let bones: HashMap<String, Ref> = bones
+            .into_iter()
+            .map(|(name, bone)| (name, referents[armatures.part_of[&bone]]))
+            .collect();
+        let face_part = face_pose.as_ref().map(|pose| bones[pose]);
+        if let Some(pose) = face_pose {
+            face_head.insert(armature, pose);
+        }
         chosen.push(Chosen {
             referent: referents[index],
             sequence,
             checked,
-            bones: bones
-                .into_iter()
-                .map(|(name, bone)| (name, referents[armatures.part_of[&bone]]))
-                .collect(),
+            bones,
+            face_part,
         });
     }
     (chosen, rate)
@@ -185,7 +268,90 @@ pub struct Take<'a> {
     pub node: usize,
     /// Each keyed pose and the node of its bone.
     pub keyed: Vec<(usize, usize)>,
+    /// Each face control off neutral and the node of its bone.
+    pub faces: Vec<(usize, usize)>,
     pub name: String,
+}
+
+/// The face control bones the writer adds to the layout.
+#[derive(Default)]
+pub struct FaceBones {
+    /// Each one's control's name, by its node; empty for a `FaceControls`
+    /// bone.
+    pub control_of: HashMap<usize, String>,
+    /// Each control's node, by its head's bone's node and its name.
+    node_of: HashMap<(usize, String), usize>,
+}
+
+/// Whether a name is a FACS control: a number property of `FaceControls`.
+fn is_facs_control(database: &ReflectionDatabase, name: &str) -> bool {
+    database
+        .classes
+        .get("FaceControls")
+        .and_then(|class| class.properties.get(name))
+        .is_some_and(|property| {
+            matches!(
+                property.data_type,
+                rbx_reflection::DataType::Value(rbx_dom_weak::types::VariantType::Float32)
+            )
+        })
+}
+
+/// The face control bones of the chosen sequences, added to the layout:
+/// under the bone of each rig's head, a `FaceControls` bone, and under it a
+/// bone for each FACS control a sequence keys off neutral, in name order,
+/// each at rest on its parent off its Y.
+pub fn add_face_bones(
+    layout: &mut Layout,
+    chosen: &[Chosen],
+    index_of: &HashMap<Ref, usize>,
+) -> FaceBones {
+    let mut controls: BTreeMap<usize, BTreeSet<&str>> = BTreeMap::new();
+    for chosen in chosen {
+        let Some(part) = chosen.face_part else {
+            continue;
+        };
+        let Some(head) = layout.bone_of[index_of[&part]] else {
+            continue;
+        };
+        controls.entry(head).or_default().extend(
+            chosen
+                .checked
+                .faces
+                .iter()
+                .map(|&face| chosen.sequence.faces[face].name.as_str()),
+        );
+    }
+    let mut bones = FaceBones::default();
+    let along_z = |distance: f64| Frame {
+        rotation: math::IDENTITY,
+        position: [0.0, 0.0, distance],
+    };
+    for (head, names) in controls {
+        let world = layout.nodes[head].world.mul(&along_z(FACE_CONTROLS_OFFSET));
+        layout.nodes.push(native::Node {
+            kind: native::Kind::Bone,
+            parent: Some(head),
+            world,
+            carries: None,
+            name: Some(FACE_CONTROLS.to_owned()),
+        });
+        let folder = layout.nodes.len() - 1;
+        bones.control_of.insert(folder, String::new());
+        for (at, name) in names.into_iter().enumerate() {
+            layout.nodes.push(native::Node {
+                kind: native::Kind::Bone,
+                parent: Some(folder),
+                world: world.mul(&along_z(FACE_CONTROL_SPACING * (at + 1) as f64)),
+                carries: None,
+                name: Some(name.to_owned()),
+            });
+            let node = layout.nodes.len() - 1;
+            bones.control_of.insert(node, name.to_owned());
+            bones.node_of.insert((head, name.to_owned()), node);
+        }
+    }
+    bones
 }
 
 /// Each chosen sequence's take in the walk, in the walk's order, named after
@@ -196,6 +362,7 @@ pub fn place<'a>(
     chosen: &'a [Chosen],
     walked: &[Walked],
     layout: &Layout,
+    face_bones: &FaceBones,
 ) -> Vec<Take<'a>> {
     let index_of: HashMap<Ref, usize> = walked
         .iter()
@@ -223,6 +390,16 @@ pub fn place<'a>(
                     (pose, bone_of_part(part))
                 })
                 .collect();
+            let head = chosen.face_part.map(bone_of_part);
+            let faces = head
+                .into_iter()
+                .flat_map(|head| {
+                    chosen.checked.faces.iter().map(move |&face| {
+                        let name = chosen.sequence.faces[face].name.clone();
+                        (face, face_bones.node_of[&(head, name)])
+                    })
+                })
+                .collect();
             let instance_name = &dom.get_by_ref(chosen.referent).unwrap().name;
             let mut name = escape(instance_name);
             if name_counts[instance_name.as_str()] > 1 {
@@ -232,6 +409,7 @@ pub fn place<'a>(
                 chosen,
                 node,
                 keyed,
+                faces,
                 name,
             }
         })
@@ -496,6 +674,144 @@ struct TakeIn {
     /// The armature's node, by its index among the file's objects.
     armature: usize,
     scene: Scene,
+    /// Its face control bones, by the control's name.
+    controls: Vec<Control>,
+    /// The bones of its scene that stand for the face, the `FaceControls`
+    /// bone and the controls': no poses.
+    face_bones: Vec<usize>,
+    /// How far each bone of its scene may be moved and be where it was (see
+    /// `translation_tolerance`).
+    tolerances: Vec<f64>,
+}
+
+/// A face control bone of a take.
+struct Control {
+    /// Its bone in the take's scene.
+    bone: usize,
+    /// The FACS control it stands for.
+    name: String,
+    /// The bone whose pose holds the control: the nearest above it that
+    /// isn't the face's.
+    head: Option<usize>,
+    /// How far its value may be from another's and be the same (see
+    /// `translation_tolerance`).
+    tolerance: f64,
+}
+
+/// The control a face control bone's object stands for, `Some("")` for a
+/// `FaceControls` bone, `None` for any other.
+fn face_control(object: &scene::Object) -> Option<String> {
+    object
+        .properties
+        .iter()
+        .find(|property| property.name == FACE_CONTROL)
+        .and_then(Raw::of)
+        .and_then(|raw| raw.text().ok().map(str::to_owned))
+}
+
+/// How far a bone's translation, or a face control's value, may be off and
+/// be the same: the unedited level, or sixteen float32 steps at the size of
+/// the bone's place in its own units where that is more, as Blender works a
+/// bone's `Lcl` values out from places in float32.
+fn translation_tolerance(placed: Option<&math::Affine>) -> f64 {
+    let Some(placed) = placed else {
+        return fit::TRANSLATION_TOLERANCE;
+    };
+    let scale = math::length(&[
+        placed.linear[0][0],
+        placed.linear[1][0],
+        placed.linear[2][0],
+    ]);
+    let size = placed
+        .translation
+        .iter()
+        .fold(0.0f64, |largest, value| largest.max(value.abs()))
+        / scale.max(f64::MIN_POSITIVE);
+    (16.0 * size * f64::from(f32::EPSILON)).max(fit::TRANSLATION_TOLERANCE)
+}
+
+impl TakeIn {
+    /// Whether a control's bone holds one place along X through the take,
+    /// frame 0 too: Blender's exporter gives a bone an action doesn't key
+    /// the pose of the scene's current frame at every frame of it, so such a
+    /// control isn't the take's.
+    fn is_still(&self, control: &Control, count: usize) -> bool {
+        let channel = &self.scene.bones[control.bone].translation;
+        let first = channel.sample(0.0)[0];
+        (0..=count).all(|frame| {
+            let tick = frame_tick(frame, self.scene.fps) as f64;
+            (channel.sample(tick)[0] - first).abs() <= control.tolerance
+        })
+    }
+
+    /// The face of a take, to fit: each control it moves, its value at each
+    /// sample, read off its bone along X from its rest, between 0 and 1.
+    /// `fitting` names what is fitted, for the warnings.
+    fn faces(&self, scene: &Scene, fitting: &str) -> Faces {
+        let mut faces = Faces {
+            channels: Vec::new(),
+            bones: self.face_bones.clone(),
+        };
+        let Ok(sampler) = Sampler::new(scene) else {
+            return faces;
+        };
+        let is_off = |bone: usize, tolerance: f64, sample: usize, along_x: bool| {
+            let pose = sampler.pose(bone, sample);
+            let translation = if along_x {
+                [0.0, pose.translation[1], pose.translation[2]]
+            } else {
+                pose.translation
+            };
+            math::length(&translation) > tolerance
+                || math::angle_between(&math::quat_from_mat(&pose.rotation), &math::NO_TURN)
+                    > fit::ROTATION_TOLERANCE
+        };
+        for &bone in &self.face_bones {
+            let control = self.controls.iter().find(|control| control.bone == bone);
+            let tolerance = control.map_or(self.tolerances[bone], |control| control.tolerance);
+            if (0..sampler.count).any(|sample| is_off(bone, tolerance, sample, control.is_some())) {
+                warn!(
+                    "The take {} moves the face bone {} other than a control along its X, which \
+                     {fitting} leaves out",
+                    self.name, scene.bones[bone].name
+                );
+            }
+        }
+        for control in &self.controls {
+            let Some(head) = control.head else {
+                continue;
+            };
+            if self.is_still(control, sampler.count) {
+                debug!(
+                    "The take {} holds {} still, so {fitting} has no value for it",
+                    self.name, control.name
+                );
+                continue;
+            }
+            let values: Vec<f64> = (0..sampler.count)
+                .map(|sample| sampler.pose(control.bone, sample).translation[0])
+                .collect();
+            if values
+                .iter()
+                .any(|&value| value < -control.tolerance || value > 1.0 + control.tolerance)
+            {
+                warn!(
+                    "The take {} moves the face control {} past 0 or 1, so {fitting} has it held \
+                     between them",
+                    self.name, control.name
+                );
+            }
+            faces.channels.push(FaceChannel {
+                head,
+                name: control.name.clone(),
+                values: values
+                    .into_iter()
+                    .map(|value| value.clamp(0.0, 1.0))
+                    .collect(),
+            });
+        }
+        faces
+    }
 }
 
 /// A sequence's empty that stores its sequence.
@@ -575,7 +891,7 @@ pub fn matched(nodes: &[ReaderNode], objects: &Objects) -> anyhow::Result<Matche
         }
         let name = sequence_name(&take_in.name);
         let playing: Vec<usize> = (0..empties.len())
-            .filter(|&empty| take_of[empty].is_none() && plays(&take_in.scene, &empties[empty]))
+            .filter(|&empty| take_of[empty].is_none() && plays(take_in, &empties[empty]))
             .collect();
         let found = playing
             .iter()
@@ -620,52 +936,92 @@ pub fn matched(nodes: &[ReaderNode], objects: &Objects) -> anyhow::Result<Matche
 
 /// Each bone of an armature with takes at the rest its takes give, their
 /// frame 0, in place of its static `Lcl` values, which Blender writes at the
-/// scene's current frame: of the takes that key the bone, the first matched
-/// to an empty, else the first, with a warning where another puts it
-/// elsewhere. A bone no take keys keeps its static values, and a pose on it
-/// is read into its joint as slice 2 reads one, as an edit.
+/// scene's current frame: of the takes that key the bone, a matched take
+/// whose stored sequence moves it, else one whose curves move it, else any,
+/// the matched before the rest and each in name order, with a warning where
+/// another that moves it puts it elsewhere. Blender's exporter gives a bone
+/// an action doesn't key the pose of the scene's current frame at every
+/// frame, so a take that holds a bone still may hold another take's pose. A
+/// bone no take keys keeps its static values, and a pose on it is read into
+/// its joint as slice 2 reads one, as an edit. A face control bone keeps its
+/// own: it stands for no instance.
 pub fn put_at_rest(objects: &mut Objects, matched: &Matched) {
     let studs = objects.unit_scale / CENTIMETRES_PER_STUD;
     let mut order: Vec<usize> = (0..matched.takes.len()).collect();
     order.sort_by_key(|&take| !matched.is_taken(take));
-    let mut rest_of: HashMap<usize, (usize, Vec3, Mat3)> = HashMap::new();
-    let mut elsewhere: BTreeMap<(usize, usize), Vec<String>> = BTreeMap::new();
-    for take in order {
+    // Each take's claim on a bone's rest: the bone's node, how well the take
+    // says where it rests (0 best), its place in the order, the take and the
+    // bone in its scene.
+    let mut claims: Vec<(usize, u8, usize, usize, usize)> = Vec::new();
+    for (place, &take) in order.iter().enumerate() {
         let take_in = &matched.takes[take];
+        let stored = matched
+            .take_of
+            .iter()
+            .position(|&found| found == Some(take))
+            .map(|empty| &matched.empties[empty].sequence);
         let bones = bones_under(objects, take_in.armature);
-        for bone in &take_in.scene.bones {
+        for (index, bone) in take_in.scene.bones.iter().enumerate() {
             if !bone.is_animated() {
                 continue;
             }
             let Some(&node) = bones.get(bone.name.as_str()) else {
                 continue;
             };
-            let translation = bone.translation.value;
-            let rotation = local_matrix(bone, &bone.rotation.value);
-            match rest_of.get(&node) {
-                Some((first, first_translation, first_rotation)) => {
-                    let is_same = math::length(&math::sub(&translation, first_translation)) * studs
-                        <= fit::TRANSLATION_TOLERANCE
-                        && math::angle_between(
-                            &math::quat_from_mat(&rotation),
-                            &math::quat_from_mat(first_rotation),
-                        ) <= fit::ROTATION_TOLERANCE;
-                    if !is_same {
-                        elsewhere
-                            .entry((*first, take))
-                            .or_default()
-                            .push(bone.name.clone());
-                    }
+            if face_control(&objects.objects[node]).is_some() {
+                continue;
+            }
+            let is_moved_by_stored = stored.is_some_and(|stored| {
+                stored
+                    .names
+                    .iter()
+                    .position(|name| *name == bone.name)
+                    .is_some_and(|pose| stored.leaves_rest(pose))
+            });
+            let rank = if is_moved_by_stored {
+                0
+            } else if !is_still(bone) {
+                1
+            } else {
+                2
+            };
+            claims.push((node, rank, place, take, index));
+        }
+    }
+    claims.sort_unstable();
+    let mut rest_of: HashMap<usize, (usize, u8, Vec3, Mat3)> = HashMap::new();
+    let mut elsewhere: BTreeMap<(usize, usize), Vec<String>> = BTreeMap::new();
+    for (node, rank, _, take, index) in claims {
+        let bone = &matched.takes[take].scene.bones[index];
+        let translation = bone.translation.value;
+        let rotation = local_matrix(bone, &bone.rotation.value);
+        match rest_of.get(&node) {
+            Some(&(first, first_rank, first_translation, first_rotation)) => {
+                if rank == 2 || first_rank == 2 {
+                    continue;
                 }
-                None => {
-                    let object = &mut objects.objects[node];
-                    object.local = scene::local_affine(&rotation, &object.scaling, translation);
-                    rest_of.insert(node, (take, translation, rotation));
+                let is_same = math::length(&math::sub(&translation, &first_translation)) * studs
+                    <= fit::TRANSLATION_TOLERANCE
+                    && math::angle_between(
+                        &math::quat_from_mat(&rotation),
+                        &math::quat_from_mat(&first_rotation),
+                    ) <= fit::ROTATION_TOLERANCE;
+                if !is_same {
+                    elsewhere
+                        .entry((first, take))
+                        .or_default()
+                        .push(bone.name.clone());
                 }
+            }
+            None => {
+                let object = &mut objects.objects[node];
+                object.local = scene::local_affine(&rotation, &object.scaling, translation);
+                rest_of.insert(node, (take, rank, translation, rotation));
             }
         }
     }
-    for ((first, other), bones) in elsewhere {
+    for ((first, other), mut bones) in elsewhere {
+        bones.sort();
         warn!(
             "The takes {} and {} put {} at different rests on frame 0; {}'s is taken as the rest",
             matched.takes[first].name,
@@ -674,6 +1030,24 @@ pub fn put_at_rest(objects: &mut Objects, matched: &Matched) {
             matched.takes[first].name
         );
     }
+}
+
+/// Whether a bone's curves hold it in one place through its take, within
+/// float32 noise.
+fn is_still(bone: &scene::Bone) -> bool {
+    bone.translation
+        .curves()
+        .chain(bone.rotation.curves())
+        .all(|curve| {
+            let (low, high) = curve
+                .values
+                .iter()
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), &value| {
+                    (low.min(value), high.max(value))
+                });
+            f64::from(high - low)
+                <= 16.0 * f64::from(f32::EPSILON) * f64::from(high.abs().max(low.abs()).max(1.0))
+        })
 }
 
 /// The bones under an armature's node, by name; a name two of them have is
@@ -751,7 +1125,7 @@ pub fn read(matched: &Matched, objects: &Objects, read: &mut Read) -> anyhow::Re
         match take_of[at] {
             Some(take) => {
                 let take = &takes[take];
-                if plays(&take.scene, empty) {
+                if plays(take, empty) {
                     restore(&mut read.dom, referent, empty)?;
                 } else if let Err(error) = refit(&mut read.dom, referent, take, empty) {
                     warn!(
@@ -820,7 +1194,7 @@ fn is_blenders_copy(take: &TakeIn, matched: &TakeIn, armature_names: &HashSet<&s
 }
 
 /// Whether two takes move the bones of one name alike at every frame,
-/// within the unedited level.
+/// within the unedited level, and the first's other bones are still.
 fn plays_alike(scene: &Scene, other: &Scene) -> bool {
     if (scene.fps - other.fps).abs() > 1e-9 {
         return false;
@@ -833,8 +1207,10 @@ fn plays_alike(scene: &Scene, other: &Scene) -> bool {
     }
     let other_bone = |name: &str| other.bones.iter().position(|bone| bone.name == name);
     scene.bones.iter().enumerate().all(|(bone, scene_bone)| {
+        // A bone of no name of the other's moves nothing where it is still:
+        // Blender gives a bone an action doesn't key the scene's pose.
         let Some(other_bone) = other_bone(&scene_bone.name) else {
-            return !scene_bone.is_animated();
+            return !scene_bone.is_animated() || is_still(scene_bone);
         };
         (0..sampler.count).all(|sample| {
             let played = sampler.pose(bone, sample);
@@ -920,6 +1296,7 @@ fn read_takes(nodes: &[ReaderNode], objects: &Objects) -> anyhow::Result<Vec<Tak
         }
         None
     };
+    let placed = objects.placed().ok();
     let mut takes = Vec::new();
     for (stack, name) in stacks {
         let stack_layers = layers.get(&stack).cloned().unwrap_or_default();
@@ -949,15 +1326,79 @@ fn read_takes(nodes: &[ReaderNode], objects: &Objects) -> anyhow::Result<Vec<Tak
         };
         match scene::read_filtered(nodes, Some(&filter)) {
             Ok(mut scene) => {
-                // Frame 0 is the rest.
-                for bone in &mut scene.bones {
+                let under = bones_under(objects, armature);
+                let mut face_bones = Vec::new();
+                let mut controls: Vec<Control> = Vec::new();
+                for (index, bone) in scene.bones.iter().enumerate() {
+                    let Some(&object) = under.get(bone.name.as_str()) else {
+                        continue;
+                    };
+                    let Some(control) = face_control(&objects.objects[object]) else {
+                        continue;
+                    };
+                    face_bones.push(index);
+                    if control.is_empty() {
+                        continue;
+                    }
+                    if controls.iter().any(|found| found.name == control) {
+                        warn!(
+                            "The take {name} has more than one bone for the face control \
+                             {control}; {} is read and {} left out",
+                            scene.bones[controls
+                                .iter()
+                                .find(|found| found.name == control)
+                                .unwrap()
+                                .bone]
+                                .name,
+                            bone.name
+                        );
+                        continue;
+                    }
+                    controls.push(Control {
+                        bone: index,
+                        name: control,
+                        head: None,
+                        tolerance: translation_tolerance(
+                            placed.as_ref().and_then(|placed| placed.get(object)),
+                        ),
+                    });
+                }
+                for control in &mut controls {
+                    let mut at = scene.bones[control.bone].parent;
+                    while let Some(found) = at
+                        && face_bones.contains(&found)
+                    {
+                        at = scene.bones[found].parent;
+                    }
+                    control.head = at;
+                }
+                // Frame 0 is the rest, but a face control's, which rests at
+                // 0 along X whatever frame 0 holds.
+                for (index, bone) in scene.bones.iter_mut().enumerate() {
                     bone.translation.value = bone.translation.sample(0.0);
                     bone.rotation.value = bone.rotation.sample(0.0);
+                    if controls.iter().any(|control| control.bone == index) {
+                        bone.translation.value[0] = 0.0;
+                    }
                 }
+                let tolerances = scene
+                    .bones
+                    .iter()
+                    .map(|bone| {
+                        translation_tolerance(
+                            under
+                                .get(bone.name.as_str())
+                                .and_then(|&object| placed.as_ref()?.get(object)),
+                        )
+                    })
+                    .collect();
                 takes.push(TakeIn {
                     name,
                     armature,
                     scene,
+                    controls,
+                    face_bones,
+                    tolerances,
                 });
             }
             Err(error) => warn!("The take {name} can't be read, so it's left out: {error:#}"),
@@ -1032,7 +1473,8 @@ fn read_empties(objects: &Objects) -> Vec<Empty> {
 /// the take's frame rate, its length, every pose at every frame within the
 /// unedited level, and its held joints the empty's. A frame Blender's export
 /// left out of a curve is the one exception (see `bone_plays`).
-fn plays(scene: &Scene, empty: &Empty) -> bool {
+fn plays(take: &TakeIn, empty: &Empty) -> bool {
+    let scene = &take.scene;
     let rate = scene.fps.round();
     if (scene.fps - rate).abs() > 1e-9 || !(1.0..=1000.0).contains(&rate) {
         return false;
@@ -1063,16 +1505,59 @@ fn plays(scene: &Scene, empty: &Empty) -> bool {
     {
         return false;
     }
-    (0..scene.bones.len()).all(|bone| {
-        let pose = stored
-            .names
-            .iter()
-            .position(|name| *name == scene.bones[bone].name);
-        bone_plays(&sampler, bone, &|sample| {
-            pose.and_then(|pose| framed.sample(pose, sample as f64 / f64::from(rate)))
-                .unwrap_or(sequence::REST)
+    let is_body_played = (0..scene.bones.len())
+        .filter(|bone| !take.face_bones.contains(bone))
+        .all(|bone| {
+            let pose = stored
+                .names
+                .iter()
+                .position(|name| *name == scene.bones[bone].name);
+            bone_plays(&sampler, bone, take.tolerances[bone], &|sample| {
+                pose.and_then(|pose| framed.sample(pose, sample as f64 / f64::from(rate)))
+                    .unwrap_or(sequence::REST)
+            })
+        });
+    is_body_played && faces_play(take, &sampler, &framed, rate)
+}
+
+/// Whether a take's face control bones play a stored sequence's face: each
+/// control it keys off neutral by its bone, within the bone's tolerance or
+/// as Blender's export leaves frames out (see `bone_plays`), and every other
+/// control bone still or neutral.
+fn faces_play(take: &TakeIn, sampler: &Sampler, framed: &Sequence, rate: u32) -> bool {
+    let used: Vec<usize> = (0..framed.faces.len())
+        .filter(|&face| framed.face_leaves_rest(face))
+        .collect();
+    let control_plays = |control: &Control, face: Option<usize>| {
+        bone_plays(sampler, control.bone, control.tolerance, &|sample| {
+            let value = face
+                .and_then(|face| framed.face_sample(face, sample as f64 / f64::from(rate)))
+                .unwrap_or(0.0);
+            ([value, 0.0, 0.0], math::NO_TURN)
         })
-    })
+    };
+    let are_used_played = used.iter().all(|&face| {
+        take.controls
+            .iter()
+            .find(|control| control.name == framed.faces[face].name)
+            .is_some_and(|control| control_plays(control, Some(face)))
+    });
+    let are_folders_still = take
+        .face_bones
+        .iter()
+        .filter(|&&bone| !take.controls.iter().any(|control| control.bone == bone))
+        .all(|&bone| bone_plays(sampler, bone, take.tolerances[bone], &|_| sequence::REST));
+    are_used_played
+        && are_folders_still
+        && take
+            .controls
+            .iter()
+            .filter(|control| {
+                !used
+                    .iter()
+                    .any(|&face| framed.faces[face].name == control.name)
+            })
+            .all(|control| take.is_still(control, sampler.count) || control_plays(control, None))
 }
 
 /// Whether a value is one Blender's exporter leaves out of a curve beside
@@ -1088,21 +1573,27 @@ fn is_left_out_by_blender(value: f64, key: f64) -> bool {
 }
 
 /// Whether a bone of a take plays `expected`, the pose at each sample: at
-/// every frame within the unedited level, where each axis of its `Lcl`
+/// every frame within the unedited level (its translation within
+/// `translation_tolerance`), where each axis of its `Lcl`
 /// curves that has no key at the frame is the value Blender's export would
 /// have left out there. Blender's default export drops a frame that differs
 /// little from the key before it, and the curve between the keys it keeps
 /// strays from the frame past the unedited level: that is no edit. An axis
 /// keyed at the frame is held to the level as it is. Only a bone with
 /// Blender's rotation order and no pre- or post-rotation is read so.
-fn bone_plays(sampler: &Sampler, bone: usize, expected: &dyn Fn(usize) -> (Vec3, Quat)) -> bool {
+fn bone_plays(
+    sampler: &Sampler,
+    bone: usize,
+    translation_tolerance: f64,
+    expected: &dyn Fn(usize) -> (Vec3, Quat),
+) -> bool {
     let scene_bone = &sampler.scene.bones[bone];
     let fps = sampler.scene.fps;
     let rest_rotation = local_matrix(scene_bone, &scene_bone.rotation.value);
     let rest_inverse = math::transpose(&rest_rotation);
     let is_within =
         |translation: &Vec3, rotation: &Mat3, (to_translation, to_rotation): &(Vec3, Quat)| {
-            math::length(&math::sub(translation, to_translation)) <= fit::TRANSLATION_TOLERANCE
+            math::length(&math::sub(translation, to_translation)) <= translation_tolerance
                 && math::angle_between(&math::quat_from_mat(rotation), to_rotation)
                     <= fit::ROTATION_TOLERANCE
         };
@@ -1200,7 +1691,24 @@ fn refit(dom: &mut WeakDom, referent: Ref, take: &TakeIn, empty: &Empty) -> anyh
         .filter_map(|name| scene.bones.iter().position(|bone| bone.name == *name))
         .collect();
     scene.held.sort_unstable();
-    let clip = clip_from_scene(&scene)?;
+    let name = dom.get_by_ref(referent).unwrap().name.clone();
+    let faces = take.faces(&scene, &name);
+    for face in
+        (0..empty.sequence.faces.len()).filter(|&face| empty.sequence.face_leaves_rest(face))
+    {
+        let control = &empty.sequence.faces[face].name;
+        if !faces
+            .channels
+            .iter()
+            .any(|channel| channel.name == *control)
+        {
+            warn!(
+                "{name} was edited and its take no longer moves the face control {control}, so \
+                 its fit has no value for it"
+            );
+        }
+    }
+    let clip = clip_from_scene_with(&scene, &faces)?;
     let mut fitted = model::read(&write_keyframe_sequence(&clip, "Fitted")?)?;
     let fitted_sequence = fitted.root().children()[0];
     let keyframes = fitted
@@ -1226,7 +1734,6 @@ fn refit(dom: &mut WeakDom, referent: Ref, take: &TakeIn, empty: &Empty) -> anyh
             };
             has("Attributes") || has("Tags")
         });
-    let name = &dom.get_by_ref(referent).unwrap().name;
     if has_lost {
         warn!(
             "{name} was edited and is fitted again, so the attributes and tags of its Keyframes \
@@ -1303,7 +1810,8 @@ fn add_sequence(read: &mut Read, objects: &Objects, take: &TakeIn) -> anyhow::Re
             take.name
         );
     }
-    let clip = match clip_from_scene(&take.scene) {
+    let faces = take.faces(&take.scene, &format!("the new sequence {name}"));
+    let clip = match clip_from_scene_with(&take.scene, &faces) {
         Ok(clip) => clip,
         Err(error) => {
             warn!("The take {} is left out: {error:#}", take.name);

@@ -2,9 +2,9 @@
 
 What rbx-fbx is for: a Roblox instance tree in, an FBX scene out, and back, with nothing a Roblox instance carries left
 behind. This is a design, built in the slices Slices lists: slice 1, the generic layer, slice 2, parts and joints,
-slice 3, assets, slice 4, materials and images, slice 5, animations, and slice 6, skins, are built (`src/generic.rs`,
-`src/tree.rs`, `src/native.rs`, `src/shapes.rs`, `src/mesh_file.rs`, `src/looks.rs`, `src/cards.rs`, `src/takes.rs`,
-`src/skins.rs`), and of the rest
+slice 3, assets, slice 4, materials and images, slice 5, animations, slice 6, skins, slices 7 and 8 and slice 9's face
+animation are built (`src/generic.rs`, `src/tree.rs`, `src/native.rs`, `src/shapes.rs`, `src/mesh_file.rs`,
+`src/looks.rs`, `src/cards.rs`, `src/takes.rs`, `src/skins.rs`, `src/lights.rs`, `src/cages.rs`), and of the rest
 only the rows marked as built today are code. [`classes.md`](classes.md) says, for each of the 348 creatable
 classes, whether it has a native form (built or planned) or is generic only.
 
@@ -46,7 +46,8 @@ Words used here:
 | `PointLight`, `SpotLight`, `SurfaceLight`, `Camera` | an FBX `Light` or `Camera` (see Planned forms, As built (slice 7)); a `Camera`'s node is at its `CFrame` | the same | `tree_to_fbx`, `fbx_to_tree` (slice 7) |
 | `SpecialMesh` primitive types, `BlockMesh`, `CylinderMesh`, `Beam` and `Trail` ribbons, `CharacterMesh` on its body part | a generated mesh, a ribbon or a quad, a mesh file on the body part (see Planned forms, As built (slice 7)) | the same | `tree_to_fbx`, `fbx_to_tree` (slice 7) |
 | `WrapLayer`, `WrapTarget`, `WrapDeformer` on a part | an empty under the part's mesh, with a mesh for each cage it has a file for (see Planned forms, As built (slice 8)) | the same, each cage a mesh file for its property | `tree_to_fbx`, `fbx_to_tree` (slice 8) |
-| `FaceControls`, `NumberPose`, `CurveAnimation` and its curves | planned, slice 9: a face rig and blend shapes, a take | the same | no |
+| `NumberPose` in a `FaceControls` Folder under a pose | in its sequence's take, the move along X of a face control bone under that pose's bone (see The face, As built (slice 9)) | the same | `tree_to_fbx`, `fbx_to_tree` (slice 9) |
+| `FaceControls`, `CurveAnimation` and its curves | planned: a face rig from the head's FACS data; a take once `FloatCurve`'s `ValuesAndTimes` is decoded | the same | no: generic empties |
 | `Humanoid`, scripts, values, sounds, GUIs and every other class | an empty with custom properties | the same | `tree_to_fbx`, `fbx_to_tree` |
 | attributes | a custom property each | attributes | `to-model`, `tree_to_fbx`, `fbx_to_tree` |
 | tags | `roblox_tags` | tags | `tree_to_fbx`, `fbx_to_tree` |
@@ -792,8 +793,8 @@ and 25 times the exact level; and an edit made in Blender's graph editor that is
 studs) can't be seen, so such an edit is lost to the stored sequence.
 
 Where a `KeyframeSequence` can't be a take, as when its poses name no bone of the tree, a pose has a weight other than
-0 and 1, or it holds a `NumberPose` (a face's FACS value), it and every instance under it are generic empties, with a
-warning.
+0 and 1, or it holds a `NumberPose` (a face's FACS value) other than as Roblox's Animation Editor lays out a face (see
+The face, As built (slice 9)), it and every instance under it are generic empties, with a warning.
 
 An FBX with no node that has `roblox_class` is a file of today, a clip or a model, and converts as today (see API).
 
@@ -808,7 +809,7 @@ An FBX with no node that has `roblox_class` is a file of today, a clip or a mode
   with no take writes no `TimeMode`, as before.
 - **Why a sequence can't be a take** is any reason the clip rules refuse it (a pose of no bone, or under another pose
   than its bone's parent's, no frame rate, a late jump, a weight other than 0 and 1, no pose off rest), a
-  `NumberPose`, no armature (no assembly with bones it is in, and no `Model` above it that has one), or a rate it
+  `NumberPose` that is no face value as slice 9 reads one (see The face, As built (slice 9)), no armature (no assembly with bones it is in, and no `Model` above it that has one), or a rate it
   shares with no other take. A bone is a pose's only where its name is its own in its armature and Blender keeps it: no
   other bone of the armature has it and it is 63 bytes or fewer. Of several armatures in a `Model`, a sequence under
   the `Model` takes the `Model`'s own, then the first in the walk.
@@ -820,7 +821,8 @@ An FBX with no node that has `roblox_class` is a file of today, a clip or a mode
   editing an animation (run: an R15 with two takes, exported from Blender on frame 10 with the Fixture's settings and
   with the default ones, came back with the waist and the root turned as on that frame and every part moved, and comes
   back the same now). Of the takes that key a bone, the first matched to an empty gives its rest, else the first in
-  name order, so a take made in Blender that starts posed doesn't move the rig; where another puts the bone elsewhere
+  name order (slice 9 puts the takes that move it before those that hold it still: see The face, As built (slice 9),
+  Blender's still bones), so a take made in Blender that starts posed doesn't move the rig; where another puts the bone elsewhere
   on frame 0, past the unedited level, a warning names them. A take made in Blender whose frame 0 isn't the rest
   sets the rest of the bones only it keys, so its first pose goes into their joints' `C0` and its new sequence is
   measured from it, as the clip rules have frame 0 the rest. A bone no take keys keeps its static values, so a pose
@@ -844,7 +846,7 @@ An FBX with no node that has `roblox_class` is a file of today, a clip or a mode
   six takes, each action on both rigs, `Other|R15|Walk` beside `R15|R15|Walk`). A take left over after the matching is
   left out, with a debug log, where it is such a copy of a take matched on another armature: its name, past the
   armatures' names Blender put in front of it, is the matched take's, and it moves its bones as that take moves its
-  own, within the unedited level. So the copy of an edited action is left out with it. A take of the same name that
+  own, within the unedited level, its other bones still (slice 9). So the copy of an edited action is left out with it. A take of the same name that
   moves its bones otherwise is the user's, and a new sequence.
 - **An edited take that can't be fitted** (it leaves every bone at rest, say) gives back the stored sequence, with a
   warning that says the edit is dropped.
@@ -1383,6 +1385,59 @@ Blender bakes every frame on export (run, see Animations), so coming back it fol
 stored clip where the take still plays it, a fit otherwise (as `FloatCurve`s with linear or cubic keys). Face
 `FloatCurve`s go to blend shape channels as `NumberPose`s do. Needs `ValuesAndTimes` decoded. `CompositeValueCurve` and
 `ValueCurve`, curves of a value that is no transform, stay generic: Blender's FBX carries no animated custom property.
+
+#### As built (slice 9)
+
+Face animation is built, against the design above: as control bones, not shape keys, as Blender's default export, which
+writes every action as a take, writes no shape key animation (see The face, Blender). The face rig, `FaceControls`, the
+FACS display and `CurveAnimation` aren't built. Code: `src/sequence.rs`, `src/takes.rs`, `src/lib.rs`, `src/generic.rs`;
+tests: `src/face_tests.rs`.
+
+- **What a face value is.** A `NumberPose` is read where Roblox's Animation Editor puts one (read: the sequences it
+  saves, as remembered; to check on a saved file): in a `Folder` named `FaceControls` under a `Pose`, named after a
+  FACS control, a `Float32` property of `FaceControls` in the bundled database (`JawDrop`, `LeftEyeClosed`). Its
+  `Value` is the control's value at that keyframe, its `EasingStyle` and `EasingDirection` the segment after it, as a
+  `Pose`'s (assumed: Roblox's playback of a `NumberPose` isn't measured); its `Weight` is kept in the stored sequence
+  and not shown. A control is neutral, 0, before its first key and held after its last. Anything else, a `NumberPose`
+  elsewhere, of a name that is no FACS control or that clashes with a bone of the rig, two of one name in a keyframe,
+  faces under poses of two bones in one armature, keeps its sequence generic with a warning, as before.
+- **The control bones.** `tree_to_fbx` adds, under the bone of the pose that holds a sequence's faces (`Head`), a bone
+  `FaceControls` half a stud along the head bone's Z, and under it a bone for each FACS control any sequence of the
+  armature keys, in name order, a tenth of a stud apart along Z. Each carries `roblox_face_control` (a string, the
+  control's name, `FaceControls` on the folder bone), so `fbx_to_tree` makes no `Bone` of them. In each take a control's
+  value is its bone's move along its own X, in studs, from a rest of 0: frame 0 is 0 (Roblox's neutral), and the face's
+  frames are the take's. A take that keys no face of a control holds its bone at rest.
+- **Rest is not frame 0 for control bones.** The rule that a take's frame 0 is its rest doesn't apply to them: their
+  rest along X is 0 whatever frame 0 says, and their rest is not claimed among the takes.
+- **Coming back.** A take is unedited if its body plays its stored sequence, as slice 5 has it, and each control bone
+  plays its face values, within the unedited level, with the bones of controls the sequence doesn't key and the
+  `FaceControls` bone still. Unedited, the stored sequence comes back byte for byte. Edited, its face values are fitted
+  as its joints are, in the same fit (`fit::fit`), each control a channel of one value, and come back as
+  `NumberPose`s in a `FaceControls` Folder under the head's `Pose` at each keyframe the face keys, with the fit's
+  easing and a weight of 1. A value past 0 or 1 is held there with a warning; a move other than along X is left out
+  with a warning.
+- **Blender's still bones.** With all actions on, Blender writes every bone in every take, and gives a bone an action
+  doesn't key the scene's pose at its current frame, at every frame (run). So a control bone that holds still for a
+  take's whole length, frame 0 included, is that, not the take's face: it is left out, and a control the stored sequence
+  keyed that an edit holds still is warned of. The same goes for a body bone, which changes slice 5: of the takes that
+  key a bone, those that move it give its rest before those that hold it still, and a warning that two takes put a bone
+  at different rests is given only between takes that move it. A take is Blender's copy of another only where its
+  other bones are still too.
+- **A bone far from the origin.** Blender writes `Lcl` values as float32, so a bone many studs from the origin comes
+  back off by more than the unedited level. A take plays its stored sequence for each bone within the larger of the
+  unedited level and sixteen float32 steps of the bone's farthest coordinate (in the file's unit), which changes slice
+  5's level for such bones only.
+- **`to-fbx`** writes no face: it warns that a sequence's face values aren't written, and refuses a sequence that moves
+  only its face.
+- **Not built.** Shape keys showing a face (the FACS chunk isn't decoded), the face rig, and `CurveAnimation`:
+  `FloatCurve`'s `ValuesAndTimes` isn't decoded and `rbx_dom` writes it only as bytes (the empty curve's 16 bytes are
+  the one value known), so no file could be built to test a reading against; it stays generic.
+
+**Run, Blender 5.3** (`src/face_tests.rs`, ignored): three takes, two with different faces and one of the body, came
+back each with its own face, byte for byte, through Blender's default export and the Fixture's settings, from frame 0
+and frame 10, and through two trips; a body take and a face take on a rig about 4,000 studs from the origin (3000, 1200, -2500) the same; two rigs
+in a folder, each with its faces, the same with Blender's copies of each action on the other rig left out; and a face
+key moved in Blender came back as a `NumberPose` of its new value.
 
 #### What was run, and what wasn't
 
@@ -1924,6 +1979,7 @@ and 1.
 | a union's operands (not built) | the operand nodes | native where any reads back other than its stored instance (place or `Size` past the noise, any other property or its look at all), and the union flagged for re-solving; generic otherwise |
 | clothing's template | the image on its material | see Assets and ids, In; the faces' slots mean nothing |
 | a `KeyframeSequence`'s keyframes | the take | the stored sequence where the take still plays it, the take otherwise |
+| a `KeyframeSequence`'s face values (`NumberPose`s) | the take's face control bones' moves along X | with the keyframes: the stored sequence where the take still plays its face too, the take otherwise |
 | `Loop`, `Priority` of a `KeyframeSequence` | `roblox_looped`, `roblox_priority` on the armature | the `KeyframeSequence` empty's |
 | everything else | none | generic |
 
@@ -1938,8 +1994,10 @@ Each is a warning unless it says otherwise, and the converter carries on.
   `TrussPart` or card is ignored; a changed hash is warned of.
 - **A skinned vertex of more than four bones**, and a skinned mesh's FACS data once its mesh is edited.
 - **An edited animation.** It is fitted again, and its `Keyframe`s' and `Pose`s' attributes are lost.
-- **A `KeyframeSequence` that can't be a take** (no bone, a weight other than 0 and 1, a `NumberPose` until slice 9):
-  generic empties, which Blender can't play.
+- **A `KeyframeSequence` that can't be a take** (no bone, a weight other than 0 and 1, a `NumberPose` outside a
+  `FaceControls` Folder under a pose or of a name that is no FACS control): generic empties, which Blender can't play.
+- **A face value moved in Blender other than along its control bone's X**, or past 0 or 1: the rest of the move is
+  left out, and the value held between 0 and 1 (see The face, As built (slice 9)).
 - **A Ref to a node deleted in Blender, or outside the tree.** Left empty and reported.
 - **A node moved in Blender that has `roblox_parent`.** The instance stays where `roblox_parent` says; delete
   `roblox_parent` to move it.
@@ -1947,8 +2005,8 @@ Each is a warning unless it says otherwise, and the converter carries on.
   to keep the id, the original loses them instead, and Refs go to the copy; the warning names both.
 - **An integer past 32 bits** (`Int64`, `SecurityCapabilities`) is text in Blender, not a number.
 - **A `Tags` of one empty tag** is the empty string, and comes back as no tags.
-- **Classes Blender could show that aren't native yet**: lights, cameras, layered clothing's cages, a dynamic head's
-  face and curve animations are planned (see Planned forms). GUIs stay generic empties, as does every class
+- **Classes Blender could show that aren't native yet**: a dynamic head's face rig (`FaceControls`) and curve
+  animations (`CurveAnimation`) are planned (see Planned forms). GUIs stay generic empties, as does every class
   [`classes.md`](classes.md) lists as generic only.
 - **A string edited in Blender**: Blender's custom property panel edits a string on one line, so a script's `Source` is
   carried but not edited there (not tried).
@@ -2117,10 +2175,11 @@ The design is built in slices, each one useful alone and tested before the next.
    its URI. omni-forge's
    57 clips convert to byte-identical `KeyframeSequence`s and its `watch.fbx` gives a byte-identical `.rbxm` and
    `.mesh` files, `to-model` and `import`.
-9. **The face and curve animations.** Planned, last, after slice 6's skins: `FaceControls` with the head's FACS data as
-   face bones and a pose a frame as Roblox's head importer reads them, `NumberPose` as shape keys for face animation,
-   and `CurveAnimation` with its curves (see the open question on Blender's shape keys and takes). Needs the mesh file's
-   FACS chunk and `FloatCurve`'s `ValuesAndTimes` decoded.
+9. **The face and curve animations.** Face animation built: `NumberPose` as control bones in the sequence's take (see
+   The face, As built (slice 9)). Not built: `FaceControls` with the head's FACS data as face bones and a pose a frame
+   as Roblox's head importer reads them, shape keys showing a face, and `CurveAnimation` with its curves. They need the
+   mesh file's FACS chunk and `FloatCurve`'s `ValuesAndTimes` decoded. Tested in `src/face_tests.rs`, and through
+   Blender (ignored).
 
 Unions are built off the list: shown, and made `MeshPart`s with the export option (see Unions, As built); their
 operands aren't.
@@ -2170,8 +2229,8 @@ To check when built:
 - **Face animation against several takes.** Measured (run): with `bake_anim_use_all_actions` on, Blender's default, which
   Animations relies on for several takes in a file, **no shape key animation is exported**; it is written only with the
   option off, as one take of the scene, and animated shape key values come back baked at every frame and shifted one
-  frame. The face slice has to pick: a face clip goes through its own export with the option off, or its channels
-  are baked some other way, or the file holds one take.
+  frame. Slice 9 picked control bones (see The face, As built (slice 9)); shape keys showing a face, once the FACS
+  chunk is decoded, would be display only, driven by nothing Blender writes.
 - **Studio checks the forms need.** A light's place in a part or an attachment, `CylinderMesh`'s axis (Y,
   inferred), `SpecialMesh`'s `Scale` for its primitive types and the shapes of `Head`, `Prism`, `Pyramid`, `ParallelRamp` and
   `RightAngleRamp`, which direction a `Beam`'s `CurveSize1` bends and how long a `Trail` is, whether `CharacterMesh`'s

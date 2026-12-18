@@ -695,10 +695,11 @@ pub fn nodes_with_assets(
             wrap_scalings.insert(index, cages::scaling(scale));
         }
     }
+    let face_bones = takes::add_face_bones(&mut layout, &chosen, &index_of);
     let layout = layout;
     let skin_of: HashMap<usize, &native::SkinLayout> =
         layout.skins.iter().map(|skin| (skin.part, skin)).collect();
-    let take_list = takes::place(dom, &chosen, &walked, &layout);
+    let take_list = takes::place(dom, &chosen, &walked, &layout, &face_bones);
     let take_of: HashMap<usize, &takes::Take> =
         take_list.iter().map(|take| (take.node, take)).collect();
     let all = layout.nodes.len();
@@ -1263,6 +1264,12 @@ pub fn nodes_with_assets(
             }
         } else {
             customs.push((CLASS.to_owned(), Custom::Text(String::new())));
+            if let Some(control) = face_bones.control_of.get(&node) {
+                customs.push((
+                    takes::FACE_CONTROL.to_owned(),
+                    Custom::Text(control.clone()),
+                ));
+            }
             if let (native::Kind::Cage(cage), Some(written)) =
                 (&layout_node.kind, cage_meshes.remove(&node))
             {
@@ -1556,6 +1563,41 @@ pub fn nodes_with_assets(
             let rest = &locals[bone];
             let rest_values = [rest.position, math::euler_xyz(&rest.rotation, None)];
             let channels = export::take_channels(&framed, pose, rest, rate, last);
+            export::write_curves(
+                &mut export::Curves {
+                    rate,
+                    layer,
+                    curve_nodes: &mut curve_nodes,
+                    curves: &mut curves,
+                    connections: &mut connections,
+                },
+                fbx_ids[bone],
+                &rest_values,
+                &channels,
+                &mut new_id,
+            );
+        }
+        // A face control bone moves along its X by the control's value,
+        // from its rest, which frame 0 holds.
+        for &(face, bone) in &take.faces {
+            let rest = &locals[bone];
+            let rest_values = [rest.position, math::euler_xyz(&rest.rotation, None)];
+            let translations = (0..=last)
+                .map(|frame| {
+                    let value = if frame == 0 {
+                        0.0
+                    } else {
+                        framed
+                            .face_sample(face, (frame - 1) as f64 / f64::from(rate))
+                            .unwrap_or(0.0)
+                    };
+                    math::add(
+                        &rest.position,
+                        &math::mul_vec(&rest.rotation, &[value, 0.0, 0.0]),
+                    )
+                })
+                .collect();
+            let channels = [translations, vec![rest_values[1]; last + 1]];
             export::write_curves(
                 &mut export::Curves {
                     rate,

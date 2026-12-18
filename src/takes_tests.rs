@@ -15,7 +15,7 @@ use rbx_dom_weak::{
 };
 use std::collections::BTreeMap;
 
-fn turned_x(radians: f32) -> CFrame {
+pub(super) fn turned_x(radians: f32) -> CFrame {
     let (sine, cosine) = radians.sin_cos();
     CFrame::new(
         Vector3::new(0.0, 0.0, 0.0),
@@ -27,7 +27,7 @@ fn turned_x(radians: f32) -> CFrame {
     )
 }
 
-fn pose(name: &str, cframe: CFrame, weight: f32) -> InstanceBuilder {
+pub(super) fn pose(name: &str, cframe: CFrame, weight: f32) -> InstanceBuilder {
     InstanceBuilder::new("Pose")
         .with_name(name)
         .with_property("CFrame", cframe)
@@ -38,7 +38,7 @@ fn pose(name: &str, cframe: CFrame, weight: f32) -> InstanceBuilder {
 
 /// A sequence on the R15's torso: at each time, the waist and the root
 /// turned about X by the two angles.
-fn sequence(name: &str, keys: &[(f32, f32, f32)]) -> InstanceBuilder {
+pub(super) fn sequence(name: &str, keys: &[(f32, f32, f32)]) -> InstanceBuilder {
     sequence_with(name, keys, &|_, keyframe, root| keyframe.with_child(root))
 }
 
@@ -87,7 +87,7 @@ const WAVE: [(f32, f32, f32); 4] = [
 
 /// The R15 with the sequences under it, as a file gives it: read twice, as
 /// `rbx_binary` gives an instance with no `UniqueId` one when it writes it.
-fn rig(sequences: Vec<InstanceBuilder>) -> (WeakDom, Ref) {
+pub(super) fn rig(sequences: Vec<InstanceBuilder>) -> (WeakDom, Ref) {
     let mut dom = model::read(include_bytes!("../rigs/R15.rbxmx")).unwrap();
     let model = dom.root().children()[0];
     for sequence in sequences {
@@ -119,7 +119,7 @@ fn marked(name: &str) -> InstanceBuilder {
     })
 }
 
-fn sequence_named(dom: &WeakDom, root: Ref, name: &str) -> Vec<Ref> {
+pub(super) fn sequence_named(dom: &WeakDom, root: Ref, name: &str) -> Vec<Ref> {
     dom.get_by_ref(root)
         .unwrap()
         .children()
@@ -133,20 +133,20 @@ fn sequence_named(dom: &WeakDom, root: Ref, name: &str) -> Vec<Ref> {
 }
 
 /// The file's nodes for the tree, edited.
-fn edited(dom: &WeakDom, root: Ref, edit: impl FnOnce(&mut Vec<Node>)) -> super::Tree {
+pub(super) fn edited(dom: &WeakDom, root: Ref, edit: impl FnOnce(&mut Vec<Node>)) -> super::Tree {
     let mut nodes = generic::nodes(dom, &[root], bundled()).unwrap();
     edit(&mut nodes);
     fbx_to_tree(&writer::write(&nodes), &BTreeMap::new(), "unused").unwrap()
 }
 
-fn objects(nodes: &mut [Node]) -> &mut Node {
+pub(super) fn objects(nodes: &mut [Node]) -> &mut Node {
     nodes
         .iter_mut()
         .find(|node| node.name == "Objects")
         .unwrap()
 }
 
-fn stack_name(node: &Node) -> String {
+pub(super) fn stack_name(node: &Node) -> String {
     match &node.props[1] {
         Value::String(bytes) => {
             String::from_utf8_lossy(bytes.split(|&byte| byte == 0).next().unwrap()).into_owned()
@@ -155,7 +155,7 @@ fn stack_name(node: &Node) -> String {
     }
 }
 
-fn take_names(fbx: &[u8]) -> Vec<String> {
+pub(super) fn take_names(fbx: &[u8]) -> Vec<String> {
     let nodes = reader::read(fbx).unwrap();
     let objects = nodes.iter().find(|node| node.name == "Objects").unwrap();
     let mut names: Vec<String> = objects
@@ -185,7 +185,7 @@ fn move_keys(nodes: &mut [Node], take: &str, by: f32) {
 
 /// Moves the key `at` gives of each curve of the take, of its count of
 /// keys, by `by`.
-fn move_key(nodes: &mut [Node], take: &str, at: &dyn Fn(usize) -> usize, by: f32) {
+pub(super) fn move_key(nodes: &mut [Node], take: &str, at: &dyn Fn(usize) -> usize, by: f32) {
     let curves: Vec<i64> = curves_of(nodes, take)
         .into_iter()
         .flat_map(|animated| animated.curves.into_iter().map(|(_, curve)| curve))
@@ -211,9 +211,9 @@ pub(super) struct Animated {
     /// The model it animates, by id.
     pub(super) model: i64,
     /// The property it animates, as `Lcl Rotation`.
-    property: String,
+    pub(super) property: String,
     /// Its curves, by id, with the axis each is on.
-    curves: Vec<(usize, i64)>,
+    pub(super) curves: Vec<(usize, i64)>,
 }
 
 /// Each curve node of the take.
@@ -286,7 +286,7 @@ pub(super) fn curves_of(nodes: &[Node], take: &str) -> Vec<Animated> {
 /// Sets the static `Lcl` values of each bone the take moves to its curves'
 /// values at their key `key`, as Blender writes them with the scene on a
 /// frame of the take's.
-fn pose_at_key(nodes: &mut [Node], take: &str, key: usize) {
+pub(super) fn pose_at_key(nodes: &mut [Node], take: &str, key: usize) {
     let animated = curves_of(nodes, take);
     let value_of = |nodes: &[Node], curve: i64| -> f64 {
         let node = nodes
@@ -332,7 +332,7 @@ fn pose_at_key(nodes: &mut [Node], take: &str, key: usize) {
     assert!(posed > 0, "the take {take} moves no bone");
 }
 
-fn assert_same(expected: &WeakDom, root: Ref, tree: &super::Tree) {
+pub(super) fn assert_same(expected: &WeakDom, root: Ref, tree: &super::Tree) {
     let found = differences(expected, root, tree.dom(), tree.roots()[0]);
     assert!(found.is_empty(), "{}", found.join("\n"));
     let compared = compare_models(expected, root, tree.dom(), tree.roots()[0]);
@@ -363,14 +363,14 @@ fn pair() -> (WeakDom, Ref) {
     super::parts_tests::as_read(&dom, folder)
 }
 
-fn object_id(node: &Node) -> i64 {
+pub(super) fn object_id(node: &Node) -> i64 {
     match node.props[0] {
         Value::I64(id) => id,
         _ => panic!("an object has an id"),
     }
 }
 
-fn connections(nodes: &mut [Node]) -> &mut Node {
+pub(super) fn connections(nodes: &mut [Node]) -> &mut Node {
     nodes
         .iter_mut()
         .find(|node| node.name == "Connections")
@@ -380,7 +380,7 @@ fn connections(nodes: &mut [Node]) -> &mut Node {
 /// What Blender's exporter writes of the take's action on the armature
 /// `onto`: a copy of the take named `name`, on the bones of `onto` of the
 /// names of those it moves.
-fn copy_take(nodes: &mut [Node], take: &str, onto: &str, name: &str) {
+pub(super) fn copy_take(nodes: &mut [Node], take: &str, onto: &str, name: &str) {
     let links: Vec<(i64, i64, Option<Vec<u8>>)> = connections(nodes)
         .children
         .iter()
@@ -496,7 +496,7 @@ fn copy_take(nodes: &mut [Node], take: &str, onto: &str, name: &str) {
 /// (`fbx_utils.py`'s `simplify`): a key is kept where it differs enough from
 /// a key beside it, or from the last key kept, and the first and the last
 /// are kept as `bake_anim_force_startend_keying` keeps them.
-fn simplify(nodes: &mut [Node]) {
+pub(super) fn simplify(nodes: &mut [Node]) {
     let is_different = |a: f32, b: f32| {
         let (a, b) = (f64::from(a), f64::from(b));
         (a - b).abs() > 0.001 * (a.abs() + b.abs()).max(0.1)
@@ -933,7 +933,7 @@ pub(super) fn through_blender_takes(fbx: &[u8], edit: &str) -> Vec<u8> {
 
 /// The FBX after a trip through Blender that runs `edit` and exports at the
 /// `bake_anim_simplify_factor` `simplify`.
-fn through_blender_simplified(fbx: &[u8], edit: &str, simplify: &str) -> Vec<u8> {
+pub(super) fn through_blender_simplified(fbx: &[u8], edit: &str, simplify: &str) -> Vec<u8> {
     let folder = tempfile::tempdir().unwrap();
     let script = folder.path().join("takes.py");
     let source = folder.path().join("tree.fbx");
@@ -950,7 +950,7 @@ fn through_blender_simplified(fbx: &[u8], edit: &str, simplify: &str) -> Vec<u8>
     std::fs::read(destination).unwrap()
 }
 
-fn run_blender(script: &std::path::Path, arguments: &[&std::path::Path]) -> String {
+pub(super) fn run_blender(script: &std::path::Path, arguments: &[&std::path::Path]) -> String {
     let output = std::process::Command::new(super::tree_tests::blender())
         .args([
             "--background",

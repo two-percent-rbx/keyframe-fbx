@@ -19,6 +19,7 @@ use super::{
     writer::{self, Node, Value},
 };
 use anyhow::bail;
+use log::warn;
 
 /// The armature object's transform as Blender writes it: a quarter turn back
 /// about X and centimetres, which Blender's importer undoes.
@@ -37,6 +38,17 @@ pub fn export(sequence: &Sequence, skeleton: &Skeleton) -> anyhow::Result<Vec<u8
                 .map(|parent| skeleton.bones[parent].name.clone()),
         )
     })?;
+    if checked.keyed.is_empty() {
+        bail!(
+            "no pose takes a bone off its rest, so the FBX would have no curve, and the converter \
+             takes a clip's length from its curves; a clip's face values aren't written"
+        );
+    }
+    if !checked.faces.is_empty() {
+        warn!(
+            "The clip's face values (its NumberPoses) aren't written; only a tree's takes carry them"
+        );
+    }
     let rate = checked.rate;
     let held: Vec<&str> = checked
         .held
@@ -105,13 +117,15 @@ pub(super) struct Checked {
     pub keyed: Vec<usize>,
     /// The joints held at rest, listed in `roblox_held`.
     pub held: Vec<usize>,
+    /// The face controls that are ever off neutral, which are keyed.
+    pub faces: Vec<usize>,
 }
 
 /// Whether an FBX can carry `sequence` on the bones `bone` knows, which
 /// gives a bone's parent bone's name by its name, or `None` for no bone of
 /// that name. The error says why not: a pose of no bone or under the wrong
 /// pose, no frame rate, a late jump, a weight other than 0 and 1, or no pose
-/// that leaves rest.
+/// or face control that leaves rest.
 pub(super) fn check(
     sequence: &Sequence,
     bone: &dyn Fn(&str) -> Option<Option<String>>,
@@ -140,13 +154,24 @@ pub(super) fn check(
             (time * 100_000.0).round() / 100_000.0
         );
     }
+    if let Some((face, time)) = sequence.face_late_jump() {
+        bail!(
+            "the face control {} is neutral until its first key at {}s and jumps to it, which \
+             frames can't carry",
+            sequence.faces[face].name,
+            (time * 100_000.0).round() / 100_000.0
+        );
+    }
     if let Some(problem) = sequence.weight_problem() {
         bail!(problem);
     }
     let keyed: Vec<usize> = (0..sequence.names.len())
         .filter(|&pose| sequence.leaves_rest(pose))
         .collect();
-    if keyed.is_empty() {
+    let faces: Vec<usize> = (0..sequence.faces.len())
+        .filter(|&face| sequence.face_leaves_rest(face))
+        .collect();
+    if keyed.is_empty() && faces.is_empty() {
         bail!(
             "no pose takes a bone off its rest, so the FBX would have no curve, and the converter \
              takes a clip's length from its curves"
@@ -156,6 +181,7 @@ pub(super) fn check(
         rate,
         keyed,
         held: sequence.held_joints(),
+        faces,
     })
 }
 

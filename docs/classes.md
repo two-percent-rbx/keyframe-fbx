@@ -23,8 +23,8 @@ class is decided here.
 
 **Native form.**
 
-- **native, built**: code gives it a form today (slices 1 to 8 and the audit's fixes, see mapping.md, Slices).
-- **native, planned (slice N)**: mapping.md designs a form (Cards, Clothing, Animations, Skinned meshes, Planned forms)
+- **native, built**: code gives it a form today (slices 1 to 9 and the audit's fixes, see mapping.md, Slices).
+- **native, planned (slice N, or what it waits on)**: mapping.md designs a form (Cards, Clothing, Animations, Skinned meshes, Planned forms)
   and slice N builds it. Until then the class is a generic empty, apart from a part, whose mesh and place are native.
 - **generic only**: no FBX form, or none worth editing in Blender. The class is a node with all its properties as
   custom properties, an empty at its parent's place, as `Humanoid` is. A class that is an empty either way and that
@@ -32,8 +32,8 @@ class is decided here.
 
 | Native form | Classes |
 |---|---|
-| built | 69 |
-| planned | 8 |
+| built | 70 |
+| planned | 7 |
 | generic only | 271 |
 
 ## Every creatable class
@@ -115,15 +115,15 @@ class is decided here.
 
 ### Animation
 
-22 classes: 4 built, 7 planned, 11 generic only.
+22 classes: 5 built, 6 planned, 11 generic only.
 
 | Class | Native form | Why |
 |---|---|---|
 | `KeyframeSequence` | native, built | an animation take, plus an empty holding the stored sequence |
 | `Keyframe`, `KeyframeMarker`, `Pose` | native, built | inside its `KeyframeSequence`'s take and stored sequence, not a node |
-| `EulerRotationCurve`, `FloatCurve`, `MarkerCurve`, `RotationCurve`, `Vector3Curve` | native, planned (slice 9) | a curve of a `CurveAnimation`: inside its take, not a node |
-| `NumberPose` | native, planned (slice 9) | a face (FACS) channel: a blend shape channel's `DeformPercent` curve on the head |
-| `CurveAnimation` | native, planned (slice 9) | the Animation Editor's curve clip: a take as a `KeyframeSequence`'s, the stored clip kept for an unedited round trip |
+| `NumberPose` | native, built | a face (FACS) control's value in a `KeyframeSequence`: in a `FaceControls` Folder under a pose, its control bone's move along X in the sequence's take (slice 9); anywhere else, its sequence is generic |
+| `EulerRotationCurve`, `FloatCurve`, `MarkerCurve`, `RotationCurve`, `Vector3Curve` | native, planned (once `ValuesAndTimes` is decoded) | a curve of a `CurveAnimation`: inside its take, not a node; generic until then (mapping.md, Curve animations) |
+| `CurveAnimation` | native, planned (once `ValuesAndTimes` is decoded) | the Animation Editor's curve clip: a take as a `KeyframeSequence`'s, the stored clip kept for an unedited round trip; generic until then |
 | `Animation` | generic only | an asset id (owner's decision: an Animation keeps its id) |
 | `CompositeValueCurve`, `ValueCurve` | generic only | curve of a non-transform value: Blender's FBX carries no animated custom property |
 | `AnimationRigData` | generic only | opaque binary rig data |
@@ -151,7 +151,7 @@ class is decided here.
 | `WrapTarget` | native, built | on a part, a body's outer cage (`CageMeshContent`) as a mesh, `<part>_OuterCage`, at `CageOrigin`; elsewhere, a generic empty |
 | `WrapDeformer` | native, built | on a part, its cage (`CageMeshContent`) as a mesh, `<part>_Cage`, at `CageOrigin`; elsewhere, a generic empty |
 | `WrapLayer` | native, built | on a part, layered clothing's inner and outer cages as meshes, `<part>_InnerCage` and `<part>_OuterCage`, at `ReferenceOrigin` and `CageOrigin`; elsewhere, a generic empty |
-| `FaceControls` | native, planned (slice 9) | marks a dynamic head; the face rig (face bones and a pose a frame) is made from the head mesh's FACS data; the instance's own blob stays generic |
+| `FaceControls` | native, planned (the face rig, after slice 9) | marks a dynamic head; the face rig (face bones and a pose a frame) is made from the head mesh's FACS data; the instance's own blob stays generic. Until then a generic empty, and the head's FACS data kept while its mesh is unchanged (slice 6) |
 | `BodyColors` | generic only | Roblox sets the body parts' Color from it on load, and Studio has already done so in a saved file; the looks show the parts' Color |
 | `WrapTextureTransfer` | generic only | a texture-transfer setting for cages (`ReferenceCageMeshContent`, UV bounds): generic until its use is known |
 | `AccessoryDescription`, `BodyPartDescription`, `HumanoidDescription`, `MakeupDescription` | generic only | avatar description data, applied by Roblox at runtime |

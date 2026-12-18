@@ -83,6 +83,33 @@ pub struct Pose {
 
 pub const REST: (Vec3, Quat) = ([0.0; 3], math::NO_TURN);
 
+/// The name of the `Folder` under a pose that holds its face's values, as
+/// Roblox's Animation Editor names it, and of the bone that stands for it.
+pub const FACE_CONTROLS: &str = "FaceControls";
+
+/// A face control's value in a keyframe: a `NumberPose` in the
+/// `FaceControls` Folder under a pose.
+#[derive(Debug, Clone, Copy)]
+pub struct FaceKey {
+    pub value: f64,
+    pub weight: f64,
+    pub style: u32,
+    pub direction: u32,
+}
+
+/// A face control a sequence keys, a FACS control such as `JawDrop`: its
+/// value, 0 neutral and 1 the whole pose, in each keyframe that has it.
+#[derive(Debug, Clone)]
+pub struct Face {
+    /// The pose whose `FaceControls` Folder holds it.
+    pub pose: usize,
+    pub name: String,
+    /// Its entry in each keyframe, `None` where it has none.
+    pub entries: Vec<Option<FaceKey>>,
+    /// Its keys: the keyframes where it has weight.
+    pub keys: Vec<usize>,
+}
+
 #[derive(Debug, Clone)]
 pub struct Sequence {
     pub name: String,
@@ -103,6 +130,8 @@ pub struct Sequence {
     /// When Roblox plays each keyframe: at its time, or on the nlerp path at
     /// its place among even gaps.
     pub play_times: Vec<f64>,
+    /// The face controls it keys, in the order the file first has them.
+    pub faces: Vec<Face>,
 }
 
 /// A pose as the file holds it, its rotation the matrix's rows: how Roblox
@@ -215,6 +244,25 @@ impl Sequence {
                 }
             }
         }
+        for face in &self.faces {
+            for pair in face.keys.windows(2) {
+                let (first, last) = (pair[0], pair[1]);
+                let (from, to) = (face.entries[first].unwrap(), face.entries[last].unwrap());
+                if from.style != CUBIC {
+                    continue;
+                }
+                let span = frames[last] - frames[first];
+                let is_in_out = from.direction == IN_OUT;
+                let (needed, noise) = if is_in_out {
+                    (EASED_IN_OUT_SPAN, EASED_IN_OUT_MOVE_NOISE)
+                } else {
+                    (EASED_SPAN, EASED_MOVE_NOISE)
+                };
+                if span < needed && (to.value - from.value).abs() > noise * NOISE_STUDS {
+                    return Some((face.pose, first, last, span, needed));
+                }
+            }
+        }
         None
     }
 
@@ -258,6 +306,54 @@ impl Sequence {
         })
     }
 
+    /// The first face control an FBX can't carry, and the time of its first
+    /// key: one that is neutral until a key after the start and jumps to it.
+    pub fn face_late_jump(&self) -> Option<(usize, f64)> {
+        (0..self.faces.len()).find_map(|face| {
+            if !self.face_leaves_rest(face) {
+                return None;
+            }
+            let first = self.faces[face].keys[0];
+            let time = self.play_times[first];
+            (time > KEY_TIME_TOLERANCE
+                && !is_face_at_rest(self.faces[face].entries[first].unwrap().value))
+            .then_some((face, time))
+        })
+    }
+
+    /// Whether a face control with weight is ever off neutral.
+    pub fn face_leaves_rest(&self, face: usize) -> bool {
+        let face = &self.faces[face];
+        face.keys
+            .iter()
+            .any(|&index| !is_face_at_rest(face.entries[index].unwrap().value))
+    }
+
+    /// A face control's value at `time`, as a pose's translation is played:
+    /// neutral before its first key, its last after it, and eased between.
+    /// `None` if no key drives it.
+    pub fn face_sample(&self, face: usize, time: f64) -> Option<f64> {
+        let face = &self.faces[face];
+        let times = &self.play_times;
+        let (&first_key, &last_key) = (face.keys.first()?, face.keys.last()?);
+        if time < times[first_key] {
+            return Some(0.0);
+        }
+        if time >= times[last_key] {
+            return Some(face.entries[last_key].unwrap().value);
+        }
+        let pair = face
+            .keys
+            .windows(2)
+            .find(|pair| time < times[pair[1]])
+            .unwrap();
+        let (start, end) = (times[pair[0]], times[pair[1]]);
+        let from = face.entries[pair[0]].unwrap();
+        let to = face.entries[pair[1]].unwrap();
+        let alpha = ease(from.style, from.direction, (time - start) / (end - start));
+        Some(from.value + (to.value - from.value) * alpha)
+    }
+
     /// The joints a pose with weight drives that never leave rest, which hold
     /// lower-priority animations off. A root pose has no joint, so it's never
     /// one.
@@ -291,6 +387,17 @@ impl Sequence {
                         })
                     })
             })
+            .chain(self.faces.iter().flat_map(|face| {
+                face.entries
+                    .iter()
+                    .enumerate()
+                    .filter_map(move |(index, entry)| {
+                        let weight = entry.as_ref()?.weight;
+                        (weight != 0.0 && weight != 1.0).then(|| {
+                            format!("{} at {}s: {weight}", face.name, round5(self.times[index]))
+                        })
+                    })
+            }))
             .collect();
         if found.is_empty() {
             return None;
@@ -345,6 +452,12 @@ fn round5(value: f64) -> f64 {
 
 pub fn is_near(a: (&Vec3, &Quat), b: (&Vec3, &Quat), radians: f64, studs: f64) -> bool {
     math::angle_between(a.1, b.1) <= radians && math::length(&math::sub(a.0, b.0)) <= studs
+}
+
+/// Whether a face control's value is neutral, within twice the converter's
+/// noise as a pose's translation is.
+pub fn is_face_at_rest(value: f64) -> bool {
+    value.abs() <= REST_STUDS
 }
 
 pub fn is_at_rest(pose: &Pose) -> bool {
@@ -408,14 +521,22 @@ pub fn read(data: &[u8]) -> anyhow::Result<Sequence> {
 pub fn from_instance(dom: &WeakDom, sequence: &Instance) -> anyhow::Result<Sequence> {
     let mut names: Vec<String> = Vec::new();
     let mut parents: Vec<Option<usize>> = Vec::new();
-    let mut keyframes: Vec<(f64, BTreeMap<usize, RawPose>)> = Vec::new();
+    let mut face_names: Vec<(usize, String)> = Vec::new();
+    let mut keyframes: Vec<(f64, KeyframeEntries)> = Vec::new();
     for keyframe in children(dom, sequence).filter(|child| child.class == "Keyframe") {
         let time = f64::from(model::number(keyframe, "Time")? as f32);
-        let mut poses = BTreeMap::new();
+        let mut read = ReadPoses {
+            names: &mut names,
+            parents: &mut parents,
+            face_names: &mut face_names,
+            poses: BTreeMap::new(),
+            faces: BTreeMap::new(),
+        };
         for pose in children(dom, keyframe) {
-            read_pose(dom, pose, None, &mut names, &mut parents, &mut poses)?;
+            read_pose(dom, pose, None, &mut read)?;
         }
-        keyframes.push((time, poses));
+        let (poses, faces) = (read.poses, read.faces);
+        keyframes.push((time, (poses, faces)));
     }
     if keyframes.is_empty() {
         bail!("The KeyframeSequence has no Keyframe");
@@ -425,15 +546,47 @@ pub fn from_instance(dom: &WeakDom, sequence: &Instance) -> anyhow::Result<Seque
     let priority = model::enum_value(sequence, "Priority")?;
     let priority = Priority::from_value(priority.into())
         .with_context(|| format!("Priority {priority} is not an AnimationPriority"))?;
-    let times: Vec<f64> = keyframes.iter().map(|(time, _)| *time).collect();
+    let times: Vec<f64> = keyframes.iter().map(|(time, ..)| *time).collect();
     let raw: Vec<Vec<Option<&RawPose>>> = (0..names.len())
         .map(|pose| {
             keyframes
                 .iter()
-                .map(|(_, poses)| poses.get(&pose))
+                .map(|(_, (poses, _))| poses.get(&pose))
                 .collect()
         })
         .collect();
+    let faces: Vec<Face> = face_names
+        .into_iter()
+        .enumerate()
+        .map(|(face, (pose, name))| {
+            let entries: Vec<Option<FaceKey>> = keyframes
+                .iter()
+                .map(|(_, (_, faces))| faces.get(&face).copied())
+                .collect();
+            let keys = (0..entries.len())
+                .filter(|&index| entries[index].is_some_and(|entry| entry.weight > 0.0))
+                .collect();
+            Face {
+                pose,
+                name,
+                entries,
+                keys,
+            }
+        })
+        .collect();
+    if let Some((face, entry)) = faces.iter().find_map(|face| {
+        face.entries
+            .iter()
+            .flatten()
+            .find(|entry| !EASING_STYLES.contains(&entry.style))
+            .map(|entry| (face, entry))
+    }) {
+        bail!(
+            "{} has EasingStyle {}, which isn't supported",
+            face.name,
+            entry.style
+        );
+    }
     for (pose, entries) in raw.iter().enumerate() {
         if let Some(entry) = entries
             .iter()
@@ -501,6 +654,7 @@ pub fn from_instance(dom: &WeakDom, sequence: &Instance) -> anyhow::Result<Seque
         keys,
         is_nlerp,
         play_times,
+        faces,
     })
 }
 
@@ -511,17 +665,30 @@ fn children<'a>(dom: &'a WeakDom, instance: &'a Instance) -> impl Iterator<Item 
         .filter_map(|&referent: &Ref| dom.get_by_ref(referent))
 }
 
+/// A keyframe's poses and face controls, by index.
+type KeyframeEntries = (BTreeMap<usize, RawPose>, BTreeMap<usize, FaceKey>);
+
+/// What the poses of a keyframe are read into: the sequence's pose and face
+/// names, and the keyframe's entries.
+struct ReadPoses<'a> {
+    names: &'a mut Vec<String>,
+    parents: &'a mut Vec<Option<usize>>,
+    /// Each face control's pose and name.
+    face_names: &'a mut Vec<(usize, String)>,
+    poses: BTreeMap<usize, RawPose>,
+    faces: BTreeMap<usize, FaceKey>,
+}
+
 fn read_pose(
     dom: &WeakDom,
     instance: &Instance,
     parent: Option<usize>,
-    names: &mut Vec<String>,
-    parents: &mut Vec<Option<usize>>,
-    poses: &mut BTreeMap<usize, RawPose>,
+    read: &mut ReadPoses,
 ) -> anyhow::Result<()> {
     if instance.class != "Pose" {
         return Ok(());
     }
+    let ReadPoses { names, parents, .. } = read;
     let index = match names.iter().position(|name| *name == instance.name) {
         Some(index) => {
             if parents[index] != parent {
@@ -536,7 +703,7 @@ fn read_pose(
         }
     };
     let frame = model::frame(instance, "CFrame")?;
-    poses.insert(
+    read.poses.insert(
         index,
         RawPose {
             translation: frame.position,
@@ -547,7 +714,32 @@ fn read_pose(
         },
     );
     for child in children(dom, instance) {
-        read_pose(dom, child, Some(index), names, parents, poses)?;
+        if child.class == "Folder" && child.name == FACE_CONTROLS {
+            for number in children(dom, child).filter(|number| number.class == "NumberPose") {
+                let key = (index, number.name.clone());
+                let face = match read.face_names.iter().position(|found| *found == key) {
+                    Some(face) => face,
+                    None => {
+                        read.face_names.push(key);
+                        read.face_names.len() - 1
+                    }
+                };
+                let entry = FaceKey {
+                    value: model::number(number, "Value")?,
+                    weight: model::number(number, "Weight")?,
+                    style: model::enum_value(number, "EasingStyle")?,
+                    direction: model::enum_value(number, "EasingDirection")?,
+                };
+                if read.faces.insert(face, entry).is_some() {
+                    bail!(
+                        "{}'s {FACE_CONTROLS} has more than one {} in a keyframe",
+                        instance.name,
+                        number.name
+                    );
+                }
+            }
+        }
+        read_pose(dom, child, Some(index), read)?;
     }
     Ok(())
 }
