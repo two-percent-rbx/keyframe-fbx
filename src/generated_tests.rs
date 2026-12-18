@@ -388,7 +388,7 @@ fn a_round_part_scaled_the_same_on_each_round_side_has_no_warning() {
     for (found, expected) in ball.iter().zip([3.0, 3.0, 3.0]) {
         assert!((found - expected).abs() < 1e-3, "{ball:?}");
     }
-    assert!(warnings_about("Ball's sides it is round across").is_empty());
+    assert!(warnings_about("Marble's sides it is round across").is_empty());
 }
 
 #[test]
