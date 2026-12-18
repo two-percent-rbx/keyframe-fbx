@@ -1246,8 +1246,11 @@ or for a `WrapDeformer`, which Roblox's importer doesn't name, `<part>_Cage`; `<
   part scaled in Blender and a `Size` changed are one: the cage's file comes back unchanged and its origin exact,
   uniformly or along one axis with a turned origin (which Blender then shears in the world), and the part's new
   `Size` is its own edit, by the rules of Conflicts. A point moved in the world comes back moved by that distance over
-  the scale; a cage scaled itself in Blender is a new file. A scale given to the wrap's empty itself is dropped with
-  no warning, as it can't be told from a part's.
+  the scale; a cage scaled itself in Blender is a new file. A scale given to the wrap's empty itself is dropped,
+  with a warning: the wrap's world scale isn't its part's `Size` against `InitialSize` as they come back (which hold a
+  scale of the part in Blender), or for a part with no `InitialSize` the part's own scale in Blender. A wrap with
+  children, written unscaled, and a part whose mesh is a new file, whose `InitialSize` is the new mesh's, aren't
+  checked.
 - **A part with no `InitialSize`** (run): a `Part`, whose cages are written unscaled. Scaled in Blender, its cages
   scale with it and come back unchanged, as above, but its `Size` can't carry that scale to Roblox or the next export,
   which draws the cages at their files' size on the larger part; it warns. Storing the `Size` written wouldn't help:
@@ -1274,8 +1277,8 @@ or for a `WrapDeformer`, which Roblox's importer doesn't name, `<part>_Cage`; `<
   the older `CageMeshId` or `ReferenceMeshId`, where a file holds one, is left empty with it.
 - **Edits that are dropped warn**: a cage with no wrap above it, a cage of a property its wrap's class hasn't, a second
   cage of one property (each left out), a cage the FBX held that has no mesh any more (its property comes back
-  empty, with no file), and a part with no `InitialSize` scaled in Blender (above). A scale of the wrap's empty itself
-  is dropped with none.
+  empty, with no file), a part with no `InitialSize` scaled in Blender, and a scale of the wrap's empty itself
+  (above).
 
 **Generic, as designed**: `ImportOrigin`, `BindOffset`, `Order`, `Puffiness`, `ShrinkFactor`, `AutoSkin`, `Enabled`,
 `Stiffness` and the HSR and temporary ids. `WrapTextureTransfer` stays generic only. A wrap whose parent isn't a part
@@ -2028,7 +2031,8 @@ The design is built in slices, each one useful alone and tested before the next.
    through unedited exactly (the files, their corners and `compare_models`), the torso scaled from its `InitialSize`,
    the FBX's layout and `assets_needed`, a cage vertex and a UV edited, a vertex of the scaled torso's cage edited, a
    cage moved and turned per component, a cage file not given, a cage moved off its wrap, the torso and the cape
-   scaled uniformly and along one axis, and a wrap with a child written unscaled; and through headless Blender 5.3
+   scaled uniformly and along one axis, a wrap with a child written unscaled, and a wrap's empty scaled itself (its
+   scale dropped with a warning); and through headless Blender 5.3
    (ignored), the unedited trip at the default and the Fixture's settings, at frame 0 and 10, near and far, a cage
    vertex moved in Blender, the clothing's skinned mesh unchanged, a point of the scaled torso's cage moved in the
    world, the cages hidden with `H` while their parts move, and the torso and the cape scaled uniformly and along one

@@ -57,7 +57,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `CageOrigin` or `ReferenceOrigin` component by component. The wrap's world
   scale is divided out coming back, so a part scaled in Blender is no edit
   of its cages, only of its `Size`; a `Part`, which has no `InitialSize`,
-  warns that the scale won't carry to its cages. A cage whose file wasn't
+  warns that the scale won't carry to its cages, and a scale of the wrap's
+  own empty is dropped with a warning. A cage whose file wasn't
   given keeps its URI, as `rbx-fbx export`'s warning says.
 - Lights, the camera, the mesh classes, ribbons and `CharacterMesh`, slice 7
   of `docs/mapping.md`: in `tree_to_fbx` a `PointLight`, `SpotLight` and

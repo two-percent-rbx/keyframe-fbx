@@ -234,6 +234,9 @@ pub struct ReadCages<'s, 'a> {
     /// `roblox_ids` of each node with one: the URI each property held as a
     /// file had, by property.
     pub held: &'s HashMap<usize, BTreeMap<String, String>>,
+    /// The parts whose mesh comes back a new file, their `InitialSize` the
+    /// new mesh's.
+    pub new_meshes: &'s HashSet<Ref>,
 }
 
 /// A cage's mesh read back: the corners of its file, in its own space, and
@@ -373,6 +376,7 @@ pub fn read(
     let mut files = Vec::new();
     let mut found: HashSet<(usize, &'static str)> = HashSet::new();
     let mut unscalable: HashSet<usize> = HashSet::new();
+    let mut rescaled: HashSet<usize> = HashSet::new();
     for (&node, cage_node) in scene.cages {
         let object = &scene.objects[node];
         let mut wrap = object.parent;
@@ -428,6 +432,35 @@ pub fn read(
                  next export draws them so",
                 part_instance.name
             );
+        }
+        // The wrap's own empty scaled in Blender: its world scale isn't its
+        // part's `Size` against `InitialSize` as they come back, which hold
+        // a scale of the part in Blender, or for a part with no
+        // `InitialSize`, written unscaled, the part's scale in Blender. A
+        // wrap with children is written unscaled, and a new mesh's
+        // `InitialSize` is its own, so neither is told.
+        if let Some(part) = scene.parents[&wrap]
+            && let Some(&part_referent) = scene.referents.get(&part)
+            && !scene.new_meshes.contains(&part_referent)
+            && dom.get_by_ref(referent).unwrap().children().is_empty()
+            && let Some(part_instance) = dom.get_by_ref(part_referent)
+        {
+            let expected = if sizes(Some(part_instance)).is_some() {
+                scaling(scale_of(Some(part_instance)))
+            } else {
+                scale_in(&scene.affines[part])
+            };
+            let wrap_scale = scale_in(&scene.affines[wrap]);
+            let is_rescaled = (0..3).any(|axis| {
+                let expected = expected[axis];
+                (wrap_scale[axis] - expected).abs() > 0.0001 * expected.abs().max(1.0)
+            });
+            if is_rescaled && rescaled.insert(wrap) {
+                warn!(
+                    "{wrap_name}'s empty is scaled in Blender, which is dropped: its cages come \
+                     back at their files' size, as a wrap's scale is its part's"
+                );
+            }
         }
         let Some(read) = read_mesh(object, &affine)? else {
             warn!(

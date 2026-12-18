@@ -3160,8 +3160,14 @@ pub fn read(
     );
 
     let mut files = files;
+    let new_meshes: HashSet<Ref> = files
+        .iter()
+        .filter(|file| file.property == "MeshContent" && !file.is_unchanged)
+        .map(|file| file.instance)
+        .collect();
     files.extend(cages::read(
         &cages::ReadCages {
+            new_meshes: &new_meshes,
             objects,
             cages: &cage_nodes,
             classes: &classes,

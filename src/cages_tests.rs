@@ -921,6 +921,35 @@ fn a_part_scaled_keeps_its_cages_files_and_origins() {
     let cape = warnings_about("Cape is scaled in Blender, and CapeDeformer's cages with it");
     assert!(!cape.is_empty());
     assert!(warnings_about("UpperTorso is scaled in Blender").is_empty());
+    // A part scaled is no scale of its wraps' own.
+    for wrap in ["BodyCage", "CapeDeformer"] {
+        assert!(
+            warnings_about(&format!("{wrap}'s empty is scaled")).is_empty(),
+            "{wrap}"
+        );
+    }
+}
+
+#[test]
+fn a_wraps_own_scale_is_dropped_with_a_warning() {
+    let _ = log::set_logger(&Capture);
+    log::set_max_level(log::LevelFilter::Warn);
+    for place in [NEAR, FAR] {
+        let (dom, model, assets) = caged(place);
+        let tree = edited(&dom, model, &assets, |nodes| {
+            let node = model_named(nodes, "JacketWrap");
+            for at in 4..7 {
+                let Value::F64(value) = property(node, "Lcl Scaling").props[at] else {
+                    panic!("a double")
+                };
+                property(node, "Lcl Scaling").props[at] = Value::F64(value * 1.1);
+            }
+        });
+        // Its cages come back as they were: files unchanged, origins exact.
+        assert_caged(&dom, model, &assets, tree, &[], &[]);
+    }
+    let warned = warnings_about("JacketWrap's empty is scaled in Blender, which is dropped");
+    assert_eq!(warned.len(), 2, "{warned:?}");
 }
 
 #[test]
@@ -1080,6 +1109,8 @@ fn a_cage_on_a_scaled_part_edited_in_blender_comes_back_at_its_scale() {
 #[test]
 #[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
 fn a_part_scaled_in_blender_keeps_its_cages_files_and_origins() {
+    let _ = log::set_logger(&Capture);
+    log::set_max_level(log::LevelFilter::Warn);
     for place in [NEAR, FAR] {
         let (dom, model, assets) = caged(place);
         let fbx = tree_to_fbx(&dom, &[model], &assets).unwrap();
@@ -1101,6 +1132,13 @@ fn a_part_scaled_in_blender_keeps_its_cages_files_and_origins() {
                 &format!("{place:?} {x} {y} {z}"),
             );
         }
+    }
+    // A part scaled is no scale of its wraps' own.
+    for wrap in ["BodyCage", "CapeDeformer"] {
+        assert!(
+            warnings_about(&format!("{wrap}'s empty is scaled")).is_empty(),
+            "{wrap}"
+        );
     }
 }
 
