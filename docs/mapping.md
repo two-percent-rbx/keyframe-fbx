@@ -47,7 +47,7 @@ Words used here:
 | `SpecialMesh` primitive types, `BlockMesh`, `CylinderMesh`, `Beam` and `Trail` ribbons, `CharacterMesh` on its body part | a generated mesh, a ribbon or a quad, a mesh file on the body part (see Planned forms, As built (slice 7)) | the same | `tree_to_fbx`, `fbx_to_tree` (slice 7) |
 | `WrapLayer`, `WrapTarget`, `WrapDeformer` on a part | an empty under the part's mesh, with a mesh for each cage it has a file for (see Planned forms, As built (slice 8)) | the same, each cage a mesh file for its property | `tree_to_fbx`, `fbx_to_tree` (slice 8) |
 | `NumberPose` in a `FaceControls` Folder under a pose | in its sequence's take, the move along X of a face control bone under that pose's bone (see The face, As built (slice 9)) | the same | `tree_to_fbx`, `fbx_to_tree` (slice 9) |
-| `FaceControls`, `CurveAnimation` and its curves | planned: a face rig from the head's FACS data; a take once `FloatCurve`'s `ValuesAndTimes` is decoded | the same | no: generic empties |
+| `FaceControls` on a dynamic head | its own blob generic; the head's FACS data as a face rig: the face bones on the head's armature, a take of a pose a frame, `Frame<N>` and `RootFaceJoint` on the head's mesh node (see The face, As built (slice 11)) | the same, an edited pose into a new mesh file's FACS data | `tree_to_fbx`, `fbx_to_tree` (slice 11) |
 | `Humanoid`, scripts, values, sounds, GUIs and every other class | an empty with custom properties | the same | `tree_to_fbx`, `fbx_to_tree` |
 | attributes | a custom property each | attributes | `to-model`, `tree_to_fbx`, `fbx_to_tree` |
 | tags | `roblox_tags` | tags | `tree_to_fbx`, `fbx_to_tree` |
@@ -659,10 +659,11 @@ rules above, or other than them:
   move. The skin's file is read from the mesh at its bind, so it comes back unchanged. Blender itself shows a part
   welded to a posed skinned part (the badge) staying put, as its mesh hangs from the skinned part's mesh object, which
   the pose doesn't move, though it comes back moved with the part.
-- **FACS data.** A skinned mesh whose file has FACS data (a 5.00 file's FACS section or a `FACS` chunk, found by its
-  header, not read) has `roblox_facs` 1 on its node. Unchanged, its file comes back with the data. Coming back as a new
-  file, its geometry, weights or a bind edited, it has none, as 4.00 can't hold it, and a warning says the face's
-  poses are dropped until slice 9 carries them.
+- **FACS data.** A skinned mesh whose file has FACS data (a 5.00 file's FACS section or a `FACS` chunk) has
+  `roblox_facs` 1 on its node. Unchanged, its file comes back with the data. Since slice 11 the data is decoded and is
+  the head's face rig (see The face, As built (slice 11)): coming back as a new file, its geometry, weights or a bind
+  edited, the file is a 5.00 one with the data, the rig's poses as read. Data that doesn't decode is still dropped from
+  a new file, with a warning.
 - **Records against their vertices.** A record is taken to the part's place as the vertices are, as the rules say. On
   Roblox's body part meshes the records aren't in the vertices' space (a right lower leg's `RightLowerLeg` record 1.5
   studs above its vertices, its records at a whole body's heights), so a bone of the skin's own stands off the mesh in
@@ -1602,7 +1603,7 @@ tests: `src/face_tests.rs`.
   5's level for such bones only.
 - **`to-fbx`** writes no face: it warns that a sequence's face values aren't written, and refuses a sequence that moves
   only its face.
-- **Not built.** Shape keys showing a face (the FACS chunk isn't decoded) and the face rig. `CurveAnimation`, generic
+- **Not built.** Shape keys showing a face, and the face rig (built in slice 11, As built (slice 11)). `CurveAnimation`, generic
   in this slice as `ValuesAndTimes` wasn't decoded, is built in slice 10 from curves saved in Studio.
 
 **Run, Blender 5.3** (`src/face_tests.rs`, ignored): three takes, two with different faces and one of the body, came
@@ -1716,6 +1717,79 @@ only the waist's position curves fitted again, through both settings; `TestCurve
 empty. Not run: a clip saved from the Animation Editor, Roblox's playback of one (both Studio checks).
 
 
+#### As built (slice 11)
+
+The face rig is built, as the design's first part has it, from the FACS data's layout as the community's mesh format
+specification gives it (read: the "Roblox mesh format" devforum post) and Roblox's "create basic heads" page (read).
+Code: `src/facs.rs` (the data), `src/face_rig.rs` (the rig out), `src/takes/face_rig.rs` (the rig back), with
+`src/mesh_file.rs`, `src/generic.rs` and `src/takes.rs`; tests: `src/face_rig_tests.rs`.
+
+- **The FACS data** (read: the specification; checked on 125 of Roblox's own heads, 16 of 5.00 and 109 of 7.00, all
+  decoding and written back byte for byte). Little-endian: a `u32` size of the bone names, a `u32` size of the control
+  names, a `u64` size of the six matrices, `u32` sizes of the two- and three-pose correctives; the bone names and the
+  control names, each ended by a 0; six matrices, move X, Y, Z and turn X, Y, Z, each a `u16` version, `u32` rows and
+  `u32` columns, then for version 1 `f32` values and for version 2 an `f32` min and max and `u16` steps (a value is
+  `min + step * (max - min) / 65535`, in `f32`); then a `u16` pair of controls for each two-pose corrective and a
+  triple for each three-pose one. A row is a FACS bone and a column a pose: the controls, then the two-pose
+  correctives, then the three-pose ones. A control's name is Roblox's abbreviation (`c_JD` for `JawDrop`, the 50 of
+  `FaceControls`' properties); a corrective's is its controls' full names joined by `_`. A 5.00 file holds it after its
+  subsets (its header's FACS format 1 and the data's size); a 6.00 or 7.00 file in a `FACS` chunk of version 1, after
+  a `u32` of its size. Anything else is refused, never changed: a size that doesn't add up, an unended or empty name, a
+  bone or control twice, an abbreviation that isn't one of the 50, a matrix not of the bones by the poses, a matrix
+  version other than 1 or 2, a corrective of no control or of one twice, bytes left over. Refused data is kept while
+  the mesh is unchanged, as before, and a head with it has no rig.
+- **A pose** (inferred from the specification and checked on Roblox's heads: `JawDrop` moves the lower mouth's bones,
+  `LeftEyeClosed` the left eyelids). A pose moves each bone from its bind by the matrices' move, in studs in the bone's
+  own frame, then turns it by the turn, in degrees, as `CFrame.fromEulerAnglesXYZ` (Rx·Ry·Rz). Weights add each pose's
+  move and turn scaled by its weight, a corrective's weight the product of its controls'.
+- **The rig.** The face bones are the head's skin's bones (slice 6), on the head's armature. A take named for the head
+  (`Head`, or `Head#2` for the second part of the name when the name is taken) at 30 frames a second, or the file's
+  rate: frame 0 every face bone at its bind, Roblox's neutral, and frame N the look of the Nth pose, in the data's
+  order: a control's own, a corrective's the sum of the poses it shows (its controls and the correctives of some of
+  them), which is what Roblox's importer reads a combination frame as. On the head's mesh node, `RootFaceJoint` names
+  the first bone the face bones all hang from that is no face bone (`DynamicHead` in every head read) and `Frame1`
+  onwards each frame's pose (`Frame0` isn't written: frame 0 is neutral). The take is one of a dynamic head's, so it is
+  kept out of the takes matched to `KeyframeSequence`s, and Blender's copies of it on another armature are left out.
+  The data itself is `roblox_facs_data` (base64) on the mesh node and `roblox_face_rig` names the take, the root and
+  the bones' nodes. A head whose data has no pose, or moves a bone its skin hasn't, has no rig, with a warning, and its
+  data is kept while its mesh is unchanged (one of the 125, a 7.00 head of 6 bones whose data moves 57, is so).
+  `FaceControls` is still a generic empty, its `InternalOverrideFACSData` generic.
+- **Coming back.** A face bone whose every frame plays the pose stored (the take's level, Blender's thinning, Euler
+  branches and gimbal noise and sixteen float32 steps of its distance, as a sequence's take) is unedited; a head whose
+  face bones are all unedited, and whose mesh is unchanged, gives its FACS data back byte for byte in the file it had.
+  Otherwise the poses are read against each bone's bind (its cluster's link), not frame 0, frame by frame and component
+  by component: a move axis past the level, a turn past the level and the Euler noise, axis by axis where the angles
+  can be split, are the edit. A corrective's own values are its frame's look less the poses it shows, so an edited
+  control whose corrective's frame is as it was makes the corrective take up the difference, and an edited corrective's
+  frame changes only it. Values are written back in the matrix's range where they fit, each other step as it was; a
+  matrix a value overflows is written as a raw (version 1) matrix of the values as Roblox read them. The new file is a
+  5.00 file, slice 6's skin with the data, its moves in the part's units where the file is scaled to the part.
+- **Warned of and left out**, the data as stored there: a face bone off its bind on frame 0; a bone the take moves
+  that is no face bone (Blender's leaf bones, which have no `roblox_class`, aren't); a face bone moved after the last
+  pose's frame; a take that ends before the last pose's frame; a face bone the take has lost; a face map (`Frame<N>`,
+  `RootFaceJoint`) edited, added to or emptied (the data names the poses, so the map is never read as attributes on a
+  head with FACS data); a rig take that is gone; a new mesh file's skin that has lost a FACS bone (the data is dropped).
+- **Not built.** `BlendShapeChannel`s showing a face (the design's second part): slice 9 animates a face with control
+  bones, and Blender's default export writes no shape key animation, so shapes would be display only. A pose's weight
+  is applied as built here, not checked against Roblox's own playback (a Studio check).
+- **A bone's name.** A skin's bone named as Blender would rename a second of its name (Roblox's heads have
+  `LeftUpperCenterEyelid.001` beside `LeftUpperCenterEyelid`) keeps its name coming back, where before the number was
+  taken off and the skin read as changed.
+- **A record far from the origin.** A skin's record is the one stored within the turn Blender's float32 rebuild of
+  its bone allows (a float32 step of its place over its length, up to 0.01 radians, as a bone's rest has had since slice
+  5), past the 0.0001 it had: a real head's eyelid bones about 6,000 studs out came back turned about 0.002 radians,
+  which read the skin as changed and wrote a new file.
+
+**Run, Blender 5.3** (`src/face_rig_tests.rs`, ignored): a head of three face bones, four controls and three
+correctives (quantized matrices and a raw one), beside a `KeyframeSequence` and alone, came back with its mesh file
+unchanged and its FACS data byte for byte through Blender's default export and the Fixture's settings, from frame 0
+and frame 10, through two trips, at the origin and about 6,000 studs out (5000, 50, 3500); an eye turned 2 degrees on
+its pose's frame in Blender came back as that pose's turn, every other pose's steps as they were, through both
+settings. Roblox's own heads (`RBX_FBX_MESHES`' 5.00 files and `RBX_FBX_FACS_HEADS`, a folder of 7.00 heads): every
+one's data read and written byte for byte, every one with a rig coming back unchanged without Blender, and the first
+and largest of each version through Blender as the synthetic head was. Not run: a head that went through rbx-fbx
+imported into Studio (a Studio check).
+
 #### What was run, and what wasn't
 
 Blender 5.3.1, `--background --factory-startup --disable-autoexec --python-exit-code 1`, on scratch files only;
@@ -1797,7 +1871,8 @@ lists them and every file read has them: 0 the position (`Position`, three float
 three float32s), 2 the UV (`TexCoord`, two float32s), 3 the tangent (a `Generic` of four bytes) and 4 the colour
 (`Color`, four bytes). A 7.00 file's UV is taken to run down from the top of the texture, as 2.00's does; no document
 says so (see Open questions). A `SKINNING` chunk, or a 4.00 or 5.00 file's bones, is the mesh's skin (see Skinned
-meshes); a `FACS` chunk is only noted as there (see Skinned meshes, As built), and the other chunks (`HSRAVIS`,
+meshes); a 5.00 file's FACS section or a `FACS` chunk is its FACS data (see The face, As built (slice 11)), and the
+other chunks (`HSRAVIS`,
 `LODMETA`, `UVDERIV`) aren't read. No 6.00 file was found to read; it is
 tested on files made to its layout.
 
@@ -2286,7 +2361,7 @@ Each is a warning unless it says otherwise, and the converter carries on.
 - **Clothing's faces.** Which faces use which clothing slot isn't read back; the layers are what Roblox draws.
 - **A part's shape, or a card, edited in Blender.** The geometry of a `Part`, `WedgePart`, `CornerWedgePart`,
   `TrussPart` or card is ignored; a changed hash is warned of.
-- **A skinned vertex of more than four bones**, and a skinned mesh's FACS data once its mesh is edited.
+- **A skinned vertex of more than four bones**, and FACS data that doesn't decode once its mesh is edited.
 - **An edited animation.** It is fitted again, and its `Keyframe`s' and `Pose`s' attributes are lost.
 - **A `KeyframeSequence` that can't be a take** (no bone, a weight other than 0 and 1, a `NumberPose` outside a
   `FaceControls` Folder under a pose or of a name that is no FACS control): generic empties, which Blender can't play.
@@ -2471,8 +2546,8 @@ The design is built in slices, each one useful alone and tested before the next.
    `.mesh` files, `to-model` and `import`.
 9. **The face and curve animations.** Face animation built: `NumberPose` as control bones in the sequence's take (see
    The face, As built (slice 9)). Not built: `FaceControls` with the head's FACS data as face bones and a pose a frame
-   as Roblox's head importer reads them, and shape keys showing a face. They need the mesh file's FACS chunk decoded.
-   Tested in `src/face_tests.rs`, and through Blender (ignored).
+   as Roblox's head importer reads them, and shape keys showing a face (slice 11 builds the first). Tested in
+   `src/face_tests.rs`, and through Blender (ignored).
 10. **Curve animations.** Built (`src/curves.rs`, `ValuesAndTimes`, the layout, playback and fits; `src/takes.rs` and
    `src/takes/curve_refit.rs`, the take both ways): `CurveAnimation` with its `FloatCurve`, `Vector3Curve`,
    `EulerRotationCurve`, `RotationCurve` and `MarkerCurve` as a take and a stored clip, an edit fitted again curve by
@@ -2480,6 +2555,12 @@ The design is built in slices, each one useful alone and tested before the next.
    `src/curves_tests.rs` (Studio's bytes both ways) and `src/curve_animation_tests.rs`, and through Blender (ignored)
    near and far, from frames 0 and 10, at the default and the Fixture's settings, over two trips; omni-forge's 57
    clips and `watch.fbx` convert byte-identically to before.
+11. **The face rig.** Built (`src/facs.rs`, the FACS data; `src/face_rig.rs`, the rig out; `src/takes/face_rig.rs`,
+   the rig back): a dynamic head's FACS data decoded and written back byte for byte, its face bones on the head's
+   armature, a take of a pose a frame and the face map on the head's mesh node; an edited pose read into a new 5.00
+   mesh file's FACS data, decided per component, and what a file can't hold warned of (see The face, As built (slice
+   11)). Not built: shape keys (`BlendShapeChannel`s) showing a face. Tested in `src/face_rig_tests.rs`, Roblox's own
+   heads and through Blender (ignored); omni-forge's 57 clips and `watch.fbx` convert byte-identically to before.
 
 Unions are built off the list: shown, and made `MeshPart`s with the export option (see Unions, As built); their
 operands aren't.

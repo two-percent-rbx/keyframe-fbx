@@ -8,7 +8,7 @@ use super::{
     cards::{self, Card},
     encoding::{self, Custom, Raw, Type},
     export::{self, model, model_template, object_name, p, properties, vector},
-    geometry, lights, looks,
+    face_rig, geometry, lights, looks,
     math::{self, Affine, Frame, Mat3, Vec3},
     mesh, mesh_file, model as model_file, names, native,
     scene::{Kind, Object, Objects},
@@ -772,6 +772,17 @@ pub fn nodes_with_assets(
             names::node_name(named)
         })
         .collect();
+    // Each head's face rig, from its mesh file's FACS data.
+    let take_names: Vec<String> = take_list.iter().map(|take| take.name.clone()).collect();
+    let rigs = face_rig::plan(
+        &layout,
+        &skinned,
+        &|part| native::size(database, instance(part)),
+        &node_names,
+        &take_names,
+    );
+    let rig_of: HashMap<usize, &face_rig::RigOut> =
+        rigs.iter().map(|rig| (rig.part, rig)).collect();
 
     // The materials: each SurfaceAppearance's and clothing's, at its node,
     // then each part's look and each card's.
@@ -1056,6 +1067,9 @@ pub fn nodes_with_assets(
                                     let (_, points) =
                                         native::file_geometry_with_points(&file, size);
                                     customs.extend(skin_customs(&file, skin, &points));
+                                    if let Some(rig) = rig_of.get(&node) {
+                                        customs.extend(rig.customs(&node_names));
+                                    }
                                 } else if file.is_skinned {
                                     let why = if file.skin.is_some() {
                                         "a weld holds it, and a skin hangs from an armature"
@@ -1253,8 +1267,14 @@ pub fn nodes_with_assets(
                     }
                     "Attributes" => {
                         if let Variant::Attributes(attributes) = value {
-                            write_attributes(class, attributes, database, &mut customs)
-                                .with_context(|| format!("Failed to write {path}'s attributes"))?;
+                            write_attributes(
+                                class,
+                                attributes,
+                                database,
+                                rig_of.contains_key(&node),
+                                &mut customs,
+                            )
+                            .with_context(|| format!("Failed to write {path}'s attributes"))?;
                         }
                         continue;
                     }
@@ -1667,6 +1687,43 @@ pub fn nodes_with_assets(
         take_counts.takes.push((take.name.clone(), stop));
         take_counts.rate = rate;
     }
+    // Each face rig's take on its face bones: frame 0 neutral, then a pose a
+    // frame.
+    for rig in &rigs {
+        let rate = take_rate.unwrap_or(face_rig::RATE);
+        let stack = new_id();
+        let layer = new_id();
+        let stop = export::tick(rig.facs.pose_count(), rate);
+        let mut curve_nodes = Vec::new();
+        let mut curves = Vec::new();
+        for (at, &(bone, _)) in rig.bones.iter().enumerate() {
+            let rest = &locals[bone];
+            let rest_values = [rest.position, math::euler_xyz(&rest.rotation, None)];
+            export::write_curves(
+                &mut export::Curves {
+                    rate,
+                    layer,
+                    curve_nodes: &mut curve_nodes,
+                    curves: &mut curves,
+                    connections: &mut connections,
+                },
+                fbx_ids[bone],
+                &rest_values,
+                &rig.channels(at, rest),
+                &mut new_id,
+            );
+        }
+        export::connect(&mut connections, layer, stack, None);
+        objects.extend(export::stack_and_layer(
+            stack, layer, &rig.take, &rig.take, stop,
+        ));
+        take_counts.curve_nodes += curve_nodes.len();
+        take_counts.curves += curves.len();
+        objects.extend(curve_nodes);
+        objects.extend(curves);
+        take_counts.takes.push((rig.take.clone(), stop));
+        take_counts.rate = rate;
+    }
 
     let mut unused: Vec<String> = assets
         .0
@@ -1775,6 +1832,9 @@ fn skin_customs(
     ];
     if file.has_facs {
         customs.push((skins::FACS.to_owned(), Custom::Int(1)));
+    }
+    if let Some(facs) = &file.facs {
+        customs.push((face_rig::DATA.to_owned(), face_rig::data(facs)));
     }
     customs
 }
@@ -1896,6 +1956,7 @@ fn write_attributes(
     class: &str,
     attributes: &Attributes,
     database: &ReflectionDatabase,
+    is_face_rig: bool,
     customs: &mut Vec<(String, Custom)>,
 ) -> anyhow::Result<()> {
     let mut types = Vec::new();
@@ -1907,6 +1968,7 @@ fn write_attributes(
         let is_own = to_model::is_attribute_name(name)
             && !name.starts_with(SETTING_PREFIX)
             && name.len() <= CUSTOM_NAME_LIMIT
+            && !(is_face_rig && face_rig::is_face_map(name))
             && matches!(schema::lookup(database, class, name), Known::Unknown);
         if !is_own {
             let ty = Type::of_value(value).with_context(failed)?;
@@ -2196,6 +2258,7 @@ pub fn read(
     scene: &Objects,
     beside: &BTreeMap<String, Vec<u8>>,
     database: &ReflectionDatabase,
+    faces: &HashMap<usize, takes::FaceOut>,
 ) -> anyhow::Result<Read> {
     // Each material of an instance is a node of its own here, under the
     // first mesh with it in a slot.
@@ -2252,6 +2315,11 @@ pub fn read(
     for (index, object) in objects.iter().enumerate() {
         let mut settings = BTreeMap::new();
         let mut values = Vec::new();
+        // A head's face map is its face rig's, not attributes.
+        let is_head = object
+            .properties
+            .iter()
+            .any(|property| property.name == face_rig::DATA);
         for property in &object.properties {
             let Some(raw) = Raw::of(property) else {
                 warn!(
@@ -2260,7 +2328,9 @@ pub fn read(
                 );
                 continue;
             };
-            if property.name.starts_with(SETTING_PREFIX) {
+            if property.name.starts_with(SETTING_PREFIX)
+                || (is_head && face_rig::is_face_map(&property.name))
+            {
                 settings.insert(property.name.clone(), raw);
             } else {
                 values.push((property.name.clone(), raw));
@@ -2820,10 +2890,20 @@ pub fn read(
     }
 
     // A cluster's bone by the name a skin gives it: a `Bone`'s name, else
-    // its node's.
+    // its node's, as a skin stored it where one did (a face bone can be
+    // named `LeftUpperCenterEyelid.001`), else less the number Blender
+    // gives a name it already has.
+    let stored_names: HashSet<String> = infos
+        .iter()
+        .filter_map(|info| info.settings.get(skins::SKIN)?.text().ok())
+        .filter_map(skins::read_stored)
+        .flatten()
+        .map(|stored| stored.name)
+        .collect();
     let bone_name = |bone: usize| -> String {
         match names.get(&bone) {
             Some(name) if schema::is_a(database, class_of(bone), "Bone") => name.clone(),
+            _ if stored_names.contains(&objects[bone].name) => objects[bone].name.clone(),
             _ => names::without_number(&objects[bone].name).to_owned(),
         }
     };
@@ -2851,6 +2931,7 @@ pub fn read(
                     &skins::stored_frame(&record.record),
                     &mesh.frame.inverse().mul(bind),
                     scales[index].scale,
+                    scales[cluster.bone].turn,
                 )
             {
                 is_bind_stored.insert(cluster.bone);
@@ -3244,6 +3325,7 @@ pub fn read(
                         .get(&cluster.bone)
                         .copied()
                         .unwrap_or(worlds[cluster.bone]),
+                    turn: scales[cluster.bone].turn,
                     weights: cluster.weights.clone(),
                 }
             })
@@ -3292,16 +3374,48 @@ pub fn read(
             infos[index].settings.get(skins::FACS).map(Raw::int),
             Some(Ok(1))
         );
-        if has_facs && !(is_geometry_unchanged && read.is_unchanged) {
-            warn!(
-                "{}'s mesh is a new one, which can't hold the FACS data its mesh file had: the \
-                 face's poses are dropped until slice 9 carries them",
-                object.name
-            );
-        }
-        mesh.mesh = read.bytes;
+        let face = faces.get(&index);
+        let is_skin_unchanged = read.is_unchanged && face.is_none_or(|face| face.is_unchanged);
+        let is_new_file = !(is_geometry_unchanged && is_skin_unchanged);
+        mesh.mesh = match face {
+            // A new file is a 5.00 one with the FACS data, edited or not.
+            Some(face) if is_new_file => {
+                let file = mesh_file::read(&read.bytes)?;
+                let names: Vec<&str> = file
+                    .skin
+                    .iter()
+                    .flat_map(|skin| skin.bones.iter().map(|bone| bone.name.as_str()))
+                    .collect();
+                let missing: Vec<&str> = face
+                    .facs
+                    .bones
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|name| !names.contains(name))
+                    .collect();
+                if !missing.is_empty() {
+                    warn!(
+                        "{}'s new mesh has no bone {} of its FACS data, whose poses of it Roblox \
+                         won't play",
+                        object.name,
+                        missing.join(", ")
+                    );
+                }
+                super::facs::with_facs(&read.bytes, &face.bytes(true))
+            }
+            _ => {
+                if has_facs && face.is_none() && is_new_file {
+                    warn!(
+                        "{}'s mesh is a new one, and the FACS data its mesh file had doesn't \
+                         read, so the face's poses are dropped",
+                        object.name
+                    );
+                }
+                read.bytes
+            }
+        };
         mesh.is_skinned = true;
-        mesh.is_skin_unchanged = read.is_unchanged;
+        mesh.is_skin_unchanged = is_skin_unchanged;
     }
 
     let files = native::read(

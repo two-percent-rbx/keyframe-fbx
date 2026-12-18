@@ -280,7 +280,7 @@ pub fn envelope(weights: &[(u16, f64)]) -> mesh::Envelope {
 
 /// Whether two frames in a part's space are one within the float32 noise of
 /// the larger of their coordinates and the part's place.
-pub fn is_same_record(a: &Frame, b: &Frame, scale: f64) -> bool {
+pub fn is_same_record(a: &Frame, b: &Frame, scale: f64, turn: f64) -> bool {
     let tolerance = |value: f64| {
         let larger = value.abs().max(scale.abs()) as f32;
         (16.0 * f64::from(larger.next_up() - larger)).max(super::generic::NOISE_FLOOR)
@@ -290,7 +290,9 @@ pub fn is_same_record(a: &Frame, b: &Frame, scale: f64) -> bool {
             <= tolerance(a.position[axis].abs().max(b.position[axis].abs()))
     });
     let is_turned_alike = (0..3).all(|row| {
-        (0..3).all(|column| (a.rotation[row][column] - b.rotation[row][column]).abs() <= 0.0001)
+        (0..3).all(|column| {
+            (a.rotation[row][column] - b.rotation[row][column]).abs() <= 0.0001 + turn
+        })
     });
     is_near && is_turned_alike && math::determinant(&a.rotation) > 0.0
 }
@@ -302,6 +304,11 @@ pub struct ClusterIn {
     pub name: String,
     pub ancestors: Vec<String>,
     pub link: Frame,
+    /// How far, in radians, its bind may come back turned past the unedited
+    /// level: Blender rebuilds a bone from its head and tail in float32, so a
+    /// short bone far from the origin comes back turned (see
+    /// `generic::Noise`).
+    pub turn: f64,
     pub weights: Vec<(usize, f64)>,
 }
 
@@ -418,7 +425,12 @@ pub fn read(skin: &ReadSkin) -> ReadOut {
             let record = match stored {
                 Some(stored) if !stored.is_linked => stored.record,
                 Some(stored)
-                    if is_same_record(&stored_frame(&stored.record), &bound, skin.scale) =>
+                    if is_same_record(
+                        &stored_frame(&stored.record),
+                        &bound,
+                        skin.scale,
+                        cluster.turn,
+                    ) =>
                 {
                     stored.record
                 }

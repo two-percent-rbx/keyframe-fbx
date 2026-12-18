@@ -266,7 +266,8 @@ pub(crate) fn read_tree(
     if generic::is_tree(&objects) {
         let matched = takes::matched(&nodes, &objects)?;
         takes::put_at_rest(&mut objects, &matched);
-        let mut read = generic::read(&objects, beside, database)?;
+        let faces = takes::face_rigs(&matched, &objects);
+        let mut read = generic::read(&objects, beside, database, &faces)?;
         takes::read(&matched, &objects, &mut read)?;
         return Ok(Tree {
             dom: read.dom,

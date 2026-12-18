@@ -34,6 +34,9 @@ use std::{
 };
 
 mod curve_refit;
+mod face_rig;
+
+pub use face_rig::FaceOut;
 
 /// The custom property of a sequence's empty that holds the sequence, an
 /// `.rbxm` in base64.
@@ -928,6 +931,8 @@ pub struct Matched {
     take_of: Vec<Option<usize>>,
     /// The empty matched as the last one left, which takes its take's name.
     last: Option<usize>,
+    /// The heads' face rigs' takes, matched to no empty.
+    rigs: Vec<face_rig::RigIn>,
 }
 
 impl Matched {
@@ -940,7 +945,7 @@ impl Matched {
 /// were, in the order `docs/mapping.md` gives (Animations): by id, through
 /// Blender's naming, by play, by name, and the last one left.
 pub fn matched(nodes: &[ReaderNode], objects: &Objects) -> anyhow::Result<Matched> {
-    let takes = read_takes(nodes, objects)?;
+    let (takes, rigs) = face_rig::split(read_takes(nodes, objects)?, objects);
     // A file has one frame rate, at which a curve clip's take was written.
     let rate = takes
         .first()
@@ -1033,7 +1038,14 @@ pub fn matched(nodes: &[ReaderNode], objects: &Objects) -> anyhow::Result<Matche
         empties,
         take_of,
         last,
+        rigs,
     })
+}
+
+/// Each head's FACS data coming back from its face rig's take, by its
+/// mesh's index among the objects (see `face_rig`).
+pub fn face_rigs(matched: &Matched, objects: &Objects) -> HashMap<usize, FaceOut> {
+    face_rig::read(matched, objects)
 }
 
 /// Each bone of an armature with takes at the rest its takes give, their
@@ -1049,14 +1061,20 @@ pub fn matched(nodes: &[ReaderNode], objects: &Objects) -> anyhow::Result<Matche
 /// own: it stands for no instance.
 pub fn put_at_rest(objects: &mut Objects, matched: &Matched) {
     let studs = objects.unit_scale / CENTIMETRES_PER_STUD;
-    let mut order: Vec<usize> = (0..matched.takes.len()).collect();
-    order.sort_by_key(|&take| !matched.is_taken(take));
+    // The takes, then the face rigs' takes after them.
+    let all: Vec<&TakeIn> = matched
+        .takes
+        .iter()
+        .chain(matched.rigs.iter().map(|rig| &rig.take))
+        .collect();
+    let mut order: Vec<usize> = (0..all.len()).collect();
+    order.sort_by_key(|&take| take >= matched.takes.len() || !matched.is_taken(take));
     // Each take's claim on a bone's rest: the bone's node, how well the take
     // says where it rests (0 best), its place in the order, the take and the
     // bone in its scene.
     let mut claims: Vec<(usize, u8, usize, usize, usize)> = Vec::new();
     for (place, &take) in order.iter().enumerate() {
-        let take_in = &matched.takes[take];
+        let take_in = all[take];
         let stored = matched
             .take_of
             .iter()
@@ -1094,7 +1112,7 @@ pub fn put_at_rest(objects: &mut Objects, matched: &Matched) {
     let mut rest_of: HashMap<usize, (usize, u8, Vec3, Mat3)> = HashMap::new();
     let mut elsewhere: BTreeMap<(usize, usize), Vec<String>> = BTreeMap::new();
     for (node, rank, _, take, index) in claims {
-        let bone = &matched.takes[take].scene.bones[index];
+        let bone = &all[take].scene.bones[index];
         let translation = bone.translation.value;
         let rotation = local_matrix(bone, &bone.rotation.value);
         match rest_of.get(&node) {
@@ -1126,10 +1144,10 @@ pub fn put_at_rest(objects: &mut Objects, matched: &Matched) {
         bones.sort();
         warn!(
             "The takes {} and {} put {} at different rests on frame 0; {}'s is taken as the rest",
-            matched.takes[first].name,
-            matched.takes[other].name,
+            all[first].name,
+            all[other].name,
             bones.join(", "),
-            matched.takes[first].name
+            all[first].name
         );
     }
 }
@@ -1196,6 +1214,7 @@ pub fn read(matched: &Matched, objects: &Objects, read: &mut Read) -> anyhow::Re
         empties,
         take_of,
         last,
+        ..
     } = matched;
     if takes.is_empty() && empties.is_empty() {
         return Ok(());

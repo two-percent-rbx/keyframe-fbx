@@ -61,6 +61,8 @@ mod compare;
 mod curves;
 mod encoding;
 mod export;
+mod face_rig;
+mod facs;
 mod fit;
 mod generic;
 mod geometry;
@@ -806,6 +808,8 @@ mod curve_animation_tests;
 mod curves_tests;
 #[cfg(test)]
 mod encoding_tests;
+#[cfg(test)]
+mod face_rig_tests;
 #[cfg(test)]
 mod face_tests;
 #[cfg(test)]

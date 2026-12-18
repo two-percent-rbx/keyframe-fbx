@@ -6,8 +6,29 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- A dynamic head's face rig. Its mesh file's FACS data (a 5.00 file's or a
+  `FACS` chunk) is decoded, strictly, and written back byte for byte; the head
+  has its face bones on its armature, a take named for it with frame 0
+  neutral and one FACS pose a frame after it, and `Frame<N>` and
+  `RootFaceJoint` on its mesh node, as Roblox's head importer reads them. An
+  unedited rig gives the FACS data back as it was; an edited pose is read,
+  component by component, into a new 5.00 mesh file's FACS data, correctives
+  taking up an edit their frames don't show, and what a mesh file can't hold
+  is left out with a warning. The take is kept out of the takes matched to
+  `KeyframeSequence`s.
+
 ### Changed
 
+- A skinned mesh coming back as a new file keeps its FACS data, in place of
+  dropping it, when the data decodes.
+- A skin's bone named as Blender renames a second of a name (`Eyelid.001`)
+  keeps that name coming back, so the skin isn't read as changed.
+- A skinned mesh's record whose bone came back from Blender turned by its
+  float32 rebuild (a short bone far from the origin: a head's eyelids 6,000
+  studs out, about 0.002 radians) is the record stored, as the bone's own
+  rest is, so the skin isn't read as changed.
 - A take's bone whose `Lcl Rotation` is plain XYZ Euler angles plays its
   stored sequence or clip within Blender's float32 noise near their gimbal
   lock too, as a model's turn agrees, up to 0.001 radians over the unedited

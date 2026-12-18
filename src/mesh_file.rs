@@ -6,8 +6,8 @@
 //!   and faces as 2.00 does, and `COREMESH` 2, which every 7.00 Roblox
 //!   serves has, a Draco bitstream, which `draco-core` decodes; `LODS` says
 //!   which faces are the first level, and `SKINNING` the skin, laid out as
-//!   4.00's. The other chunks (`FACS`, `HSRAVIS`, `LODMETA`, `UVDERIV`)
-//!   aren't read.
+//!   4.00's; `FACS` a dynamic head's face poses (`facs`). The other chunks
+//!   (`HSRAVIS`, `LODMETA`, `UVDERIV`) aren't read.
 //!
 //! A skin (4.00 and up) is a list of bones, each with its name, its parent
 //! and its frame at bind, and up to four bones a vertex, whose weights add
@@ -35,8 +35,13 @@ pub struct Mesh {
     /// Whether the file is skinned to bones.
     pub is_skinned: bool,
     /// Whether the file has FACS data, a dynamic head's face poses: a 5.00
-    /// file's FACS section or a `FACS` chunk, which isn't read.
+    /// file's FACS section or a `FACS` chunk.
     pub has_facs: bool,
+    /// The FACS data, where it reads as the specification lays it out and
+    /// writes back to the same bytes (`facs`).
+    pub facs: Option<super::facs::Facs>,
+    /// Why FACS data the file has isn't read.
+    pub facs_error: Option<String>,
     /// The skin of a skinned file, where it reads: `None` for one whose skin
     /// has no bones or doesn't fit its vertices.
     pub skin: Option<Skin>,
@@ -128,7 +133,24 @@ pub fn read(bytes: &[u8]) -> anyhow::Result<Mesh> {
         }
     }
     mesh.version = version;
+    if mesh.has_facs {
+        match read_facs(bytes) {
+            Ok(facs) => mesh.facs = Some(facs),
+            Err(error) => mesh.facs_error = Some(format!("{error:#}")),
+        }
+    }
     Ok(mesh)
+}
+
+/// A file's FACS data, read and checked to write back to its bytes.
+fn read_facs(bytes: &[u8]) -> anyhow::Result<super::facs::Facs> {
+    let blob = super::facs::of_file(bytes).context("The mesh's FACS data can't be found")??;
+    let facs = super::facs::read(blob)?;
+    ensure!(
+        super::facs::write(&facs) == blob,
+        "The mesh's FACS data doesn't write back to its bytes"
+    );
+    Ok(facs)
 }
 
 /// The faces of the first level of detail: those from the first offset to
@@ -536,6 +558,8 @@ fn empty() -> Mesh {
         faces: Vec::new(),
         is_skinned: false,
         has_facs: false,
+        facs: None,
+        facs_error: None,
         skin: None,
         faces_left_out: 0,
     }

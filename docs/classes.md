@@ -23,7 +23,7 @@ class is decided here.
 
 **Native form.**
 
-- **native, built**: code gives it a form today (slices 1 to 9 and the audit's fixes, see mapping.md, Slices).
+- **native, built**: code gives it a form today (slices 1 to 11 and the audit's fixes, see mapping.md, Slices).
 - **native, planned (slice N, or what it waits on)**: mapping.md designs a form (Cards, Clothing, Animations, Skinned meshes, Planned forms)
   and slice N builds it. Until then the class is a generic empty, apart from a part, whose mesh and place are native.
 - **generic only**: no FBX form, or none worth editing in Blender. The class is a node with all its properties as
@@ -32,8 +32,8 @@ class is decided here.
 
 | Native form | Classes |
 |---|---|
-| built | 76 |
-| planned | 1 |
+| built | 77 |
+| planned | 0 |
 | generic only | 271 |
 
 ## Every creatable class
@@ -144,7 +144,7 @@ class is decided here.
 
 ### Character and avatar
 
-18 classes: 6 built, 1 planned, 11 generic only.
+18 classes: 7 built, 0 planned, 11 generic only.
 
 | Class | Native form | Why |
 |---|---|---|
@@ -152,7 +152,7 @@ class is decided here.
 | `WrapTarget` | native, built | on a part, a body's outer cage (`CageMeshContent`) as a mesh, `<part>_OuterCage`, at `CageOrigin`; elsewhere, a generic empty |
 | `WrapDeformer` | native, built | on a part, its cage (`CageMeshContent`) as a mesh, `<part>_Cage`, at `CageOrigin`; elsewhere, a generic empty |
 | `WrapLayer` | native, built | on a part, layered clothing's inner and outer cages as meshes, `<part>_InnerCage` and `<part>_OuterCage`, at `ReferenceOrigin` and `CageOrigin`; elsewhere, a generic empty |
-| `FaceControls` | native, planned (the face rig, after slice 9) | marks a dynamic head; the face rig (face bones and a pose a frame) is made from the head mesh's FACS data; the instance's own blob stays generic. Until then a generic empty, and the head's FACS data kept while its mesh is unchanged (slice 6) |
+| `FaceControls` | native, built (slice 11) | marks a dynamic head; the face rig (the face bones on the head's armature, a take of a pose a frame, `Frame<N>` and `RootFaceJoint` on the head's mesh node) is made from the head mesh's FACS data, and an edited pose comes back in a new 5.00 mesh file's FACS data; the instance itself, and its `InternalOverrideFACSData`, stay a generic empty |
 | `BodyColors` | generic only | Roblox sets the body parts' Color from it on load, and Studio has already done so in a saved file; the looks show the parts' Color |
 | `WrapTextureTransfer` | generic only | a texture-transfer setting for cages (`ReferenceCageMeshContent`, UV bounds): generic until its use is known |
 | `AccessoryDescription`, `BodyPartDescription`, `HumanoidDescription`, `MakeupDescription` | generic only | avatar description data, applied by Roblox at runtime |
