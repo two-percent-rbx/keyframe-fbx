@@ -763,13 +763,10 @@ joining the two `<joint>RigAttachment`s; 14 `BallSocketConstraint`s on the same 
   `MaxTorque` set on the neck, generic; with `RBX_FBX_AJU` (ignored) the rig Studio
   built (Roblox's asset, not in the repository); with `RBX_FBX_FORMS` (ignored) omni-forge's forms, each
   `AnimationConstraint` a bone and each form back the same. Through headless Blender 5.3 (ignored): each of those
-  unedited, at the default export and the Fixture's, on frame 0 and on frame 10, twice, near and far; the waist's bone
-  moved in edit mode; and the R15 exported posed.
-- **Second trips found wanting, as before and with `Motor6D`s too** (run on the `Motor6D` R15 and on 57ec3e5): far
-  from the origin, a file Blender exported on frame 10 comes back from a second trip with the rig posed (its bones
-  written off their rest), and a tree read from such a file, its rest edited, written again and taken through once
-  more, has its take refitted; and speed's tail sequences are refitted after a second trip. There the tests hold the
-  `AnimationConstraint` rig to come back as the `Motor6D` rig does, and leave speed's sequences out.
+  unedited, at the default export and the Fixture's, on frame 0 and on frame 10, twice, near and far, each sequence
+  back as stored and no joint warned of; the waist's bone moved in edit mode; the R15 exported posed; and a key of
+  speed's `Tail20`, deep in its tail, moved 0.01 studs or a tenth of a degree, near and far, back as a new fit that
+  holds the move.
 
 ### Attachments and bones
 
@@ -908,19 +905,29 @@ An FBX with no node that has `roblox_class` is a file of today, a clip or a mode
 - **A fit loses the tags** of the `Keyframe`s and `Pose`s as well as their attributes, and warns of both; a
   `KeyframeMarker` keeps its own.
 - **What Blender's default bake leaves out is no edit.** Blender's exporter, at its default
-  `bake_anim_simplify_factor` of 1, leaves a frame out of a curve where it differs from the key kept before it by no
-  more than a thousandth of the two's size, or a ten-thousandth near 0 (`fbx_utils.py`'s `simplify`), and the curve
-  between the keys it keeps strays from the frames it left out past the unedited level. So a take plays its stored
-  sequence where, at each frame and bone, the pose is within the unedited level, or it is once each axis of the bone's
-  `Lcl` curves that has no key at the frame takes the value the stored sequence gives it there, and that value is one
-  Blender would have left out beside the key before it (with a millionth more for the float32 the key is in). An
-  axis keyed at the frame is held to the unedited level as it is, so an edited key is seen. Only a bone with Blender's
-  rotation order (XYZ) and no pre- or post-rotation is read so. Run: five of the game's clips (`walk`, `run`, `idle`,
-  `jump`, `combat/block`) on the R15, one trip with Blender's default bake, each came back whole (each came back
-  fitted again before), and a key of each moved a degree came back as a new fit. A second trip at the default is
-  fitted again: Blender's importer puts the keys it reads into its own bone space, whose straight line between the
-  keys the first export kept is no straight line in `Lcl`, so the frames the first export left out come back as keys
-  up to 0.0004 studs off (`walk`). With the bake settings of [`conversion.md`](conversion.md)'s Fixture
+  `bake_anim_simplify_factor` of 1, leaves a frame out of a curve where it differs from the frame beside it and from
+  the key kept before it by no more than a thousandth of the two's size, or a ten-thousandth near 0 (`fbx_utils.py`'s
+  `simplify`), keeps the first and the last, and the curve between the keys it keeps strays from the frames it left out
+  past the unedited level. Taken through Blender again, its importer bakes that straight line, and the second export
+  keeps frames on it that the first left out, off the stored sequence by up to two of Blender's thresholds (run:
+  speed's TailIdle, `Tail04`'s Y angle at frame 235 0.0077 degrees off against a threshold of 0.004; the most stayed at
+  two over trips three to five). Its Euler angles can also be of another branch on the next trip (`Tail01`'s Y angle,
+  -165 degrees on one, 195 on the next), and the threshold is of their size. So a take plays its stored sequence
+  where, at each frame and bone, the pose is within the unedited level, or it is once each axis of the bone's `Lcl`
+  curves takes a value Blender can have given it there: the value the stored sequence gives it, or that value as one
+  or two default exports thin the axis (`blender_thinned`, the first in each branch, 0, 180 and 360 degrees either
+  way), within the unedited level where the axis is keyed at the frame, and one Blender would have left out beside the
+  key before it where it isn't. The noise allowed on an axis is the unedited level, a bone's translation's as far from
+  the origin (A bone far from the origin, below): far from the origin a kept key carries about 0.001 studs of Blender's
+  float32 noise (run: speed 5000 studs out, its tail bones' keys 0.0011 to 0.0015 studs off, and `Tail10`'s TailIdle
+  at frame 100 0.00017 studs off a value Blender would leave out by 0.00011). An edited key is off every one of those
+  values past it, and is seen. Only a bone with Blender's rotation order (XYZ) and no pre- or post-rotation is read
+  so. Run: five of the game's clips (`walk`, `run`, `idle`, `jump`, `combat/block`) on the R15, one trip with
+  Blender's default bake, each came back whole (each came back fitted again before), and a key of each moved a degree
+  came back as a new fit; `walk` through three trips at the default came back whole (from the second it was fitted
+  again before, its left-out frames back as keys up to 0.0004 studs off); omni-forge's forms near and far, on frame 0
+  and on frame 10, twice; and a key of speed's `Tail20` moved 0.01 studs or a tenth of a degree came back as a new
+  fit, near and far. With the bake settings of [`conversion.md`](conversion.md)'s Fixture
   (`bake_anim_simplify_factor` 0.000001) every trip comes back whole.
 
 ### Materials
@@ -2013,8 +2020,20 @@ over `cy` of the node's own FBX turn or any of its FBX ancestors', where that is
 more than 0.001 radians, so an edit near the lock that is smaller than that is taken as noise, and a node with a `cy`
 under that comes back turned by Blender's noise. A `cy` under 16 steps is the lock itself, where Blender works the
 angles out another way and keeps them (a plain quarter turn came back within 0.0000006 radians), and allows nothing
-more. It holds for every place compared so: a part's `CFrame`, an `Attachment`'s or `Bone`'s, a joint's `C0` and `C1`,
-and a `Model`'s pivot. Nothing else
+more.
+
+**A bone's rest far from the origin.** Blender rebuilds a bone from its head and tail, each in float32 in its armature's
+space, so far from the origin a bone that isn't along the armature's axes comes back turned by up to a float32 step of
+its place over its length: the R15 exported on frame 10 5000 studs out, its bones resting at the pose, came back from a
+second trip with `LowerTorso` turned 0.000035 radians, past the 0.000005 a turn allows, and with its parts and
+attachments read as moved; speed's tail, bones about 0.2 studs long, came back with `JointCover20` and `JointCover21`
+turned 0.0011 radians. Decision: a turn under a bone also agrees within a float32 step of the largest coordinate of the
+bone's place over the bone's length as Blender's importer makes it (the mean distance to the bones under it, else its
+parent bone's length, else 1, and at least 0.01 studs), never more than 0.01 radians, the most of the node's and its
+FBX ancestors' as with gimbal lock. At the origin that is nothing; 5000 studs out it is 0.0024 radians (0.14 degrees) on
+a bone 0.2 studs long and 0.0005 radians on one a stud long, so a rest edit smaller than that on such a bone so far out
+is taken as noise, as Blender itself can't hold it. It holds for every place compared so: a part's `CFrame`, an
+`Attachment`'s or `Bone`'s, a joint's `C0` and `C1`, and a `Model`'s pivot. Nothing else
 scales a tolerance by a value: Conflicts' other numbers are fixed (`compare`'s 0.001 studs, 0.1 degrees and 0.000001,
 the clip levels), the mesh hash is of the float32 values themselves with no tolerance (an axis with no extent is left
 at 0 in it), and the check that a transform is the one written (`SAME_TRANSFORM`) is 0.0001 of the larger of the value

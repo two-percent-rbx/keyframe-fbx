@@ -264,6 +264,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- A take Blender's default export thinned comes back as its stored sequence
+  from a second trip too, and far from the origin: the reader allows the
+  straight line a first thinning leaves, which a second trip keys, the Euler
+  angles Blender turns to another branch, and the float32 noise of a key far
+  out, within the unedited level. Speed's tail sequences, refitted after a
+  second trip or far out, come back exact; an edited key is still a new fit.
+- A bone's rest far from the origin, rebuilt by Blender from its head and
+  tail in float32, is no edit within the turn that noise allows over its
+  length, so a rig exported on frame 10 comes back unposed from a second trip
+  far out.
 - A part turned near Blender's gimbal lock (a quarter turn about one axis
   and a little about another) comes back with its stored `CFrame` through
   Blender: the reader allows the noise of Blender's float32 XYZ Euler
