@@ -3,7 +3,9 @@
 //! sequence against a new fit, and round trips, through Blender too.
 
 use super::{
-    Assets, compare_models, export, fbx_to_tree, generic, model, reader, scene,
+    Assets, compare_models, export, fbx_to_tree,
+    generated_tests::{Capture, warnings_about},
+    generic, model, reader, scene,
     takes::{self, escape, id_of, is_cut, is_named_through_blender, sequence_name, unescape},
     tree_tests::{bundled, child, differences},
     tree_to_fbx,
@@ -1293,6 +1295,11 @@ fn sway_then_turn(name: &str, peak: f32) -> InstanceBuilder {
 /// the most, from its first (the rest) through the one at the take's time
 /// `through`, with the straight line between those two, by time.
 fn flatten(nodes: &mut [Node], take: &str, through: f64) {
+    flatten_between(nodes, take, None, through);
+}
+
+/// As `flatten`, from the key at the take's time `from` where it is given.
+fn flatten_between(nodes: &mut [Node], take: &str, from: Option<f64>, through: f64) {
     const TICKS_PER_SECOND: f64 = 46_186_158_000.0;
     let rotations: Vec<i64> = curves_of(nodes, take)
         .into_iter()
@@ -1331,16 +1338,19 @@ fn flatten(nodes: &mut [Node], take: &str, through: f64) {
     assert!(range(&values) > 0.5, "the take sways: {values:?}");
     // The take's keys start at the rest, a frame before its time 0.
     let seconds = |at: usize| (times[at] - times[1]) as f64 / TICKS_PER_SECOND;
-    let last = (0..times.len())
-        .rfind(|&at| seconds(at) <= through + 0.001)
-        .unwrap();
-    assert!(
-        (seconds(last) - through).abs() < 0.001,
-        "no key at {through}"
-    );
-    let (first_value, last_value) = (values[0], values[last]);
-    for at in 0..=last {
-        let along = ((times[at] - times[0]) as f64 / (times[last] - times[0]) as f64) as f32;
+    let key_at = |time: f64| {
+        let at = (0..times.len())
+            .rfind(|&at| seconds(at) <= time + 0.001)
+            .unwrap();
+        assert!((seconds(at) - time).abs() < 0.001, "no key at {time}");
+        at
+    };
+    let last = key_at(through);
+    let first = from.map_or(0, key_at);
+    let (first_value, last_value) = (values[first], values[last]);
+    for at in first..=last {
+        let along =
+            ((times[at] - times[first]) as f64 / (times[last] - times[first]) as f64) as f32;
         values[at] = first_value + (last_value - first_value) * along;
     }
     let line = values;
@@ -1553,7 +1563,7 @@ fn blender_thinned_keeps_the_frames_blender_s_simplify_keeps() {
 fn branches_from(start: [f64; 3], poses: &[[f64; 3]]) -> [Vec<f64>; 3] {
     let exports: Vec<_> = poses
         .iter()
-        .map(|pose| (super::math::euler([0, 1, 2], pose), takes::EULER_NOISE))
+        .map(|pose| (super::math::euler([0, 1, 2], pose), [takes::EULER_NOISE; 3]))
         .collect();
     takes::euler_branches(&start, &exports).map(|mut branches| {
         branches.sort_by(f64::total_cmp);
@@ -1743,23 +1753,209 @@ fn round_the_turn(name: &str) -> InstanceBuilder {
 
 #[test]
 fn a_take_another_take_s_pose_starts_a_turn_away_is_thinned_there() {
+    let _ = log::set_logger(&Capture);
+    log::set_max_level(log::LevelFilter::Warn);
     // On the rig resting 30 degrees about X, Blender exporting on frame 10
-    // with Turn the active action starts Sway's curve compatible with
-    // Turn's pose there, -165 degrees, at -330, where its threshold
-    // flattens the sway to the line from the rest to its end, 0.45 degrees
-    // off at half a second: Sway as stored, and an edit that flattens it so
-    // is lost to it.
-    let (dom, model) = turned_root_rig(30.0, vec![round_the_turn("Turn"), sway("Sway")]);
-    let tree = edited(&dom, model, |nodes| flatten(nodes, "Sway", 1.0));
-    assert_same(&dom, model, &tree);
-    // With no take's pose half a turn from the rest, it is an edit.
-    let (dom, model) = turned_root_rig(30.0, vec![sway("Sway"), sequence("Walk", &WALK)]);
+    // with BesideTurn the active action starts BesideSway's curve
+    // compatible with BesideTurn's pose there, -165 degrees, at -330, where
+    // its threshold flattens the sway to the line from the rest to its end,
+    // 0.45 degrees off at half a second: BesideSway as stored, and an edit
+    // that flattens it so is lost to it, with a warning.
+    let (dom, model) =
+        turned_root_rig(30.0, vec![round_the_turn("BesideTurn"), sway("BesideSway")]);
     let tree = edited(&dom, model, |_| ());
     assert_same(&dom, model, &tree);
-    let tree = edited(&dom, model, |nodes| flatten(nodes, "Sway", 1.0));
-    let expected = sequence_named(&dom, model, "Sway")[0];
-    let back = sequence_named(tree.dom(), tree.roots()[0], "Sway")[0];
+    assert!(thinning_warnings("BesideSway").is_empty());
+    let tree = edited(&dom, model, |nodes| flatten(nodes, "BesideSway", 1.0));
+    assert_same(&dom, model, &tree);
+    let warned = thinning_warnings("BesideSway");
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert_absorbed(&warned[0], "LowerTorso's curve about X", 0.45);
+    assert!(thinning_warnings("BesideTurn").is_empty());
+    // With no take's pose half a turn from the rest, it is an edit.
+    let (dom, model) = turned_root_rig(30.0, vec![sway("AloneSway"), sequence("Walk", &WALK)]);
+    let tree = edited(&dom, model, |_| ());
+    assert_same(&dom, model, &tree);
+    let tree = edited(&dom, model, |nodes| flatten(nodes, "AloneSway", 1.0));
+    let expected = sequence_named(&dom, model, "AloneSway")[0];
+    let back = sequence_named(tree.dom(), tree.roots()[0], "AloneSway")[0];
     assert!(!differences(&dom, expected, tree.dom(), back).is_empty());
+    assert!(thinning_warnings("AloneSway").is_empty());
+}
+
+/// The warnings so far that an edit of the take named `take` can't be told
+/// from Blender's thinning of a curve started a turn away.
+fn thinning_warnings(take: &str) -> Vec<String> {
+    warnings_about("can't be told from Blender's thinning")
+        .into_iter()
+        .filter(|warning| warning.contains(&format!("{take} ")))
+        .collect()
+}
+
+/// That `warning` names `curve` and a deviation within a hundredth of a
+/// degree of `degrees`.
+fn assert_absorbed(warning: &str, curve: &str, degrees: f64) {
+    assert!(warning.contains(curve), "{warning}");
+    let size: f64 = warning
+        .split("up to ")
+        .nth(1)
+        .and_then(|rest| rest.split(' ').next())
+        .and_then(|size| size.parse().ok())
+        .unwrap_or_else(|| panic!("no size in {warning}"));
+    assert!((size - degrees).abs() < 0.01, "{warning}");
+}
+
+/// The sway near the rest through a second, then on about X to `peak`
+/// degrees from 1.1 to 1.2 seconds, so that frame 71 is there, back to 60
+/// and to 0.
+fn sway_then_round(name: &str, peak: f32) -> InstanceBuilder {
+    let degrees = |angle: f32| angle.to_radians();
+    sequence(
+        name,
+        &[
+            (0.0, 0.0, 0.0),
+            (0.5, degrees(0.6), 0.0),
+            (1.0, degrees(0.3), 0.0),
+            (1.1, degrees(peak), 0.0),
+            (1.2, degrees(peak), 0.0),
+            (1.4, degrees(60.0), 0.0),
+            (1.6, 0.0, 0.0),
+        ],
+    )
+}
+
+#[test]
+fn a_sway_flattened_where_its_take_turns_past_half_a_turn_is_read_as_stored_with_a_warning() {
+    let _ = log::set_logger(&Capture);
+    log::set_max_level(log::LevelFilter::Warn);
+    // On the rig resting 30 degrees about X, a take turning on to 195
+    // degrees, -165, Blender can export on a frame in its turn, starting its
+    // curve at -330 and thinning it at the threshold of angles near 330: its
+    // sway near 0 after the turn, or near 30 before it, flattened to a line
+    // 0.45 degrees off can't be told from that, and is read as stored, with
+    // a warning.
+    for (name, from, through, made) in [
+        ("AfterTurn", Some(0.6), 1.6, round_the_turn("AfterTurn")),
+        (
+            "BeforeTurn",
+            None,
+            1.0,
+            sway_then_round("BeforeTurn", 165.0),
+        ),
+    ] {
+        let (dom, model) = turned_root_rig(30.0, vec![made]);
+        let tree = edited(&dom, model, |_| ());
+        assert_same(&dom, model, &tree);
+        assert!(thinning_warnings(name).is_empty());
+        let tree = edited(&dom, model, |nodes| {
+            flatten_between(nodes, name, from, through);
+        });
+        assert_same(&dom, model, &tree);
+        let warned = thinning_warnings(name);
+        assert_eq!(warned.len(), 1, "{warned:?}");
+        assert_absorbed(&warned[0], "LowerTorso's curve about X", 0.45);
+    }
+    // Turning on to 170 only, 140 degrees from the rest, Blender starts its
+    // curve in its branch on every frame, and the sway flattened is an edit.
+    let (dom, model) = turned_root_rig(30.0, vec![sway_then_round("ShortTurn", 140.0)]);
+    let tree = edited(&dom, model, |nodes| flatten(nodes, "ShortTurn", 1.0));
+    let expected = sequence_named(&dom, model, "ShortTurn")[0];
+    let back = sequence_named(tree.dom(), tree.roots()[0], "ShortTurn")[0];
+    assert!(!differences(&dom, expected, tree.dom(), back).is_empty());
+    assert!(thinning_warnings("ShortTurn").is_empty());
+}
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn a_sway_thinned_a_turn_away_through_blender_is_read_as_stored_with_a_warning() {
+    use super::parts_tests::through_blender_with;
+    let _ = log::set_logger(&Capture);
+    log::set_max_level(log::LevelFilter::Warn);
+    // On the rig resting 30 degrees about X, a take turning on to 195
+    // degrees exported on a frame in its turn and then on frame 0 comes back
+    // with its sway the line its thinning a turn away leaves, 0.45 degrees
+    // off, and the sway flattened to that line and exported once on frame 0
+    // comes back the same: each is read as stored, with a warning.
+    for (name, from, through, frame, made) in [
+        (
+            "TurnThenSway",
+            Some(0.6),
+            1.6,
+            10,
+            round_the_turn("TurnThenSway"),
+        ),
+        (
+            "SwayThenTurn",
+            None,
+            1.0,
+            71,
+            sway_then_round("SwayThenTurn", 165.0),
+        ),
+    ] {
+        let (dom, model) = turned_root_rig(30.0, vec![made]);
+        let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+        let on_frame = format!("bpy.context.scene.frame_set({frame})\n");
+        let turned = through_blender_with(&through_blender_with(&fbx, &on_frame), "");
+        let mut nodes = generic::nodes(&dom, &[model], bundled()).unwrap();
+        flatten_between(&mut nodes, name, from, through);
+        let edited = through_blender_with(&writer::write(&nodes), "");
+        for (what, fbx) in [
+            (format!("on frame {frame} and then on frame 0"), turned),
+            ("flattened, on frame 0".to_owned(), edited),
+        ] {
+            let before = thinning_warnings(name).len();
+            let tree = fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap();
+            let found = differences(&dom, model, tree.dom(), tree.roots()[0]);
+            assert!(found.is_empty(), "{name} {what}:\n{}", found.join("\n"));
+            let warned = thinning_warnings(name);
+            assert_eq!(warned.len(), before + 1, "{name} {what}: {warned:?}");
+            assert_absorbed(&warned[before], "LowerTorso's curve about X", 0.45);
+        }
+    }
+}
+
+/// On the R15: `LowerTorso` on about X from its rest to `peak` degrees by
+/// half a second, held there to a second.
+fn turn_to(name: &str, peak: f32) -> InstanceBuilder {
+    sequence(
+        name,
+        &[
+            (0.0, 0.0, 0.0),
+            (0.5, peak.to_radians(), 0.0),
+            (1.0, peak.to_radians(), 0.0),
+        ],
+    )
+}
+
+#[test]
+fn another_take_s_pose_short_of_half_a_turn_starts_no_turn() {
+    let _ = log::set_logger(&Capture);
+    log::set_max_level(log::LevelFilter::Warn);
+    // Blender starts a curve resting at 0 a turn away only where the active
+    // take's pose is half a turn from it to Blender's float32 noise: in
+    // Blender 5.3's Python, poses at 179, 179.5, 179.9 and -179.5 degrees
+    // all start it at 0. So NearSway flattened to the line from the rest to
+    // its end, 0.45 degrees off, is an edit beside a turn to any of those,
+    // and beside one to 180 can't be told from Blender's thinning, and is
+    // read as stored with a warning.
+    for peak in [179.0, 179.5, 179.9, 180.0, 180.5] {
+        let before = thinning_warnings("NearSway").len();
+        let (dom, model) = rig(vec![sway("NearSway"), turn_to("NearTurn", peak)]);
+        let tree = edited(&dom, model, |nodes| flatten(nodes, "NearSway", 1.0));
+        let expected = sequence_named(&dom, model, "NearSway")[0];
+        let back = sequence_named(tree.dom(), tree.roots()[0], "NearSway")[0];
+        let found = differences(&dom, expected, tree.dom(), back);
+        assert_eq!(found.is_empty(), peak == 180.0, "{peak}: {found:?}");
+        let warned = thinning_warnings("NearSway");
+        assert_eq!(
+            warned.len() - before,
+            usize::from(peak == 180.0),
+            "{peak}: {warned:?}"
+        );
+        if peak == 180.0 {
+            assert_absorbed(&warned[before], "LowerTorso's curve about X", 0.45);
+        }
+    }
 }
 
 #[test]
@@ -1767,30 +1963,62 @@ fn a_take_another_take_s_pose_starts_a_turn_away_is_thinned_there() {
 fn takes_round_a_turn_come_back_whole_from_two_trips_on_either_frame() {
     use super::animation_constraints_tests::{FAR, moved_by, trips};
     use super::parts_tests::through_blender_with;
-    // Exported on frame 10 with Turn active, Blender starts both takes'
-    // `LowerTorso` X a turn back of where it starts them on frame 0, and
-    // thins them there; then on frame 0 in their own branch, and so the
-    // other way.
+    let _ = log::set_logger(&Capture);
+    log::set_max_level(log::LevelFilter::Warn);
+    let warned = || thinning_warnings("RoundTurn").len() + thinning_warnings("RoundSway").len();
+    // Exported on frame 10 with RoundTurn active, the file's first take,
+    // Blender starts both takes' `LowerTorso` X a turn back of where it
+    // starts them on frame 0, and thins them there; then on frame 0 in their
+    // own branch, and so the other way. Blender writes its takes in name
+    // order, so on the second trip RoundSway is the first and the active
+    // one, its pose at frame 10 near 30, and on frame 10 too it starts them
+    // at 30. So exported on frame 0, or once, each comes back with no
+    // warning; exported on frame 10 and then again, RoundSway's sway is the
+    // line its thinning a turn away left, which an edit can be, and is
+    // warned of.
     for at in [[0.0; 3], FAR] {
-        let (dom, model) = turned_root_rig(30.0, vec![round_the_turn("Turn"), sway("Sway")]);
+        let (dom, model) =
+            turned_root_rig(30.0, vec![round_the_turn("RoundTurn"), sway("RoundSway")]);
         let (dom, model) = moved_by(&dom, model, at);
         let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
         for (what, once) in trips(&fbx, "") {
+            let is_default_on_frame_10 = what == "default export on frame 10";
+            let is_on_frame_10 = what.ends_with("on frame 10");
             let what = format!("{at:?} {what}");
+            let before = warned();
             let tree = fbx_to_tree(&once, &BTreeMap::new(), "unused").unwrap();
             let found = differences(&dom, model, tree.dom(), tree.roots()[0]);
             assert!(found.is_empty(), "{what}:\n{}", found.join("\n"));
+            assert_eq!(warned(), before, "{what} warns");
             for (frame, edit) in [("frame 0", ""), ("frame 10", ON_FRAME_10)] {
                 let twice = through_blender_with(&once, edit);
+                let before = warned();
+                let sway_before = thinning_warnings("RoundSway").len();
                 let tree = fbx_to_tree(&twice, &BTreeMap::new(), "unused").unwrap();
                 let found = differences(&dom, model, tree.dom(), tree.roots()[0]);
-                assert!(
-                    found.is_empty(),
-                    "{what}, then the default export on {frame}:\n{}",
-                    found.join("\n")
-                );
+                let what = format!("{what}, then the default export on {frame}");
+                assert!(found.is_empty(), "{what}:\n{}", found.join("\n"));
+                if is_default_on_frame_10 {
+                    let sway = thinning_warnings("RoundSway");
+                    assert!(sway.len() > sway_before, "{what} doesn't warn: {sway:?}");
+                } else if is_on_frame_10 == (frame == "frame 10") {
+                    assert_eq!(warned(), before, "{what} warns");
+                }
             }
         }
+        // Named so that Blender lists the turning take first, it is the
+        // active one on both trips, which start both takes' curves at -330,
+        // and the two come back with no warning.
+        let (dom, model) =
+            turned_root_rig(30.0, vec![round_the_turn("FirstTurn"), sway("SecondSway")]);
+        let (dom, model) = moved_by(&dom, model, at);
+        let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+        let twice = through_blender_with(&through_blender_with(&fbx, ON_FRAME_10), ON_FRAME_10);
+        let tree = fbx_to_tree(&twice, &BTreeMap::new(), "unused").unwrap();
+        let found = differences(&dom, model, tree.dom(), tree.roots()[0]);
+        assert!(found.is_empty(), "{at:?} first turn:\n{}", found.join("\n"));
+        assert!(thinning_warnings("FirstTurn").is_empty());
+        assert!(thinning_warnings("SecondSway").is_empty());
     }
 }
 

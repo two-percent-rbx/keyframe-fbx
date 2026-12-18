@@ -280,7 +280,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   dropped. Where a take's pose is more than half a turn from the rest, an edit
   of the curve as small as Blender's threshold a turn away (0.72 degrees near
   0) can't be told from a trip's thinning, and is read as the stored sequence
-  with no warning (see `docs/mapping.md`).
+  with a warning that names the take, the bone, the axis and how far the curve
+  is off, where that is past what the file's own branch can leave (two of
+  Blender's thresholds at the angle, so a curve near ±180, whose branches thin
+  alike, warns of none); a file whose trips each started its curves in one
+  branch reads with none (see `docs/mapping.md`). Another take's poses start a
+  turn only within Blender's float32 noise of half a turn from the rest, its
+  stored sequence's where it plays that, so a sway flattened beside a take
+  turning on to 179.9 degrees is a new fit.
 - A bone's rest far from the origin, rebuilt by Blender from its head and
   tail in float32, is no edit within the turn that noise allows over its
   length, so a rig exported on frame 10 comes back unposed from a second trip
