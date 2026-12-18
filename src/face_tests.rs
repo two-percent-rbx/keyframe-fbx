@@ -567,3 +567,209 @@ fn a_body_take_and_a_face_take_on_one_rig_far_from_the_origin_come_back_from_ble
         }
     }
 }
+
+// A mood clip, as Roblox's own saves it.
+
+/// The names of the face controls of `MoodNeutral`, Roblox's own clip.
+const MOOD_CONTROLS: [(&str, f64); 4] = [
+    ("RightLipCornerPuller", 1.0),
+    ("LeftLipStretcher", 0.619_047_619_047_619_1),
+    ("LeftLipCornerPuller", 1.0),
+    ("RightLipStretcher", 0.619_047_619_047_619_1),
+];
+
+/// A clip laid out as Roblox's own face clip `MoodNeutral` is: a
+/// `KeyframeSequence` of `Core` priority whose keyframe holds
+/// `HumanoidRootPart`, `LowerTorso`, `UpperTorso` and `Head` poses, each of
+/// weight 0 and `Linear` `In`, and a `FaceControls` Folder under the head of
+/// weight-1, `Linear` `In` `NumberPose`s with a `Float64` `Value`, with an
+/// `AnimationRigData` child beside the keyframe.
+fn mood(name: &str) -> InstanceBuilder {
+    let identity = || CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity());
+    let numbers = MOOD_CONTROLS.iter().map(|&(control, value)| {
+        InstanceBuilder::new("NumberPose")
+            .with_name(control)
+            .with_property("Value", value)
+            .with_property("Weight", 1.0f32)
+            .with_property("EasingStyle", Enum::from_u32(0))
+            .with_property("EasingDirection", Enum::from_u32(0))
+    });
+    let head = pose("Head", identity(), 0.0).with_child(
+        InstanceBuilder::new("Folder")
+            .with_name(FACE_CONTROLS)
+            .with_children(numbers),
+    );
+    let body = pose("HumanoidRootPart", identity(), 0.0).with_child(
+        pose("LowerTorso", identity(), 0.0)
+            .with_child(pose("UpperTorso", identity(), 0.0).with_child(head)),
+    );
+    InstanceBuilder::new("KeyframeSequence")
+        .with_name(name)
+        .with_property("Loop", false)
+        .with_property("Priority", Enum::from_u32(1000))
+        .with_property("AuthoredHipHeight", 2.0f32)
+        .with_child(
+            InstanceBuilder::new("Keyframe")
+                .with_name("Keyframe")
+                .with_property("Time", 0.0f32)
+                .with_child(body),
+        )
+        .with_child(
+            InstanceBuilder::new("AnimationRigData")
+                .with_name("SS_lower_v7AnimationRigData")
+                .with_property(
+                    "label",
+                    rbx_dom_weak::types::BinaryString::from(vec![
+                        2, 0, 0, 0, 21, 0, 0, 0, 0, 0, 0, 0,
+                    ]),
+                )
+                .with_property(
+                    "Generic",
+                    rbx_dom_weak::types::BinaryString::from(vec![
+                        255, 255, 255, 255, 0, 0, 0, 0, 0,
+                    ]),
+                ),
+        )
+}
+
+/// A `KeyframeSequence` and what is under it, copied from a model file.
+fn copy_instance(dom: &WeakDom, referent: Ref) -> InstanceBuilder {
+    let instance = dom.get_by_ref(referent).unwrap();
+    let mut builder = InstanceBuilder::new(instance.class.as_str()).with_name(&instance.name);
+    for (name, value) in &instance.properties {
+        builder = builder.with_property(*name, value.clone());
+    }
+    builder.with_children(
+        instance
+            .children()
+            .iter()
+            .map(|&child| copy_instance(dom, child))
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// That the FBX's tree is `dom`'s but for the sequence's empty `Attributes`
+/// and `Tags`, which the generic layer leaves out as it does any instance's,
+/// and that the clip's `Core` priority, its `AnimationRigData` and its face
+/// are as they were.
+fn assert_mood_whole(dom: &WeakDom, model: Ref, fbx: &[u8], name: &str) {
+    let tree = fbx_to_tree(fbx, &BTreeMap::new(), "unused").unwrap();
+    assert_same(dom, model, &tree);
+    let expected = sequence_named(dom, model, name)[0];
+    let found = sequence_named(tree.dom(), tree.roots()[0], name)[0];
+    let priority = |dom: &WeakDom, sequence: Ref| {
+        dom.get_by_ref(sequence).unwrap().properties[&"Priority".into()].clone()
+    };
+    assert_eq!(priority(dom, expected), priority(tree.dom(), found));
+    let rig_data = |dom: &WeakDom, sequence: Ref| {
+        let data: Vec<_> = dom
+            .get_by_ref(sequence)
+            .unwrap()
+            .children()
+            .iter()
+            .map(|&child| dom.get_by_ref(child).unwrap())
+            .filter(|child| child.class == "AnimationRigData")
+            .collect();
+        assert_eq!(data.len(), 1);
+        (
+            data[0].name.clone(),
+            data[0].properties[&"label".into()].clone(),
+            data[0].properties[&"Generic".into()].clone(),
+        )
+    };
+    assert_eq!(rig_data(dom, expected), rig_data(tree.dom(), found));
+    let before = sequence::read(&sequence_bytes(dom, expected)).unwrap();
+    let after = sequence::read(&sequence_bytes(tree.dom(), found)).unwrap();
+    assert_eq!(before.faces.len(), after.faces.len());
+    assert_eq!(before.names, after.names);
+    for face in &before.faces {
+        let again = after
+            .faces
+            .iter()
+            .find(|again| again.name == face.name)
+            .unwrap();
+        let (value, weight) = (face.entries[0].unwrap(), again.entries[0].unwrap());
+        assert_eq!(value.value, weight.value, "{}", face.name);
+        assert_eq!(value.weight, 1.0);
+        assert_eq!(weight.weight, 1.0);
+    }
+}
+
+/// That a clip laid out as `MoodNeutral` is a take on the R15, each control
+/// a bone, and comes back whole.
+fn assert_mood_is_a_take(dom: &WeakDom, model: Ref, name: &str, controls: &[&str]) -> Vec<u8> {
+    let fbx = tree_to_fbx(dom, &[model], &Assets::new()).unwrap();
+    assert_eq!(take_names(&fbx), [name]);
+    let mut bones: Vec<String> = control_bones(&fbx).into_keys().collect();
+    bones.sort();
+    let mut wanted: Vec<String> = controls.iter().map(|&control| control.to_owned()).collect();
+    wanted.push(FACE_CONTROLS.to_owned());
+    wanted.sort();
+    assert_eq!(bones, wanted);
+    assert_mood_whole(dom, model, &fbx, name);
+    assert_eq!(fbx, tree_to_fbx(dom, &[model], &Assets::new()).unwrap());
+    fbx
+}
+
+#[test]
+fn a_clip_laid_out_as_roblox_s_mood_clips_are_is_a_take_and_comes_back_whole() {
+    let (dom, model) = rig(vec![mood("MoodNeutral")]);
+    let controls: Vec<&str> = MOOD_CONTROLS.iter().map(|&(control, _)| control).collect();
+    assert_mood_is_a_take(&dom, model, "MoodNeutral", &controls);
+    let expected = sequence_named(&dom, model, "MoodNeutral")[0];
+    for (control, value) in MOOD_CONTROLS {
+        let found = face_at(&dom, expected, control, 0.0);
+        assert!((found - value).abs() < 1e-6, "{control}: {found}");
+    }
+}
+
+/// `MoodNeutral`, Roblox's own face clip as Studio saved it, from the file
+/// `RBX_FBX_MOOD` names.
+fn real_mood() -> InstanceBuilder {
+    let path = std::env::var("RBX_FBX_MOOD").expect("RBX_FBX_MOOD names MoodNeutral.rbxm");
+    let dom = model::read(&std::fs::read(path).unwrap()).unwrap();
+    copy_instance(&dom, dom.root().children()[0])
+}
+
+#[test]
+#[ignore = "needs RBX_FBX_MOOD, Roblox's MoodNeutral.rbxm"]
+fn roblox_s_own_mood_clip_is_a_take_and_comes_back_whole() {
+    let (dom, model) = rig(vec![real_mood()]);
+    let controls: Vec<&str> = MOOD_CONTROLS.iter().map(|&(control, _)| control).collect();
+    assert_mood_is_a_take(&dom, model, "MoodNeutral", &controls);
+    let expected = sequence_named(&dom, model, "MoodNeutral")[0];
+    for (control, value) in MOOD_CONTROLS {
+        let found = face_at(&dom, expected, control, 0.0);
+        assert!((found - value).abs() < 1e-6, "{control}: {found}");
+    }
+}
+
+#[test]
+#[ignore = "needs RBX_FBX_MOOD, Roblox's MoodNeutral.rbxm, and Blender 5.3"]
+fn roblox_s_own_mood_clip_comes_back_whole_from_blender() {
+    let (dom, model) = rig(vec![real_mood()]);
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    for frame in ["", super::takes_tests::ON_FRAME_10] {
+        for (once, label) in through_blender_both(&fbx, frame) {
+            println!("{label}");
+            assert_mood_whole(&dom, model, &once, "MoodNeutral");
+            let twice = through_blender_simplified(&once, frame, "0.000001");
+            assert_mood_whole(&dom, model, &twice, "MoodNeutral");
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn a_clip_laid_out_as_roblox_s_mood_clips_are_comes_back_whole_from_blender() {
+    let (dom, model) = rig(vec![mood("MoodNeutral")]);
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    for frame in ["", super::takes_tests::ON_FRAME_10] {
+        for (once, label) in through_blender_both(&fbx, frame) {
+            println!("{label}");
+            assert_mood_whole(&dom, model, &once, "MoodNeutral");
+            let twice = through_blender_simplified(&once, frame, "0.000001");
+            assert_mood_whole(&dom, model, &twice, "MoodNeutral");
+        }
+    }
+}

@@ -7,6 +7,11 @@ update a fixture, copy both files over.
 
 `docs/conversion.md` (Fixture) says how each was made.
 
+Roblox's own face clip, `MoodNeutral.rbxm`, isn't kept here, as it is Roblox's asset: the ignored tests in
+`src/face_tests.rs` read it from the file `RBX_FBX_MOOD` names, and a clip built in code in its layout (a `Core`
+`KeyframeSequence` of weight-0 body poses, a `FaceControls` folder of `NumberPose`s under the head pose and an
+`AnimationRigData` child) stands in for it in the others.
+
 The model fixtures are beside what made them, as `<name>.fbx` and `<name>.expected.json`, both written by
 `rigged_watch.py` in Blender:
 
