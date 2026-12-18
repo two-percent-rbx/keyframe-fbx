@@ -499,6 +499,18 @@ fn the_generated_cards_come_back_the_same_through_blender() {
 
 #[test]
 #[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn round_parts_and_primitives_come_back_the_same_through_blender() {
+    let (dom, model) = off_round();
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    assert_same(
+        &dom,
+        model,
+        &tree_of(&super::tree_tests::through_blender(&fbx)),
+    );
+}
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
 fn a_primitive_scaled_and_a_ribbon_widened_in_blender_come_back_as_edited() {
     let (dom, model) = generated();
     let tree = blended(&dom, model, EDITS);
