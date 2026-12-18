@@ -33,7 +33,7 @@ Words used here:
 | `Part` (`Block`, `Ball`, `Cylinder`, `Wedge`, `CornerWedge`), `WedgePart`, `CornerWedgePart`, `TrussPart`, every class under them (`Seat`, `SpawnLocation`, `FlagStand`, `SkateboardPlatform`), and `VehicleSeat` (a `BasePart`, drawn as a block) | a generated mesh, `roblox_class` and `Shape` | the class, sized from the mesh's bounds, its geometry ignored; a `MeshPart` once `roblox_class` is deleted | `tree_to_fbx`, `fbx_to_tree` (slice 2) |
 | `UnionOperation`, `IntersectOperation`, `NegateOperation`, `PartOperation` | a mesh of its solved shape (`SolidMeshHolder`), `roblox_class` and every property; an empty where the shape can't be read | the same, from its stored bytes, edited or not; a `MeshPart` of its shape with `--unions-as-meshparts` | `tree_to_fbx`, `fbx_to_tree`, `tree_to_fbx_with` (see Unions, As built) |
 | `Motor6D`, `Motor` (its base class) | a bone, its part's mesh parented to it unless the part is skinned | the same | `to-model`, `to-fbx`, `tree_to_fbx`, `fbx_to_tree` |
-| `AnimationConstraint` | a bone between its two attachments | `AnimationConstraint` | `to-fbx`, `tree_to_fbx`, `fbx_to_tree` |
+| `AnimationConstraint` | a bone between its two attachments, as a `Motor6D`'s (the R15 joint of Roblox's Avatar Joint Upgrade) | `AnimationConstraint`, the bone's rest moved in Blender in its attachments' `CFrame`s | `to-fbx`, `tree_to_fbx`, `fbx_to_tree` (see Joints, As built (Avatar Joint Upgrade)) |
 | `Weld`, `ManualWeld`, `Snap`, `WeldConstraint`, `RigidConstraint`, and the legacy joints `Glue`, `ManualGlue`, `Rotate`, `RotateP`, `RotateV`, `VelocityMotor` | the welded part's mesh parented to the other's, and an empty for the weld | the joint | `to-model` (`Weld`), `tree_to_fbx`, `fbx_to_tree` |
 | `Attachment` | an empty under its part's mesh | `Attachment` | `to-model` |
 | `Bone` | a bone | `Bone` | `tree_to_fbx`, `fbx_to_tree` (slice 6) |
@@ -644,8 +644,8 @@ rules above, or other than them:
   is generic where its bone is at its bind, its bind is still the record stored, and the generic value isn't there: an
   export with the armature at rest writes so. A bone whose bind moved, as edit mode moves it, is read as moved.
 - **A skinned part's joint** is found coming back by its `Part1`, the generic one: a `Motor6D`'s or a `Motor`'s whose
-  bone carries no mesh. An `AnimationConstraint` that moves a skinned part, which names it only through its
-  `Attachment1`, isn't found, so its frames stay generic.
+  bone carries no mesh, or the part an `AnimationConstraint`'s `Attachment1` is in (its `roblox_parent`, which a node
+  under a skinned mesh always has).
 - **A skinned part's joint's bone moved in edit mode** moves its pivot and leaves both parts where they were, as the
   mesh doesn't hang from the bone: Blender keeps the vertices where they are and rests the bone at its new place. So
   the joint keeps its generic `C0` and `C1` only where its parts are as they put them on each other and its bone is
@@ -704,10 +704,13 @@ root part: `HumanoidRootPart` has no joint, but an animation can pose it (see [`
   skinned (see Skinned meshes). That is the convention of [`conversion.md`](conversion.md) (The convention the FBX
   follows, and Rigs under KeyframeSequence to FBX): a pose's name is its bone's, so animations play. The bone's custom
   properties are the joint's (see Names for its name).
-- **`AnimationConstraint`**: a bone as a `Motor6D`'s, at `Attachment0`'s frame. It has no `C0`, `C1`, `Part0` or
-  `Part1`: its rest is its two attachments' `CFrame`s, each an empty under its part's mesh, and its serialised
-  `Transform` (the pose it was saved in) stays generic. Coming back, the attachments are read from their empties, and
-  the bone's rest is checked against them: where it disagrees, the attachments win, with a warning.
+- **`AnimationConstraint`**: a bone as a `Motor6D`'s, at `Attachment0`'s frame on `Part0` (`Attachment0`'s parent),
+  which is `Attachment1`'s on `Part1`. Its `C0`, `C1`, `Part0` and `Part1` are read-only aliases of its attachments'
+  `CFrame`s and parents, not saved: its rest is its two attachments' `CFrame`s, each also an empty under its part's
+  mesh, and its serialised `Transform` (the pose it was saved in), `IsKinematic`, `MaxForce`, `MaxTorque` and the rest
+  stay generic. Coming back, the bone is the joint, as a `Motor6D`'s is: its rest is read into its attachments'
+  `CFrame`s as a `Motor6D`'s into `C0` and `C1`, by the same rule (Conflicts), and an attachment's empty moved off the
+  bone is put back where the bone says, with a warning (see As built (Avatar Joint Upgrade)).
 - **`Weld`, `ManualWeld`, `Snap`, `WeldConstraint`, `RigidConstraint`** (the welds `rig.rs` moves as one), **and the
   legacy joints**: a weld is any `JointInstance` that is no `Motor`, which adds `Glue` and `ManualGlue` (rigid; `F0` to
   `F3` generic) and `Rotate`, `RotateP`, `RotateV` and `VelocityMotor` (legacy hinges, which at rest hold their parts at
@@ -719,6 +722,53 @@ root part: `HumanoidRootPart` has no joint, but an animation can pose it (see [`
   `Weld` as today, and the weld empty under it, where there is one, gives it its class and properties. A weld empty
   whose meshes are no longer parented so in Blender is the weld its generic properties say, with a warning: Roblox will
   pull the parts back together.
+
+**As built (Avatar Joint Upgrade)** (`src/native.rs`, `src/generic.rs`), where the code had to say more than the rules
+above, or other than them. Roblox's guidance (Studio's best practices, 2026-12-15; the `AnimationConstraint` reference
+page, 2026-12-18): R15 avatars spawn with `AnimationConstraint` joints and from 18 February 2027 every R15 game gets
+them; `C0`, `C1`, `Part0` and `Part1` are read-only aliases of `Attachment0.CFrame`, `Attachment1.CFrame` and the
+attachments' parents, writing them errors; `Transform` works as a `Motor6D`'s and is saved, as are `IsKinematic`,
+`MaxForce`, `MaxTorque` and the strengths and dampings. Studio (run, `Players:CreateHumanoidModelFromDescription` on an
+empty `HumanoidDescription`): 15 `AnimationConstraint`s, each under its `Part1` and named as the `Motor6D` it replaces,
+joining the two `<joint>RigAttachment`s; 14 `BallSocketConstraint`s on the same attachments (each shoulder's on a
+`JointRotation` attachment under the rig attachment); no `Motor6D`. In edit mode, moving a rig attachment moved
+`Part1` with it, and setting `Transform` moved nothing.
+
+- **The bone is the joint.** The attachments stay empties under their parts' meshes, as other constraints (the ball
+  sockets) and other attachments (`JointRotation`) hang from them, so a joint's ends are in the file twice. Coming
+  back, the joint keeps its generic attachments where the parts are as they put them on each other (a skinned part's
+  joint needs its bone at `Attachment1` too, as its mesh doesn't hang from the bone); otherwise each attachment whose
+  place on its part disagrees with the bone is the bone's rest on that part, merged with its stored value component by
+  component as `C0` and `C1` are. So a bone moved in edit mode (which carries `Part1`'s mesh, and the attachment under
+  it, with it) comes back in `Attachment0`, the part moved off its bone in `Attachment1`, and both for a skinned part's
+  joint; a warning names the joints. Decision: an attachment's empty moved on its own, which leaves the bone and the
+  part where they were, is put back where the bone says, with a warning, rather than kept to make Roblox move
+  `Part1` away from where Blender showed it; to move a joint, move its bone in edit mode. A joint's two empties moved
+  together so that the parts are as they put them stay as moved.
+- **Exported posed**: as a `Motor6D`'s, the pose is baked into the rest, here `Attachment0` (`Attachment1` unchanged
+  where only the bone turned), not `Transform`, which Roblox's `Animator` writes over every frame and which edit mode
+  doesn't apply.
+- **Parts.** A bone hung in Blender from another part than `Attachment0`'s, or carrying another than `Attachment1`'s,
+  can't change an `AnimationConstraint`'s parts, which are its attachments' parents: it is kept as its attachments
+  say, with a warning.
+- **Takes, skins and the face** are the `Motor6D`'s: a take keys the bone by its part's name, a skinned part rides it,
+  and the face's control bones hang from the head's bone.
+- **Tested** (`src/animation_constraints_tests.rs`, `src/skins_tests.rs`): an R15 of `AnimationConstraint`s (the
+  R15's `Motor6D`s made so, as Studio makes them) and a mixed one (waist, neck, a shoulder and a hip), near and far, with
+  the same armature as the `Motor6D` R15; a bone moved in edit mode, a part moved off its bone, an attachment's empty
+  moved, a take and a key moved in it, each coming back as on the `Motor6D` R15; the skinned body of
+  `AnimationConstraint`s, its waist raised and posed, as the `Motor6D` body; the face's takes and a clip laid out as
+  `MoodNeutral` on the rig, and the real one with `RBX_FBX_MOOD`; a saved `Transform`, `IsKinematic`, `MaxForce` and
+  `MaxTorque` set on the neck, generic; with `RBX_FBX_AJU` (ignored) the rig Studio
+  built (Roblox's asset, not in the repository); with `RBX_FBX_FORMS` (ignored) omni-forge's forms, each
+  `AnimationConstraint` a bone and each form back the same. Through headless Blender 5.3 (ignored): each of those
+  unedited, at the default export and the Fixture's, on frame 0 and on frame 10, twice, near and far; the waist's bone
+  moved in edit mode; and the R15 exported posed.
+- **Second trips found wanting, as before and with `Motor6D`s too** (run on the `Motor6D` R15 and on 57ec3e5): far
+  from the origin, a file Blender exported on frame 10 comes back from a second trip with the rig posed (its bones
+  written off their rest), and a tree read from such a file, its rest edited, written again and taken through once
+  more, has its take refitted; and speed's tail sequences are refitted after a second trip. There the tests hold the
+  `AnimationConstraint` rig to come back as the `Motor6D` rig does, and leave speed's sequences out.
 
 ### Attachments and bones
 
@@ -1980,7 +2030,7 @@ and 1.
 | a part's `Size` | the mesh's bounds | native |
 | `MeshPart.InitialSize` and the physics data | the mesh | generic while `roblox_mesh_hash` matches; otherwise the new mesh's bounds and no physics data |
 | a joint's `Part0`, `Part1`, `C0`, `C1` (`Motor6D` and the welds) | the bone or the mesh's parent, and the place it gives | generic where the native form joins the same two parts, either way round, a welded group counting as one part (as `rig.rs` moves one, so a `Motor6D` whose `Part0` is welded to the part whose bone its bone hangs from still joins the same two), and `C0` times `C1` inverted agrees, and for a skinned part's joint, whose bone carries no mesh, the bone is where `C1` puts it on `Part1` too; the `Part1` of a skinned part's joint is generic; native otherwise |
-| an `AnimationConstraint`'s attachments | their empties | the attachments; the bone is checked against them |
+| an `AnimationConstraint`'s attachments' `CFrame`s | the bone's rest, and their empties | generic where the parts are as the generic attachments put them on each other (and, for a skinned part's joint, the bone is at `Attachment1`); otherwise each attachment whose empty disagrees with the bone is the bone's rest on its part, by the rule of a `Motor6D`'s `C0` and `C1`, with a warning where the empty itself was moved; the parts are always the attachments' parents |
 | a part's `Color`, `Transparency` | its look's `DiffuseColor`, `TransparencyFactor` | native |
 | content (`MeshContent`, `TextureContent`, maps) | the files | see Assets and ids, In |
 | `SurfaceAppearance.AlphaMode` | the alpha connection | generic: only `Transparency` has a form |

@@ -8,6 +8,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- An `AnimationConstraint` joint, as Roblox's Avatar Joint Upgrade builds an
+  R15, comes back from Blender as a `Motor6D` does: a bone moved in edit
+  mode, a part moved off its bone or an export made posed is read into its
+  attachments' `CFrame`s, decided per component, and an attachment's empty
+  moved off the bone is put back with a warning, in place of the attachments
+  winning over the bone. One that moves a skinned part is found by its
+  `Attachment1`. Mixed rigs and omni-forge's forms are tested.
 - A `Ball` part is a sphere of its `Size`'s smallest side and a `Cylinder`
   part is round across the smaller of its Y and Z, never elliptical, as
   Studio draws them; a `SpecialMesh` `Cylinder` runs along X, a `Head` and a

@@ -70,7 +70,7 @@ class is decided here.
 
 | Class | Native form | Why |
 |---|---|---|
-| `AnimationConstraint` | native, built | a bone between its two attachments |
+| `AnimationConstraint` | native, built | a bone between its two attachments, as a `Motor6D`'s; the bone's rest comes back in the attachments' `CFrame`s, `Transform` and the physics generic |
 | `Motor` | native, built | a bone, as `Motor6D` (its base class); `DesiredAngle` and `MaxVelocity` generic |
 | `Motor6D` | native, built | a bone, its part's mesh hung from it |
 | `Rotate`, `RotateP`, `RotateV`, `VelocityMotor` | native, built | a legacy hinge that holds its parts at `C0` and `C1` at rest: a weld; its angles and runtime rotation generic |
