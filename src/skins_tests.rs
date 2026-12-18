@@ -548,7 +548,7 @@ fn model_id(nodes: &mut [Node], name: &str, kind: &str) -> i64 {
 
 /// The cluster on the bone named `bone`, of the skin on the mesh named
 /// `mesh`.
-fn cluster<'a>(nodes: &'a mut [Node], mesh: &str, bone: &str) -> &'a mut Node {
+pub(super) fn cluster<'a>(nodes: &'a mut [Node], mesh: &str, bone: &str) -> &'a mut Node {
     let mesh = model_id(nodes, mesh, "Mesh");
     let bone = model_id(nodes, bone, "LimbNode");
     let links: Vec<(i64, i64)> = section(nodes, "Connections")
@@ -588,7 +588,7 @@ fn cluster<'a>(nodes: &'a mut [Node], mesh: &str, bone: &str) -> &'a mut Node {
         .unwrap()
 }
 
-fn values<'a>(node: &'a mut Node, name: &str) -> &'a mut Value {
+pub(super) fn values<'a>(node: &'a mut Node, name: &str) -> &'a mut Value {
     &mut node
         .children
         .iter_mut()

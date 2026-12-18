@@ -397,11 +397,22 @@ pub fn read(bytes: &[u8]) -> anyhow::Result<Facs> {
             bones.len()
         );
     }
+    // Each corrective's set of controls, which no other corrective may have:
+    // a pose's look is the poses whose controls it has, so two of one set
+    // would each show the other.
+    let mut sets: Vec<Vec<u16>> = Vec::new();
     for corrective in twos
         .iter()
         .map(|two| &two[..])
         .chain(threes.iter().map(|three| &three[..]))
     {
+        let mut set = corrective.to_vec();
+        set.sort_unstable();
+        ensure!(
+            !sets.contains(&set),
+            "Two FACS correctives are of the same controls"
+        );
+        sets.push(set);
         ensure!(
             corrective
                 .iter()

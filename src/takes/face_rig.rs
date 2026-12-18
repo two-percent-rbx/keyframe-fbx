@@ -12,7 +12,7 @@ use super::{
 use crate::{
     Sampler,
     encoding::{self, Raw},
-    face_rig::{self, DATA, RIG, ROOT_FACE_JOINT},
+    face_rig::{self, DATA, RIG, ROOT_FACE_JOINT, SCALE},
     facs::{self, Facs},
     fit, generic, local_matrix,
     math::{self, Affine, Frame, Mat3, Quat, Vec3},
@@ -86,7 +86,10 @@ fn armature_of(objects: &Objects, mut index: usize) -> Option<usize> {
 
 /// The takes of a file apart from its face rigs': each take named as a
 /// head's rig through Blender is that head's rig on the head's armature,
-/// and Blender's copy of it on another armature, which is left out.
+/// and Blender's copy of it on another armature, which is left out. Where
+/// two on the head's armature are named so, the rig is the one named as the
+/// head's rig itself, else the first in the file, and the other is left out
+/// with a warning.
 pub(super) fn split(takes: Vec<TakeIn>, objects: &Objects) -> (Vec<TakeIn>, Vec<RigIn>) {
     let heads: Vec<(usize, String, Option<usize>)> = objects
         .objects
@@ -102,17 +105,19 @@ pub(super) fn split(takes: Vec<TakeIn>, objects: &Objects) -> (Vec<TakeIn>, Vec<
         })
         .collect();
     let mut kept = Vec::new();
-    let mut rigs: Vec<RigIn> = Vec::new();
+    // Each head's takes on its armature, in the file's order.
+    let mut found_of: Vec<(usize, Vec<TakeIn>)> = Vec::new();
     for take in takes {
         let armature_name = &objects.objects[take.armature].name;
         let found = heads
             .iter()
             .find(|(_, name, _)| is_named_through_blender(name, armature_name, &take.name));
         match found {
-            Some(&(head, _, armature))
-                if armature == Some(take.armature) && !rigs.iter().any(|rig| rig.head == head) =>
-            {
-                rigs.push(RigIn { head, take });
+            Some(&(head, _, armature)) if armature == Some(take.armature) => {
+                match found_of.iter_mut().find(|(found, _)| *found == head) {
+                    Some((_, list)) => list.push(take),
+                    None => found_of.push((head, vec![take])),
+                }
             }
             Some((head, _, _)) => debug!(
                 "The take {} is Blender's copy of {}'s face rig, so it's left out",
@@ -120,6 +125,23 @@ pub(super) fn split(takes: Vec<TakeIn>, objects: &Objects) -> (Vec<TakeIn>, Vec<
             ),
             None => kept.push(take),
         }
+    }
+    let mut rigs = Vec::new();
+    for (head, mut list) in found_of {
+        let name = &heads.iter().find(|(found, _, _)| *found == head).unwrap().1;
+        let chosen = list.iter().position(|take| take.name == *name).unwrap_or(0);
+        let take = list.remove(chosen);
+        if !list.is_empty() {
+            let left: Vec<&str> = list.iter().map(|other| other.name.as_str()).collect();
+            warn!(
+                "{}'s face rig has the takes {} too on its armature, which are left out: its \
+                 rig is {}, the take named for it or else the first in the file",
+                objects.objects[head].name,
+                left.join(", "),
+                take.name
+            );
+        }
+        rigs.push(RigIn { head, take });
     }
     (kept, rigs)
 }
@@ -207,7 +229,10 @@ pub fn read(matched: &Matched, objects: &Objects) -> HashMap<usize, FaceOut> {
                     })
             })
             .collect();
-        let scale = named.as_ref().map_or([1.0; 3], |named| named.scale);
+        let scale = setting(object, SCALE)
+            .and_then(|raw| raw.text().ok().and_then(face_rig::read_scale))
+            .or(named.as_ref().map(|named| named.scale))
+            .unwrap_or([1.0; 3]);
         let rig = matched.rigs.iter().find(|rig| rig.head == index);
         let mut out = FaceOut {
             facs,
@@ -437,7 +462,13 @@ fn read_rig(matched: &Matched, objects: &Objects, rig: &RigIn, named: &Named, ou
             absorbed_all.extend(absorbed.into_inner());
             continue;
         }
-        // Whether one sample plays its pose, every other as the take has it.
+        let noted: RefCell<Vec<Absorbed>> = RefCell::new(Vec::new());
+        let scene_name = &scene.bones[index].name;
+        // The most a turn kept as stored was allowed past the unedited
+        // level for Blender's gimbal noise, in radians.
+        let mut noise_kept = 0.0_f64;
+        // Whether one sample plays its pose, every other as the take has it,
+        // what Blender's noise or thinning absorbed where it does noted.
         let sample_plays = |sample: usize| {
             let wanted = |at: usize| {
                 if at == sample {
@@ -446,14 +477,12 @@ fn read_rig(matched: &Matched, objects: &Objects, rig: &RigIn, named: &Named, ou
                     actual(index, at)
                 }
             };
-            bone_plays(
-                &sampler,
-                index,
-                tolerance,
-                &wanted,
-                &others,
-                &RefCell::new(Vec::new()),
-            )
+            let found = RefCell::new(Vec::new());
+            let plays = bone_plays(&sampler, index, tolerance, &wanted, &others, &found);
+            if plays {
+                noted.borrow_mut().extend(found.into_inner());
+            }
+            plays
         };
         if (count..sampler.count).any(|sample| !sample_plays(sample)) {
             moved_after.push(&named.bones[bone]);
@@ -474,9 +503,12 @@ fn read_rig(matched: &Matched, objects: &Objects, rig: &RigIn, named: &Named, ou
                 rotation: played.rotation,
             };
             let [moved, turned] = stored[bone][pose];
-            for axis in 0..3 {
-                if (played.translation[axis] - moved[axis]).abs() > tolerance {
-                    edits[bone][pose][axis] = Some(played.translation[axis]);
+            // A move past the level along any axis is the edit along all
+            // three: an edit along one of the take's axes is spread over the
+            // bone's own, each part of it under the level far out.
+            if (0..3).any(|axis| (played.translation[axis] - moved[axis]).abs() > tolerance) {
+                for (edit, value) in edits[bone][pose].iter_mut().zip(played.translation) {
+                    *edit = Some(value);
                 }
             }
             let allowed =
@@ -488,7 +520,11 @@ fn read_rig(matched: &Matched, objects: &Objects, rig: &RigIn, named: &Named, ou
                     &math::quat_from_mat(&played.rotation),
                 )
             };
+            let is_noise = allowed > fit::ROTATION_TOLERANCE;
             if apart(&wanted) <= allowed {
+                if apart(&wanted) > fit::ROTATION_TOLERANCE {
+                    noise_kept = noise_kept.max(allowed);
+                }
                 continue;
             }
             let found = facs::angles(&played.rotation, &turned);
@@ -500,6 +536,15 @@ fn read_rig(matched: &Matched, objects: &Objects, rig: &RigIn, named: &Named, ou
                 }
             });
             let chosen = if apart(&facs::turn(&mixed)) <= allowed {
+                if is_noise
+                    && (0..3).any(|axis| {
+                        mixed[axis] == turned[axis]
+                            && (found[axis] - turned[axis]).abs()
+                                > fit::ROTATION_TOLERANCE.to_degrees()
+                    })
+                {
+                    noise_kept = noise_kept.max(allowed);
+                }
                 mixed
             } else {
                 found
@@ -510,13 +555,27 @@ fn read_rig(matched: &Matched, objects: &Objects, rig: &RigIn, named: &Named, ou
                 }
             }
         }
-    }
-    let mut seen = Vec::new();
-    for absorbed in absorbed_all {
-        if seen.contains(&absorbed.key()) {
-            continue;
+        absorbed_all.extend(noted.into_inner());
+        if noise_kept > 0.0 {
+            absorbed_all.push(Absorbed::Noise {
+                bone: scene_name.clone(),
+                degrees: noise_kept.to_degrees(),
+            });
         }
-        seen.push(absorbed.key());
+    }
+    // Each bone's and axis's largest, once.
+    let mut largest: Vec<Absorbed> = Vec::new();
+    for absorbed in absorbed_all {
+        match largest
+            .iter_mut()
+            .find(|found| found.key() == absorbed.key())
+        {
+            Some(found) if found.degrees() < absorbed.degrees() => *found = absorbed,
+            Some(_) => {}
+            None => largest.push(absorbed),
+        }
+    }
+    for absorbed in largest {
         warn!(
             "{}",
             absorbed.warning(&take.name, head, "is read as the FACS data it stored")

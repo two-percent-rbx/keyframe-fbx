@@ -338,6 +338,10 @@ pub struct ReadOut {
     /// How many points more than four bones move, which keep the four
     /// largest.
     pub over_four: usize,
+    /// The bones whose record is the one stored only within the turn
+    /// Blender's float32 rebuild of a bone allows (`ClusterIn::turn`), with
+    /// that turn in radians: an edit up to it can't be told from the noise.
+    pub kept_in_noise: Vec<(String, f64)>,
 }
 
 /// A record as a frame, its rotation made one.
@@ -401,6 +405,7 @@ pub fn read(skin: &ReadSkin) -> ReadOut {
     };
     let mut is_unchanged =
         is_weights_unchanged && skin.stored.is_some_and(|stored| stored.len() == list.len());
+    let mut kept_in_noise = Vec::new();
     let bones: Vec<super::mesh_file::Bone> = list
         .iter()
         .map(|(name, stored)| {
@@ -432,6 +437,9 @@ pub fn read(skin: &ReadSkin) -> ReadOut {
                         cluster.turn,
                     ) =>
                 {
+                    if !is_same_record(&stored_frame(&stored.record), &bound, skin.scale, 0.0) {
+                        kept_in_noise.push((name.clone(), cluster.turn));
+                    }
                     stored.record
                 }
                 _ => {
@@ -496,5 +504,6 @@ pub fn read(skin: &ReadSkin) -> ReadOut {
         is_unchanged,
         unweighted,
         over_four,
+        kept_in_noise,
     }
 }

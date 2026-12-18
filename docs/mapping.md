@@ -1736,8 +1736,9 @@ Code: `src/facs.rs` (the data), `src/face_rig.rs` (the rig out), `src/takes/face
   subsets (its header's FACS format 1 and the data's size); a 6.00 or 7.00 file in a `FACS` chunk of version 1, after
   a `u32` of its size. Anything else is refused, never changed: a size that doesn't add up, an unended or empty name, a
   bone or control twice, an abbreviation that isn't one of the 50, a matrix not of the bones by the poses, a matrix
-  version other than 1 or 2, a corrective of no control or of one twice, bytes left over. Refused data is kept while
-  the mesh is unchanged, as before, and a head with it has no rig.
+  version other than 1 or 2, a corrective of no control or of one twice, two correctives of the same controls (each
+  would show the other), bytes left over. Refused data is kept while the mesh is unchanged, as before, and a head with
+  it has no rig, which the export warns of.
 - **A pose** (inferred from the specification and checked on Roblox's heads: `JawDrop` moves the lower mouth's bones,
   `LeftEyeClosed` the left eyelids). A pose moves each bone from its bind by the matrices' move, in studs in the bone's
   own frame, then turns it by the turn, in degrees, as `CFrame.fromEulerAnglesXYZ` (Rx·Ry·Rz). Weights add each pose's
@@ -1750,16 +1751,22 @@ Code: `src/facs.rs` (the data), `src/face_rig.rs` (the rig out), `src/takes/face
   the first bone the face bones all hang from that is no face bone (`DynamicHead` in every head read) and `Frame1`
   onwards each frame's pose (`Frame0` isn't written: frame 0 is neutral). The take is one of a dynamic head's, so it is
   kept out of the takes matched to `KeyframeSequence`s, and Blender's copies of it on another armature are left out.
-  The data itself is `roblox_facs_data` (base64) on the mesh node and `roblox_face_rig` names the take, the root and
+  Of two takes on the head's armature named as its rig, the rig is the one named as the rig itself, else the first in
+  the file, and the other is left out with a warning. The data itself is `roblox_facs_data` (base64) on the mesh node,
+  `roblox_facs_scale` the scale of the file's vertices on the part, and `roblox_face_rig` names the take, the root and
   the bones' nodes. A head whose data has no pose, or moves a bone its skin hasn't, has no rig, with a warning, and its
-  data is kept while its mesh is unchanged (one of the 125, a 7.00 head of 6 bones whose data moves 57, is so).
+  data is kept, in a new mesh file too, there with the warning below (one of the 125, a 7.00 head of 6 bones whose data
+  moves 57, is so).
   `FaceControls` is still a generic empty, its `InternalOverrideFACSData` generic.
 - **Coming back.** A face bone whose every frame plays the pose stored (the take's level, Blender's thinning, Euler
   branches and gimbal noise and sixteen float32 steps of its distance, as a sequence's take) is unedited; a head whose
   face bones are all unedited, and whose mesh is unchanged, gives its FACS data back byte for byte in the file it had.
   Otherwise the poses are read against each bone's bind (its cluster's link), not frame 0, frame by frame and component
-  by component: a move axis past the level, a turn past the level and the Euler noise, axis by axis where the angles
-  can be split, are the edit. A corrective's own values are its frame's look less the poses it shows, so an edited
+  by component: a move past the level along any axis is the edit along all three (an edit along one of the take's
+  axes is spread over the bone's own, and far out a part of it can be under the level), and a turn past the level and
+  the Euler noise is the edit, axis by axis where the angles can be split. A turn kept as stored only within the Euler
+  noise, of a bone the take edits elsewhere, warns that an edit up to that size can't be told from Blender's float32
+  noise, as a sequence's take does. A corrective's own values are its frame's look less the poses it shows, so an edited
   control whose corrective's frame is as it was makes the corrective take up the difference, and an edited corrective's
   frame changes only it. Values are written back in the matrix's range where they fit, each other step as it was; a
   matrix a value overflows is written as a raw (version 1) matrix of the values as Roblox read them. The new file is a
@@ -1768,7 +1775,8 @@ Code: `src/facs.rs` (the data), `src/face_rig.rs` (the rig out), `src/takes/face
   that is no face bone (Blender's leaf bones, which have no `roblox_class`, aren't); a face bone moved after the last
   pose's frame; a take that ends before the last pose's frame; a face bone the take has lost; a face map (`Frame<N>`,
   `RootFaceJoint`) edited, added to or emptied (the data names the poses, so the map is never read as attributes on a
-  head with FACS data); a rig take that is gone; a new mesh file's skin that has lost a FACS bone (the data is dropped).
+  head with FACS data); a rig take that is gone. A new mesh file's skin that has lost a FACS bone is warned of too; its
+  data is still written, and Roblox doesn't play that bone's poses.
 - **Not built.** `BlendShapeChannel`s showing a face (the design's second part): slice 9 animates a face with control
   bones, and Blender's default export writes no shape key animation, so shapes would be display only. A pose's weight
   is applied as built here, not checked against Roblox's own playback (a Studio check).
@@ -1778,7 +1786,9 @@ Code: `src/facs.rs` (the data), `src/face_rig.rs` (the rig out), `src/takes/face
 - **A record far from the origin.** A skin's record is the one stored within the turn Blender's float32 rebuild of
   its bone allows (a float32 step of its place over its length, up to 0.01 radians, as a bone's rest has had since slice
   5), past the 0.0001 it had: a real head's eyelid bones about 6,000 studs out came back turned about 0.002 radians,
-  which read the skin as changed and wrote a new file.
+  which read the skin as changed and wrote a new file. A record kept only within that allowance warns that an edit up
+  to its size can't be told from Blender's float32 noise, so a clean trip of such a skin that far out warns, as it must
+  (a bind turned 0.0005 radians there is kept, with the warning, and 0.005 is the edit's).
 
 **Run, Blender 5.3** (`src/face_rig_tests.rs`, ignored): a head of three face bones, four controls and three
 correctives (quantized matrices and a raw one), beside a `KeyframeSequence` and alone, came back with its mesh file
@@ -2362,6 +2372,9 @@ Each is a warning unless it says otherwise, and the converter carries on.
 - **A part's shape, or a card, edited in Blender.** The geometry of a `Part`, `WedgePart`, `CornerWedgePart`,
   `TrussPart` or card is ignored; a changed hash is warned of.
 - **A skinned vertex of more than four bones**, and FACS data that doesn't decode once its mesh is edited.
+- **A skinned mesh written as a new file** (slice 6): only its first level of detail, the vertices no face of it
+  uses left out, and its `HSRAVIS`, `LODMETA` and `UVDERIV` chunks dropped, as the file is a 4.00 one (5.00 with FACS
+  data). Not warned of.
 - **An edited animation.** It is fitted again, and its `Keyframe`s' and `Pose`s' attributes are lost.
 - **A `KeyframeSequence` that can't be a take** (no bone, a weight other than 0 and 1, a `NumberPose` outside a
   `FaceControls` Folder under a pose or of a name that is no FACS control): generic empties, which Blender can't play.
@@ -2374,8 +2387,7 @@ Each is a warning unless it says otherwise, and the converter carries on.
   to keep the id, the original loses them instead, and Refs go to the copy; the warning names both.
 - **An integer past 32 bits** (`Int64`, `SecurityCapabilities`) is text in Blender, not a number.
 - **A `Tags` of one empty tag** is the empty string, and comes back as no tags.
-- **Classes Blender could show that aren't native yet**: a dynamic head's face rig (`FaceControls`) is planned (see
-  Planned forms). GUIs stay generic empties, as does every class
+- **Classes Blender could show that aren't native yet**: GUIs stay generic empties, as does every class
   [`classes.md`](classes.md) lists as generic only.
 - **A string edited in Blender**: Blender's custom property panel edits a string on one line, so a script's `Source` is
   carried but not edited there (not tried).

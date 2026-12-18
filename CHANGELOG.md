@@ -28,7 +28,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A skinned mesh's record whose bone came back from Blender turned by its
   float32 rebuild (a short bone far from the origin: a head's eyelids 6,000
   studs out, about 0.002 radians) is the record stored, as the bone's own
-  rest is, so the skin isn't read as changed.
+  rest is, so the skin isn't read as changed, and warns that an edit up to
+  that turn can't be told from Blender's float32 noise.
+- The face rig refuses FACS data with two correctives of the same controls,
+  keeping its bytes, and the export warns of a head whose FACS data doesn't
+  read. A move of a face bone past the level along any axis of a pose is read
+  along all three. A turn kept within the gimbal noise for a bone edited
+  elsewhere warns. A second rig take on a head's armature is left out with a
+  warning, the rig being the take named for the head, else the first in the
+  file. A head with no rig keeps its FACS data, scaled to the part, in a new
+  mesh file too.
 - A take's bone whose `Lcl Rotation` is plain XYZ Euler angles plays its
   stored sequence or clip within Blender's float32 noise near their gimbal
   lock too, as a model's turn agrees, up to 0.001 radians over the unedited

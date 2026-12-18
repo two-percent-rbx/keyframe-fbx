@@ -1067,6 +1067,14 @@ pub fn nodes_with_assets(
                                     let (_, points) =
                                         native::file_geometry_with_points(&file, size);
                                     customs.extend(skin_customs(&file, skin, &points));
+                                    if file.facs.is_some() {
+                                        customs.push((
+                                            face_rig::SCALE.to_owned(),
+                                            face_rig::scale_text(
+                                                &native::file_space(&file, size).scale,
+                                            ),
+                                        ));
+                                    }
                                     if let Some(rig) = rig_of.get(&node) {
                                         customs.extend(rig.customs(&node_names));
                                     }
@@ -3353,6 +3361,26 @@ pub fn read(
             stored_hash,
             scale: scales[index].scale,
         });
+        if !read.kept_in_noise.is_empty() {
+            let names: Vec<&str> = read
+                .kept_in_noise
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect();
+            let most = read
+                .kept_in_noise
+                .iter()
+                .map(|&(_, turn)| turn)
+                .fold(0.0, f64::max);
+            warn!(
+                "{}'s skin keeps the records stored of {}, as Blender rebuilds a bone from its \
+                 head and tail in float32 and so turns a short bone far from the origin: an edit \
+                 up to {:.3} degrees here can't be told from Blender's float32 noise",
+                object.name,
+                names.join(", "),
+                (most + 0.0001).to_degrees()
+            );
+        }
         if read.over_four > 0 {
             warn!(
                 "{} of {}'s vertices are moved by more than four bones, so they keep the four \

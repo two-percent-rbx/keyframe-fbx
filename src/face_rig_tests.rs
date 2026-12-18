@@ -1184,3 +1184,151 @@ fn a_skin_s_bone_named_as_blender_renames_a_second_keeps_its_name() {
         "Eyelid.001",
     );
 }
+
+#[test]
+fn correctives_of_the_same_controls_are_refused_and_kept_with_a_warning() {
+    let _ = log::set_logger(&Capture);
+    log::set_max_level(log::LevelFilter::Warn);
+    // `JawDrop_Pucker` twice, its controls the other way round.
+    let mut twice = head_facs();
+    twice.twos = vec![[0, 1], [1, 0]];
+    let blob = facs::write(&twice);
+    assert!(facs::read(&blob).is_err());
+    let mesh = head_mesh_with(&blob);
+    let file = mesh_file::read(&mesh).unwrap();
+    assert!(file.has_facs && file.facs.is_none() && file.facs_error.is_some());
+    // The head has no rig, says why, and comes back with its file as it was.
+    let (dom, model, assets) = avatar([0.0; 3], [1.2; 3], mesh.clone());
+    let fbx = tree_to_fbx(&dom, &[model], &assets).unwrap();
+    assert!(take_names(&fbx).is_empty());
+    let found = warnings_about("FACS data doesn't read, so it has no face rig");
+    assert!(
+        found.iter().any(|warning| warning.contains("Head")),
+        "{found:?}"
+    );
+    assert_unchanged(
+        &dom,
+        model,
+        fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap(),
+        "two correctives of one set",
+    );
+}
+
+#[test]
+fn a_move_along_one_of_the_take_s_axes_far_out_is_read_along_all_of_the_bone_s() {
+    // The jaw, its bind turned 15 degrees about Y, moved 0.03 along the
+    // take's X on Pucker's frame, frame 2, about 6,000 studs out: along its
+    // own Z that is 0.0078, under sixteen float32 steps there, which is
+    // still the edit's.
+    let (dom, model, assets) = avatar([5000.0, 50.0, 3500.0], [1.2; 3], head_mesh());
+    let tree = edited(&dom, model, &assets, |nodes| {
+        move_key(nodes, "Jaw", "Lcl Translation", 0, 2, 0.03);
+    });
+    let back = facs_of(&head_file(&tree).bytes);
+    let stored = head_facs();
+    let turned = 15f64.to_radians();
+    let [x, y, z] = [0, 1, 2].map(|axis| back.own(0, 1)[0][axis] - stored.own(0, 1)[0][axis]);
+    let along_z = (0.03 * turned.sin()).abs();
+    assert!((x - 0.03 * turned.cos()).abs() < 1e-4, "{x}");
+    assert!(y.abs() < 1e-4, "{y}");
+    assert!((z.abs() - along_z).abs() < 1e-4, "{z} {along_z}");
+}
+
+#[test]
+fn a_record_far_out_kept_within_blender_s_float32_noise_is_warned_of() {
+    let _ = log::set_logger(&Capture);
+    log::set_max_level(log::LevelFilter::Warn);
+    let (dom, model, assets) = avatar([5000.0, 50.0, 3500.0], [1.2; 3], head_mesh());
+    // The left eye's bind turned about the world's Y, as a turn in edit
+    // mode makes it.
+    let turned = |radians: f64| {
+        edited(&dom, model, &assets, |nodes| {
+            let Value::F64Array(link) = super::skins_tests::values(
+                super::skins_tests::cluster(nodes, "Head", "LeftEye"),
+                "TransformLink",
+            ) else {
+                panic!("a matrix is doubles")
+            };
+            let (sin, cos) = radians.sin_cos();
+            for row in 0..3 {
+                let (x, z) = (link[4 * row], link[4 * row + 2]);
+                link[4 * row] = cos * x + sin * z;
+                link[4 * row + 2] = -sin * x + cos * z;
+            }
+        })
+    };
+    // The left eye's record's rotation in a mesh file.
+    let eye = |bytes: &[u8]| {
+        let file = mesh_file::read(bytes).unwrap();
+        let bone = file
+            .skin
+            .unwrap()
+            .bones
+            .into_iter()
+            .find(|bone| bone.name == "LeftEye")
+            .unwrap();
+        bone.cframe[..9].to_vec()
+    };
+    let stored = eye(&head_mesh());
+    let apart = |found: &[f32]| {
+        found
+            .iter()
+            .zip(&stored)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max)
+    };
+    // Within the noise of a short bone this far out: the record stored,
+    // with a warning. (The rig reads the eye off its bind on frame 0, so
+    // the file is a new one.)
+    let tree = turned(0.0005);
+    assert!(apart(&eye(&head_file(&tree).bytes)) < 1e-6);
+    let found = warnings_about("can't be told from Blender's float32 noise");
+    assert!(
+        found
+            .iter()
+            .any(|warning| warning.contains("Head's skin") && warning.contains("LeftEye")),
+        "{found:?}"
+    );
+    // Past it: the record is the edit's.
+    let tree = turned(0.005);
+    assert!(apart(&eye(&head_file(&tree).bytes)) > 1e-3);
+}
+
+#[test]
+fn a_second_rig_take_on_the_head_s_armature_is_left_out_with_a_warning() {
+    let _ = log::set_logger(&Capture);
+    log::set_max_level(log::LevelFilter::Warn);
+    let (dom, model, assets) = head();
+    // A copy of the rig's take, named as Blender names it, on the same
+    // armature, put before the rig's own in the file.
+    let mut nodes = generic::nodes_with_assets(&dom, &[model], &assets, bundled()).unwrap();
+    super::takes_tests::copy_take(&mut nodes, "Head", "Avatar", "Avatar|Avatar|Head");
+    let objects = objects(&mut nodes);
+    let copy = objects
+        .children
+        .iter()
+        .rposition(|node| node.name == "AnimationStack")
+        .unwrap();
+    let stack = objects.children.remove(copy);
+    let first = objects
+        .children
+        .iter()
+        .position(|node| node.name == "AnimationStack")
+        .unwrap();
+    objects.children.insert(first, stack);
+    let tree = read_tree(
+        &writer::write(&nodes),
+        &BTreeMap::new(),
+        "unused",
+        bundled(),
+    )
+    .unwrap();
+    let found = warnings_about("too on its armature, which are left out");
+    assert!(
+        found.iter().any(
+            |warning| warning.contains("Avatar|Avatar|Head") && warning.contains("rig is Head")
+        ),
+        "{found:?}"
+    );
+    assert!(head_file(&tree).is_unchanged);
+}

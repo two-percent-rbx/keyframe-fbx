@@ -17,6 +17,10 @@ use std::collections::{HashMap, HashSet};
 /// The custom property of a head's mesh that holds its file's FACS data, in
 /// base64, as a 5.00 file's section has it.
 pub const DATA: &str = "roblox_facs_data";
+/// The custom property of a head's mesh that holds the scale of its file's
+/// vertices on the part, `"sx sy sz"`, which a new file's moves take, rig
+/// or no rig.
+pub const SCALE: &str = "roblox_facs_scale";
 /// The custom property of a head's mesh that names its face rig: items of
 /// its take's name, its root face joint's and the scale of its file's
 /// vertices on the part; then each face bone's name in the FBX.
@@ -90,16 +94,25 @@ pub fn plan(
     let mut rigs = Vec::new();
     for skin in &layout.skins {
         let file = &skinned[&skin.part];
+        let head = &node_names[skin.part];
         let Some(facs) = &file.facs else {
+            if let Some(error) = &file.facs_error {
+                warn!(
+                    "{head}'s FACS data doesn't read, so it has no face rig; its data is kept \
+                     while its mesh is unchanged: {error}"
+                );
+            }
             continue;
         };
-        let head = &node_names[skin.part];
         let file_skin = file
             .skin
             .as_ref()
             .expect("a skinned part's file has its skin");
         if facs.pose_count() == 0 {
-            warn!("{head}'s FACS data has no pose, so it has no face rig; its data is kept");
+            warn!(
+                "{head}'s FACS data has no pose, so it has no face rig; its data is kept, in a \
+                 new mesh file too"
+            );
             continue;
         }
         let bone_at = |name: &str| file_skin.bones.iter().position(|bone| bone.name == name);
@@ -112,7 +125,7 @@ pub fn plan(
         if !missing.is_empty() {
             warn!(
                 "{head}'s FACS data moves {}, which its skin has no bone of, so it has no face \
-                 rig; its data is kept while its mesh is unchanged",
+                 rig; its data is kept, in a new mesh file too",
                 missing.join(", ")
             );
             continue;
@@ -215,6 +228,21 @@ impl RigOut {
         }
         [translations, rotations]
     }
+}
+
+/// A scale as `SCALE` holds it.
+pub fn scale_text(scale: &Vec3) -> Custom {
+    Custom::Text(scale.map(|axis| axis.to_string()).join(" "))
+}
+
+/// A scale `SCALE` holds.
+pub fn read_scale(text: &str) -> Option<Vec3> {
+    let scale: Vec<f64> = text
+        .split(' ')
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .ok()?;
+    scale.try_into().ok()
 }
 
 /// The head's FACS data as `DATA` holds it.
