@@ -305,8 +305,9 @@ fn beside_path(folder: &Path, name: &str) -> Option<PathBuf> {
         .then(|| folder.join(relative))
 }
 
-/// The `files.json` of a tree: each file's instance path, property, previous
-/// URI and whether it is unchanged, and each Ref left empty.
+/// The `files.json` of a tree: each file's instance path, property, the FBX
+/// node that holds it, previous URI and whether it is unchanged, and each
+/// Ref left empty.
 pub fn files_json(tree: &Tree) -> String {
     let files: Vec<serde_json::Value> = tree
         .files()
@@ -316,6 +317,7 @@ pub fn files_json(tree: &Tree) -> String {
                 "file": file.name,
                 "instance": tree.path(file.instance),
                 "property": file.property,
+                "node": file.node,
                 "previous": file.previous,
                 "is_unchanged": file.is_unchanged,
             })

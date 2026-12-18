@@ -94,8 +94,8 @@ use scene::{Interpolation, Scene, TICKS_PER_SECOND};
 use std::collections::{BTreeMap, BTreeSet};
 pub use tree::{
     AssetKey, AssetKind, AssetRequest, Assets, ExportOptions, Tree, TreeFile, UnresolvedRef,
-    assets_needed, check_image, check_mesh, fbx_files_needed, fbx_to_tree, read_model_file,
-    tree_to_fbx, tree_to_fbx_with,
+    assets_needed, check_image, check_mesh, fbx_files_needed, fbx_mesh_node_names, fbx_to_tree,
+    read_model_file, tree_to_fbx, tree_to_fbx_with,
 };
 
 /// The longest clip converted, an hour.

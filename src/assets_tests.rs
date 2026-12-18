@@ -534,3 +534,77 @@ fn meshes_come_back_unchanged_through_blender_and_an_edited_one_new() {
     );
     assert_files(&dom, model, tree, &["Quad"]);
 }
+
+/// Four parts of one name, and one whose name is longer than Blender keeps,
+/// each with the 7.00 quad as its mesh.
+fn same_named() -> Vec<Given> {
+    let long = "A part whose name runs on past the sixty-three bytes Blender keeps";
+    ["Panel", "Panel", "Panel", "Panel", long]
+        .into_iter()
+        .map(|name| Given {
+            name: name.to_owned(),
+            uri: "rbxassetid://7".to_owned(),
+            file: Some(quad_7_00()),
+        })
+        .collect()
+}
+
+/// The names, sorted.
+fn sorted(mut names: Vec<String>) -> Vec<String> {
+    names.sort();
+    names
+}
+
+#[test]
+fn each_file_names_the_node_that_holds_it_and_each_mesh_node_is_listed() {
+    let mut given = given();
+    given.extend(same_named());
+    let (dom, model, assets) = mesh_model(&given);
+    let fbx = tree_to_fbx(&dom, &[model], &assets).unwrap();
+    let tree = fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap();
+    // The writer names a part's node after it, so Roblox's importer would
+    // give four MeshParts one name, which the list shows.
+    let names: Vec<String> = given.iter().map(|given| given.name.clone()).collect();
+    assert_eq!(
+        sorted(super::fbx_mesh_node_names(&fbx).unwrap()),
+        sorted(names.clone())
+    );
+    assert_eq!(tree.files().len(), given.len());
+    for file in tree.files() {
+        let instance = tree.dom().get_by_ref(file.instance).unwrap();
+        assert_eq!(file.node, instance.name, "{}", file.name);
+    }
+}
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn each_file_names_the_node_blender_numbered_or_cut() {
+    let given = same_named();
+    let (dom, model, assets) = mesh_model(&given);
+    let fbx = tree_to_fbx(&dom, &[model], &assets).unwrap();
+    let again = through_blender(&fbx);
+    // Blender numbers the four, and cuts the long name to 63 bytes, which
+    // Blender 5.3 ends with a hash of the name in place of its last bytes.
+    let expected = sorted(super::fbx_mesh_node_names(&again).unwrap());
+    let numbered = ["Panel", "Panel.001", "Panel.002", "Panel.003"];
+    assert_eq!(&expected[1..], numbered.map(str::to_owned).as_slice());
+    let cut = &expected[0];
+    assert!(
+        cut.len() <= 63
+            && cut.starts_with("A part whose name runs on past")
+            && *cut != given[4].name,
+        "{cut}"
+    );
+    let tree = fbx_to_tree(&again, &BTreeMap::new(), "unused").unwrap();
+    let nodes = tree.files().iter().map(|file| file.node.clone()).collect();
+    assert_eq!(sorted(nodes), expected);
+    // Each instance keeps its own name; only the nodes were renamed.
+    for file in tree.files() {
+        let instance = tree.dom().get_by_ref(file.instance).unwrap();
+        assert!(
+            instance.name == "Panel" || instance.name == given[4].name,
+            "{}",
+            instance.name
+        );
+    }
+}

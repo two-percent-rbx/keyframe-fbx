@@ -1612,6 +1612,10 @@ pub fn check_mesh(bytes: &[u8]) -> Result<(), Error>;
 /// The extension of an image the library embeds, `png`, `jpg`, `tga` or `bmp`, by its header.
 pub fn check_image(bytes: &[u8]) -> Result<&'static str, Error>;
 
+/// The name of every mesh node of an FBX as the file has it, in its order: each node Roblox's FBX
+/// importer makes a `MeshPart` of, a cage's mesh among them, for a caller to check they're unique.
+pub fn fbx_mesh_node_names(fbx: &[u8]) -> Result<Vec<String>, Error>;
+
 /// The files an FBX names beside it (`RelativeFilename` with no `Content`), for the caller to read.
 pub fn fbx_files_needed(fbx: &[u8]) -> Result<Vec<String>, Error>;
 
@@ -1623,6 +1627,9 @@ pub struct Tree { /* the WeakDom and its roots */ }
 
 pub struct TreeFile {
     pub name: String,
+    /// The FBX node that holds it, its name as the file has it (Blender's `.001` and 63-byte cut
+    /// included): the name Roblox's FBX importer gives the `MeshPart` of a mesh node.
+    pub node: String,
     pub bytes: Vec<u8>,
     pub instance: Ref,
     pub property: String,
@@ -1698,6 +1705,7 @@ with `.files` without it), each file of `Tree::files` and a `files.json` for a t
       "file": "12.MeshContent.mesh",
       "instance": "/Watch/WristDial",
       "property": "MeshContent",
+      "node": "WristDial",
       "previous": "rbxassetid://1234",
       "is_unchanged": true
     }

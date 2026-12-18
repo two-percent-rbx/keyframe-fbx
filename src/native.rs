@@ -1158,6 +1158,9 @@ pub struct ReadScene<'a> {
 /// A mesh file the reader writes for a part.
 pub struct MeshFile {
     pub name: String,
+    /// The node of the file that holds it, by index: the part's or the
+    /// card's mesh, a cage's mesh, the node whose material holds an image.
+    pub node: usize,
     pub bytes: Vec<u8>,
     pub instance: Ref,
     pub property: String,
@@ -1549,6 +1552,7 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
             let id = scene.ids.get(&part).copied().unwrap_or_default();
             files.push(MeshFile {
                 name: format!("{id}.MeshContent.mesh"),
+                node: part,
                 bytes: mesh.mesh.clone(),
                 instance: referent,
                 property: "MeshContent".to_owned(),
@@ -1597,6 +1601,7 @@ pub fn read(scene: &ReadScene, dom: &mut WeakDom, database: &ReflectionDatabase)
         let id = scene.ids.get(&part).copied().unwrap_or_default();
         files.push(MeshFile {
             name: format!("{id}.MeshContent.mesh"),
+            node: part,
             bytes,
             instance: referent,
             property: "MeshContent".to_owned(),

@@ -2064,7 +2064,8 @@ pub struct Read {
     pub dom: WeakDom,
     pub roots: Vec<Ref>,
     pub unresolved: Vec<Unresolved>,
-    /// The mesh files of parts whose meshes are new.
+    /// The mesh files of parts whose meshes are new, each by a node of
+    /// the file's own.
     pub files: Vec<native::MeshFile>,
     /// The instance of each node of the file that stands for one, by its
     /// index among the file's objects.
@@ -3260,6 +3261,16 @@ pub fn read(
         &mut dom,
         database,
     )?);
+
+    // An image of a material node is held by the mesh it is a material of:
+    // the material node is the reader's, not the file's.
+    for file in &mut files {
+        while objects[file.node].id == 0
+            && let Some(parent) = objects[file.node].parent
+        {
+            file.node = parent;
+        }
+    }
 
     Ok(Read {
         dom,

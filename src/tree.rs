@@ -205,6 +205,22 @@ pub fn fbx_files_needed(fbx: &[u8]) -> Result<Vec<String>, Error> {
     Ok(files)
 }
 
+/// The name of every mesh node of an FBX, as the file has it, in the
+/// file's order: each node Roblox's FBX importer makes a `MeshPart` of,
+/// which it names after the node. A cage's mesh is among them.
+pub fn fbx_mesh_node_names(fbx: &[u8]) -> Result<Vec<String>, Error> {
+    let nodes = reader::read(fbx)
+        .context("Failed to read the FBX")
+        .map_err(Error)?;
+    let objects = scene::read_objects(&nodes).map_err(Error)?;
+    Ok(objects
+        .objects
+        .iter()
+        .filter(|object| object.kind == Kind::Mesh)
+        .map(|object| object.name.clone())
+        .collect())
+}
+
 /// The tree an FBX holds. `beside` holds the files [`fbx_files_needed`]
 /// named. `name` names the root of a file of today, a clip or a model, which
 /// has no node with `roblox_class`: it converts as [`fbx_to_model`]
@@ -241,6 +257,7 @@ pub(crate) fn read_tree(
                 .into_iter()
                 .map(|file| TreeFile {
                     name: file.name,
+                    node: objects.objects[file.node].name.clone(),
                     bytes: file.bytes,
                     instance: file.instance,
                     property: file.property,
@@ -280,6 +297,7 @@ pub(crate) fn read_tree(
             .into_iter()
             .map(|part| TreeFile {
                 name: format!("{}.MeshContent.mesh", ids[&part.referent]),
+                node: part.name,
                 bytes: part.mesh,
                 instance: part.referent,
                 property: "MeshContent".to_owned(),
@@ -320,6 +338,11 @@ pub struct Tree {
 #[derive(Debug, Clone)]
 pub struct TreeFile {
     pub name: String,
+    /// The name of the FBX node that holds it, as the file has it, after
+    /// Blender's `.001` numbering and its cut at 63 bytes: a mesh's part or
+    /// card, a cage's mesh, or the node whose material holds an image.
+    /// Roblox's FBX importer names the `MeshPart` of a mesh node so.
+    pub node: String,
     pub bytes: Vec<u8>,
     pub instance: Ref,
     pub property: String,

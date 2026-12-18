@@ -444,6 +444,8 @@ fn a_surface_appearance_is_its_mesh_part_s_material_with_each_map() {
             .find(|(property, _, _)| *property == file.property)
             .unwrap();
         assert_eq!(file.bytes, given.2);
+        // The SurfaceAppearance is a material, held by its part's mesh.
+        assert_eq!(file.node, "Hull");
     }
     let paint = found(tree.dom(), tree.roots()[0], "Paint");
     assert_eq!(

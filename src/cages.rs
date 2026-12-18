@@ -525,6 +525,7 @@ pub fn read(
         let id = scene.ids.get(&wrap).copied().unwrap_or_default();
         files.push(MeshFile {
             name: format!("{id}.{}.mesh", cage.property),
+            node,
             bytes: mesh::write(&read.corners),
             instance: referent,
             property: cage.property.to_owned(),

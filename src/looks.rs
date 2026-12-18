@@ -606,19 +606,25 @@ impl MaterialIn<'_> {
 /// An image `roblox_ids` held and the material no longer has was removed in
 /// Blender: the property is left empty with no file. A property with no
 /// image and nothing held keeps its URI, never supplied.
-pub fn read_images(
+fn read_images(
     database: &ReflectionDatabase,
     dom: &mut WeakDom,
-    referent: Ref,
-    id: i64,
+    scene: &ReadLooks,
+    node: usize,
     material: Option<&MaterialIn>,
-    held: Option<&BTreeMap<String, Held>>,
     images: &[(&str, Channel)],
 ) -> Vec<MeshFile> {
     let mut files = Vec::new();
-    let Some(instance) = dom.get_by_ref_mut(referent) else {
+    let held = scene.held.get(&node);
+    let id = scene.ids.get(&node).copied().unwrap_or_default();
+    let Some(instance) = scene
+        .referents
+        .get(&node)
+        .and_then(|&referent| dom.get_by_ref_mut(referent))
+    else {
         return files;
     };
+    let referent = instance.referent();
     let class = instance.class.to_string();
     let name = instance.name.clone();
     let held_all = held;
@@ -673,6 +679,7 @@ pub fn read_images(
                 empty(instance);
                 files.push(MeshFile {
                     name: format!("{id}.{property}.{extension}"),
+                    node,
                     bytes: bytes.to_vec(),
                     instance: referent,
                     property: property.to_owned(),
@@ -955,17 +962,15 @@ pub fn read(
         let Some(class) = scene.classes[node].as_deref() else {
             continue;
         };
-        let held = scene.held.get(&node);
         let id = scene.ids.get(&node).copied().unwrap_or_default();
         if let Some(Some(material)) = scene.material_nodes.get(node) {
             let material = scene.material_in(*material);
             files.extend(read_images(
                 database,
                 dom,
-                referent,
-                id,
+                scene,
+                node,
                 Some(&material),
-                held,
                 images_of(database, class),
             ));
             continue;
@@ -1022,10 +1027,9 @@ pub fn read(
         files.extend(read_images(
             database,
             dom,
-            referent,
-            id,
+            scene,
+            node,
             material.as_ref(),
-            held,
             images,
         ));
         if is_card {
@@ -1111,6 +1115,7 @@ fn read_card_mesh(
         .insert("MeshContent".into(), Variant::Content(Content::none()));
     Ok(Some(MeshFile {
         name: format!("{id}.MeshContent.mesh"),
+        node,
         bytes: mesh.mesh,
         instance: referent,
         property: "MeshContent".to_owned(),
