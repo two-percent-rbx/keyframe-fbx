@@ -959,38 +959,59 @@ An FBX with no node that has `roblox_class` is a file of today, a clip or a mode
   stored sequence with a warning that names the take, the bone, the axis and how far the curve is off the stored
   sequence, as an edit up to that size there can't be told from Blender's thinning: a trip exported on that frame with
   that take active thins the curve as the edit does, and an unedited take must come back as it was from any frame. The
-  warning is given only where a rotation axis is held only in a branch a turn or half a turn from the file's, and is off
-  the stored sequence there by more than the file's own branch can leave a curve, two of Blender's thresholds at its
-  angle, as a curve thinned twice can be, and the unedited level: near ±180 the two branches' thresholds are near alike
-  (run: speed's `Tail01` Y, thinned a turn away over two trips, came back at most 0.64 degrees off against 0.79 allowed,
-  with no warning, where a sway near 0 or near 30 thinned a turn away was 0.45 off against 0.008 or 0.13). So a file
-  whose trips each started its curves in one branch reads with none; Blender makes a file's first take active and writes
-  its takes in name order, so two trips on one frame can start them in two (run: on the R15 resting at 30 degrees, the
-  take on to 195 degrees and back to sway near 0, exported on frame 10 and then on frame 0, came back with its sway the
-  straight line, 0.45 degrees off the stored at the sway's top, within 0.00005 degrees of the file left by the same sway
-  flattened to that line and exported once on frame 0; a take swaying near 30 before it turns on to 195, exported on
-  frame 71, in the turn, and then on frame 0, with its sway 0.448 degrees off, within 0.004 degrees of its sway
-  flattened and exported once; each of the four reads as its stored sequence, with a warning of `LowerTorso`'s curve
-  about X 0.45 degrees off, and with the turn on to 170 degrees in place of 195 the flattened sway is a new fit, 0.4
-  degrees off the take's two trips, with none). Over every Blender run below, only `Tail01`'s Y angle, started at ±180,
-  and the turning takes' `LowerTorso` X angle were thinned a turn away, and none in the other solution. The noise
-  allowed on an axis is the unedited level, a bone's translation's as far from the origin (A bone far from the origin,
-  below): far from the origin a kept key carries about 0.001 studs of Blender's float32 noise (run: speed 5000 studs
-  out, its tail bones' keys 0.0011 to 0.0015 studs off, and `Tail10`'s TailIdle at frame 100 0.00017 studs off a value
-  Blender would leave out by 0.00011). An edited key is off every one of those values past it, and is seen. Only a bone
-  with Blender's rotation order (XYZ) and no pre- or post-rotation is read so. Run: five of the game's clips (`walk`,
-  `run`, `idle`, `jump`, `combat/block`) on the R15, one trip with Blender's default bake, each came back whole (each
-  came back fitted again before), and a key of each moved a degree came back as a new fit; `walk` through three trips at
-  the default came back whole (from the second it was fitted again before, its left-out frames back as keys up to 0.0004
-  studs off); omni-forge's forms near and far, on frame 0 and on frame 10, twice; the R15 resting at 30 degrees with the
-  take turning on to 195 and the one swaying near 30 beside it, near and far, through the default and the Fixture's
-  exports on frame 0 and on frame 10 and then the default's on frame 0 and on frame 10 (exported on frame 10 and then on
-  either, both takes came back fitted again where only a curve starting at ±180 could be thinned a turn away, and the
-  swaying take did where only a take's own poses could start its curves; now each comes back with a warning of its sway
-  0.45 degrees off, as on the second trip the swaying take, first in name order, is the active one and starts the curves
-  at 30, and with none from every other two trips and every one; and named so that the turning take is first in name
-  order, it is the active one on both trips on frame 10, and both come back with no warning); and a key of speed's
-  `Tail20` moved 0.01 studs or a tenth of a degree came back as a new fit, near and far. With the bake settings of
+  warning is given only where a rotation axis is held at some frame only by a thinning in a branch a turn or half a turn
+  from the file's that left out, past the unedited level, a frame the file's own branch would have kept (`past_own`):
+  one that differs from the frame before or after it, or from the key kept before it, by more than Blender's threshold
+  at the file's own angles; or, where that branch's threshold is the narrower, as on the side of ±180 the file's angles
+  are past it, and every frame it leaves out the file's own leaves out too, where a second trip, in the file's branch,
+  left out a frame the first kept that the file's own threshold would have left out, and with it the frames between the
+  second's keys either side, which differ from the key before by more than the file's threshold. Its size is how far the
+  curve is off the stored sequence over the frames read so. A thinning that leaves out only frames the file's own branch
+  would leave out beside the same keys is no edit (run: speed's `Tail01` Y, thinned from -180 to -164.5 and then from
+  180 to 195.5, came back at most 0.64 degrees off with no warning, every frame the first trip left out within the
+  file's threshold; on TailRun the first kept frame 60, 0.374 degrees up from frame 57, where the file's threshold of
+  0.390 keeps 61, and the second left 60 out and the top with it, 195.5 degrees at frame 61, on the line from frame 57
+  to 69, 0.105 past the file's threshold from 57, but frames 58 to 68 are left out of the file, and there the first
+  trip's line, within the file's threshold of the key at 57, holds them). Where the turned threshold is the wider, a
+  sway it leaves out past the file's is warned of by its size (run: on the R15 resting at 30 degrees with the take on to
+  195 by frame 10, a sway at a level of 90 degrees, -270 a turn back and its threshold 0.54 against 0.18, flattened in
+  the file 0.30, 0.35 or 0.50 degrees off, and one at 45, 0.63 against 0.09, 0.17 off, each came back as stored with a
+  warning of that size, where allowing two of the file's thresholds, 0.36 and 0.18, would give one only for 0.50; at
+  144, 0.432 against 0.288, 0.25 and 0.28 came back with no warning, 0.30 and 0.42 with one, and 0.45 as a new fit; at
+  175, 0.37 against 0.35, 0.355, within the unedited level of the file's threshold, with none and 0.36 with one; past
+  ±180, at 185, -175 a turn back and 0.35 against 0.37, 0.36 came back with none, 0.38 to 0.69, each first trip keeping
+  a frame of the sway's rise the file's threshold leaves out and the second leaving it out with the sway, with one, and
+  0.70 as a new fit, and at 216, -144 and 0.288 against 0.432, 0.43 with none, 0.57 with one and 0.58 as a new fit; a
+  sway flattened at each level from 90 to 239 degrees, by hundredths of a degree, came back with no warning only within
+  the file's own threshold, and, rising over 3 to 120 frames at levels from 90 to 242 by half degrees, at most 0.0057
+  degrees past it, the unedited level, the sway's frames keyed in the file each time). So a file whose trips each
+  started its curves in one branch reads with none; Blender makes a file's first take active and writes its takes in
+  name order, so two trips on one frame can start them in two (run: on the R15 resting at 30 degrees, the take on to 195
+  degrees and back to sway near 0, exported on frame 10 and then on frame 0, came back with its sway the straight line,
+  0.45 degrees off the stored at the sway's top, within 0.00005 degrees of the file left by the same sway flattened to
+  that line and exported once on frame 0; a take swaying near 30 before it turns on to 195, exported on frame 71, in the
+  turn, and then on frame 0, with its sway 0.448 degrees off, within 0.004 degrees of its sway flattened and exported
+  once; each of the four reads as its stored sequence, with a warning of `LowerTorso`'s curve about X 0.45 degrees off,
+  and with the turn on to 170 degrees in place of 195 the flattened sway is a new fit, 0.4 degrees off the take's two
+  trips, with none). Over every Blender run below, only `Tail01`'s Y angle, started at ±180, and the turning takes'
+  `LowerTorso` X angle were thinned a turn away, and none in the other solution. The noise allowed on an axis is the
+  unedited level, a bone's translation's as far from the origin (A bone far from the origin, below): far from the origin
+  a kept key carries about 0.001 studs of Blender's float32 noise (run: speed 5000 studs out, its tail bones' keys
+  0.0011 to 0.0015 studs off, and `Tail10`'s TailIdle at frame 100 0.00017 studs off a value Blender would leave out by
+  0.00011). An edited key is off every one of those values past it, and is seen. Only a bone with Blender's rotation
+  order (XYZ) and no pre- or post-rotation is read so. Run: five of the game's clips (`walk`, `run`, `idle`, `jump`,
+  `combat/block`) on the R15, one trip with Blender's default bake, each came back whole (each came back fitted again
+  before), and a key of each moved a degree came back as a new fit; `walk` through three trips at the default came back
+  whole (from the second it was fitted again before, its left-out frames back as keys up to 0.0004 studs off);
+  omni-forge's forms near and far, on frame 0 and on frame 10, twice; the R15 resting at 30 degrees with the take
+  turning on to 195 and the one swaying near 30 beside it, near and far, through the default and the Fixture's exports
+  on frame 0 and on frame 10 and then the default's on frame 0 and on frame 10 (exported on frame 10 and then on either,
+  both takes came back fitted again where only a curve starting at ±180 could be thinned a turn away, and the swaying
+  take did where only a take's own poses could start its curves; now each comes back with a warning of its sway 0.45
+  degrees off, as on the second trip the swaying take, first in name order, is the active one and starts the curves at
+  30, and with none from every other two trips and every one; and named so that the turning take is first in name order,
+  it is the active one on both trips on frame 10, and both come back with no warning); and a key of speed's `Tail20`
+  moved 0.01 studs or a tenth of a degree came back as a new fit, near and far. With the bake settings of
   [`conversion.md`](conversion.md)'s Fixture (`bake_anim_simplify_factor` 0.000001) every trip comes back whole.
 
 ### Materials

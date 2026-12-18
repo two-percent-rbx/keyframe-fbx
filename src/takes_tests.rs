@@ -1796,13 +1796,18 @@ fn thinning_warnings(take: &str) -> Vec<String> {
 /// degree of `degrees`.
 fn assert_absorbed(warning: &str, curve: &str, degrees: f64) {
     assert!(warning.contains(curve), "{warning}");
-    let size: f64 = warning
+    assert!((absorbed_size(warning) - degrees).abs() < 0.01, "{warning}");
+}
+
+/// The size, in degrees, a warning that an edit can't be told from
+/// Blender's thinning gives.
+fn absorbed_size(warning: &str) -> f64 {
+    warning
         .split("up to ")
         .nth(1)
         .and_then(|rest| rest.split(' ').next())
         .and_then(|size| size.parse().ok())
-        .unwrap_or_else(|| panic!("no size in {warning}"));
-    assert!((size - degrees).abs() < 0.01, "{warning}");
+        .unwrap_or_else(|| panic!("no size in {warning}"))
 }
 
 /// The sway near the rest through a second, then on about X to `peak`
@@ -1956,6 +1961,222 @@ fn another_take_s_pose_short_of_half_a_turn_starts_no_turn() {
             assert_absorbed(&warned[before], "LowerTorso's curve about X", 0.45);
         }
     }
+}
+
+/// On `turned_root_rig`'s 30 degrees: `LowerTorso` on about X to `peak`
+/// degrees from 0.1 to 0.2 seconds, so that frame 10 is there, then to
+/// `level` by 0.4 seconds, held to half a second, `sway` degrees past it at a
+/// second and back at a second and a half, held to two.
+fn turn_then_sway_at(name: &str, peak: f32, level: f32, sway: f32) -> InstanceBuilder {
+    let degrees = |angle: f32| (angle - 30.0).to_radians();
+    sequence(
+        name,
+        &[
+            (0.0, 0.0, 0.0),
+            (0.1, degrees(peak), 0.0),
+            (0.2, degrees(peak), 0.0),
+            (0.4, degrees(level), 0.0),
+            (0.5, degrees(level), 0.0),
+            (1.0, degrees(level + sway), 0.0),
+            (1.5, degrees(level), 0.0),
+            (2.0, degrees(level), 0.0),
+        ],
+    )
+}
+
+/// How a take came back.
+#[derive(Debug)]
+enum CameBack {
+    /// Fitted again, as an edit.
+    Fitted,
+    /// As its stored sequence, with no warning.
+    Stored,
+    /// As its stored sequence, with a warning that an edit up to this size,
+    /// in degrees, of `LowerTorso`'s curve about X can't be told from
+    /// Blender's thinning.
+    Warned(f64),
+}
+
+/// How `turn_then_sway_at`'s take on `turned_root_rig`'s 30 degrees comes
+/// back with its sway's keys, from half a second to a second and a half,
+/// flattened in the file to the straight line between them, `sway` degrees
+/// off at a second. Unedited, it comes back as stored with no warning.
+fn flattened_sway(peak: f32, level: f32, sway: f32) -> CameBack {
+    let name = format!(
+        "Sway{}At{}By{}",
+        peak as i32,
+        level as i32,
+        (sway * 1000.0).round() as i32
+    );
+    let (dom, model) = turned_root_rig(30.0, vec![turn_then_sway_at(&name, peak, level, sway)]);
+    let tree = edited(&dom, model, |_| ());
+    assert_same(&dom, model, &tree);
+    assert!(thinning_warnings(&name).is_empty(), "{name}, unedited");
+    let tree = edited(&dom, model, |nodes| {
+        flatten_between(nodes, &name, Some(0.5), 1.5);
+    });
+    let expected = sequence_named(&dom, model, &name)[0];
+    let back = sequence_named(tree.dom(), tree.roots()[0], &name)[0];
+    let warned = thinning_warnings(&name);
+    if !differences(&dom, expected, tree.dom(), back).is_empty() {
+        assert!(warned.is_empty(), "{name}: {warned:?}");
+        return CameBack::Fitted;
+    }
+    match warned.as_slice() {
+        [] => CameBack::Stored,
+        [warning] => {
+            assert!(warning.contains("LowerTorso's curve about X"), "{warning}");
+            CameBack::Warned(absorbed_size(warning))
+        }
+        _ => panic!("{name}: {warned:?}"),
+    }
+}
+
+/// That the flattened sways of `rows`, each its peak, level and sway, come
+/// back as each says, a warning's size within a thousandth of a degree.
+fn assert_flattened_sways(rows: &[(f32, f32, f32, CameBack)]) {
+    for (peak, level, sway, wanted) in rows {
+        let came = flattened_sway(*peak, *level, *sway);
+        let is_as_wanted = match (wanted, &came) {
+            (CameBack::Warned(wanted), CameBack::Warned(size)) => (size - wanted).abs() < 0.001,
+            (CameBack::Stored, CameBack::Stored) | (CameBack::Fitted, CameBack::Fitted) => true,
+            _ => false,
+        };
+        assert!(
+            is_as_wanted,
+            "{peak} {level} {sway}: {came:?}, not {wanted:?}"
+        );
+    }
+}
+
+#[test]
+fn a_sway_only_a_turned_threshold_leaves_out_is_read_as_stored_with_a_warning() {
+    let _ = log::set_logger(&Capture);
+    log::set_max_level(log::LevelFilter::Warn);
+    // On the rig resting 30 degrees about X, a take on to 195 degrees, -165,
+    // by frame 10: exported there, Blender starts its curve at -330, where at
+    // a level of 90 degrees, -270, its threshold is three times the file's
+    // own, 0.54 against 0.18, and at 45, -315, seven times, 0.63 against
+    // 0.09. A sway there flattened in the file is no thinning of it in the
+    // file's branch, and only the turned threshold leaves it out, so an edit
+    // that flattens it can't be told from Blender's thinning: read as
+    // stored, with a warning of the sway's size, though it is within two of
+    // the file's own thresholds (0.36 at 90, 0.18 at 45). Turning on to 170
+    // only, no export starts the curve a turn away, and the sway flattened
+    // is a new fit.
+    use CameBack::{Fitted, Warned};
+    assert_flattened_sways(&[
+        (195.0, 90.0, 0.35, Warned(0.35)),
+        (195.0, 90.0, 0.30, Warned(0.30)),
+        (195.0, 45.0, 0.17, Warned(0.17)),
+        (195.0, 90.0, 0.50, Warned(0.50)),
+        (170.0, 90.0, 0.35, Fitted),
+    ]);
+}
+
+#[test]
+fn near_half_a_turn_a_flattened_sway_is_warned_of_only_past_the_file_s_own_threshold() {
+    let _ = log::set_logger(&Capture);
+    log::set_max_level(log::LevelFilter::Warn);
+    // At 144 degrees the curve's threshold a turn back, at -216, is half as
+    // wide again as the file's own, 0.432 degrees against 0.288. A sway the
+    // file's own threshold leaves out too, 0.25 or 0.28, is Blender's
+    // thinning in the file's own branch, read as stored with no warning; one
+    // only the turned threshold leaves out, 0.30 or 0.42, is read as stored
+    // with a warning; one neither leaves out, 0.45, is a new fit. Nearer 180
+    // the two near alike: at 175, 0.37 against 0.35, a sway of 0.36 is
+    // warned of, and one of 0.355, within the unedited level of the file's
+    // own threshold, isn't. Past 180, at 185, -175 a turn back, the turned
+    // threshold is the narrower, 0.35 against 0.37, and a sway it leaves out
+    // the file's own leaves out too: 0.36 is read as stored with no warning.
+    // But a trip there keeps a frame of the sway's rise the file's own
+    // threshold leaves out, and a trip after it in the file's branch leaves
+    // that out with the sway, up to two of the turned thresholds: 0.38 to
+    // 0.69 is past the file's own threshold and warned of, and 0.70 is a new
+    // fit. So at 216, -144 a turn back, 0.288 against 0.432: 0.43 is read
+    // with no warning, 0.57 with one, and 0.58 is a new fit.
+    use CameBack::{Fitted, Stored, Warned};
+    assert_flattened_sways(&[
+        (195.0, 144.0, 0.25, Stored),
+        (195.0, 144.0, 0.28, Stored),
+        (195.0, 144.0, 0.30, Warned(0.30)),
+        (195.0, 144.0, 0.42, Warned(0.42)),
+        (195.0, 144.0, 0.45, Fitted),
+        (195.0, 175.0, 0.355, Stored),
+        (195.0, 175.0, 0.36, Warned(0.36)),
+        (195.0, 185.0, 0.36, Stored),
+        (195.0, 185.0, 0.38, Warned(0.38)),
+        (195.0, 185.0, 0.69, Warned(0.69)),
+        (195.0, 185.0, 0.70, Fitted),
+        (195.0, 216.0, 0.43, Stored),
+        (195.0, 216.0, 0.57, Warned(0.57)),
+        (195.0, 216.0, 0.58, Fitted),
+    ]);
+}
+
+#[test]
+fn past_own_is_how_far_past_the_file_s_own_threshold_a_thinning_leaves_frames_out() {
+    let most = |curves: &[Vec<f64>]| curves.iter().flatten().copied().fold(0.0_f64, f64::max);
+    // A sway at 90 degrees up 0.35 and back: thinned in the file's own
+    // branch it leaves out nothing past its own threshold, though its line
+    // is 0.22 degrees off the sway's top; a turn back, at -270, it leaves the
+    // sway out whole, its top 0.17 past the file's threshold of 0.18, once
+    // and then twice.
+    let sway: Vec<f64> = std::iter::repeat_n(90.0, 10)
+        .chain((1..=30).map(|frame| 90.0 + 0.35 * f64::from(frame) / 30.0))
+        .chain((1..=30).map(|frame| 90.35 - 0.35 * f64::from(frame) / 30.0))
+        .chain(std::iter::repeat_n(90.0, 10))
+        .collect();
+    let past = takes::past_own(&sway, &[0.0, -360.0]);
+    assert_eq!(past.len(), 4);
+    assert_eq!(most(&past[..2]), 0.0);
+    let own_off = sway
+        .iter()
+        .zip(takes::blender_thinned(&sway))
+        .map(|(value, thinned)| (value - thinned).abs())
+        .fold(0.0, f64::max);
+    assert!((own_off - 0.22).abs() < 0.01, "{own_off}");
+    for turned in &past[2..] {
+        let top = most(std::slice::from_ref(turned));
+        assert!((top - 0.17).abs() < 0.001, "{top}");
+    }
+    // As speed's Tail01's Y angle, from 180 to 195.5 degrees and back: a turn
+    // back, from -180 to -164.5, its threshold is the narrower, and every
+    // frame it leaves out the file's own leaves out too, though its line is
+    // up to 0.46 degrees off the file's own thinning: none past it.
+    let tail: Vec<f64> = (0..=120)
+        .map(|frame| 187.75 - 7.75 * (std::f64::consts::TAU * f64::from(frame) / 120.0).cos())
+        .collect();
+    assert_eq!(most(&takes::past_own(&tail, &[0.0, -360.0])), 0.0);
+    let turned = &takes::thinnings(&tail, &[-360.0])[0];
+    let apart = turned
+        .iter()
+        .zip(takes::blender_thinned(&tail))
+        .map(|(turned, own)| (turned - own).abs())
+        .fold(0.0, f64::max);
+    assert!(apart > 0.45, "{apart}");
+    // The file's curve the other side of 180, from -180 to -164.5, a turn
+    // on is the wider: past the file's own by up to 0.05 degrees.
+    let other_side: Vec<f64> = tail.iter().map(|angle| angle - 360.0).collect();
+    let top = most(&takes::past_own(&other_side, &[360.0]));
+    assert!((top - 0.05).abs() < 0.001, "{top}");
+    // A sway at 185 degrees up 0.69 over 15 frames and back: a turn back, at
+    // -175, its threshold the narrower, the first thinning keeps frame 17,
+    // 0.368 up, where the file's own threshold of 0.370 keeps 18, and leaves
+    // out nothing past the file's own; the second, in the file's branch,
+    // leaves out frame 17 with the whole sway, its top 0.319 past the file's
+    // threshold from the key before.
+    let narrow: Vec<f64> = std::iter::repeat_n(185.0, 10)
+        .chain((1..=15).map(|frame| 185.0 + 0.69 * f64::from(frame) / 15.0))
+        .chain((1..=15).map(|frame| 185.69 - 0.69 * f64::from(frame) / 15.0))
+        .chain(std::iter::repeat_n(185.0, 10))
+        .collect();
+    let past = takes::past_own(&narrow, &[-360.0]);
+    assert_eq!(most(&past[..1]), 0.0);
+    let top = most(&past[1..]);
+    assert!((top - 0.319).abs() < 0.001, "{top}");
+    let twice = &takes::thinnings(&narrow, &[-360.0])[1];
+    assert!(twice.iter().all(|&value| value == 185.0), "{twice:?}");
 }
 
 #[test]

@@ -1512,8 +1512,9 @@ struct Played {
 /// A rotation axis of a bone a take plays its stored sequence on only as
 /// Blender thins its curve in a branch a turn or half a turn from the
 /// file's, one an export on another frame can have started it in
-/// (`euler_branches`): how far its curve is off the stored sequence there,
-/// at most, in degrees. An edit up to that size can't be told from it.
+/// (`euler_branches`), leaving out frames the file's own branch would have
+/// kept (`past_own`): how far its curve is off the stored sequence where it
+/// does, at most, in degrees. An edit up to that size can't be told from it.
 struct Absorbed {
     bone: String,
     axis: usize,
@@ -1564,7 +1565,7 @@ fn others_of<'a>(takes: &'a [TakeIn], at: usize, played: &'a [Option<Played>]) -
 /// left out of a curve is the one exception (see `bone_plays`), where the
 /// poses of `others`, the armature's other takes, count too. Where it plays,
 /// each axis it plays only as Blender thins it in another branch than the
-/// file's (`Absorbed`).
+/// file's, past the file's own thresholds (`Absorbed`).
 fn plays(take: &TakeIn, empty: &Empty, others: &[Other]) -> Option<Vec<Absorbed>> {
     let scene = &take.scene;
     let rate = scene.fps.round();
@@ -1711,6 +1712,11 @@ fn is_left_out_by_blender(value: f64, key: f64, noise: f64) -> bool {
 /// (`bake_anim_use_all_bones` and `bake_anim_force_startend_keying`) key
 /// them.
 pub fn blender_thinned(values: &[f64]) -> Vec<f64> {
+    through_kept(values, &blender_kept(values))
+}
+
+/// The frames of a curve `blender_thinned` keeps.
+fn blender_kept(values: &[f64]) -> Vec<bool> {
     let count = values.len();
     let mut is_kept = vec![false; count];
     for frame in 1..count {
@@ -1737,9 +1743,15 @@ pub fn blender_thinned(values: &[f64]) -> Vec<f64> {
         is_kept[0] = true;
         is_kept[count - 1] = true;
     }
+    is_kept
+}
+
+/// A curve's values at the frames `is_kept` keeps, the first and the last
+/// among them, and a straight line between them.
+fn through_kept(values: &[f64], is_kept: &[bool]) -> Vec<f64> {
     let mut thinned = values.to_vec();
     let mut before = 0;
-    for after in (1..count).filter(|&frame| is_kept[frame]) {
+    for after in (1..values.len()).filter(|&frame| is_kept[frame]) {
         for (frame, value) in thinned.iter_mut().enumerate().take(after).skip(before + 1) {
             let along = (frame - before) as f64 / (after - before) as f64;
             *value = values[before] + (values[after] - values[before]) * along;
@@ -1928,6 +1940,120 @@ pub fn thinnings(curve: &[f64], branches: &[f64]) -> Vec<Vec<f64>> {
         .collect()
 }
 
+/// For each of an axis's curves `thinnings` gives, at each frame, how far
+/// past the thresholds of the curve's own angles Blender left out the frames
+/// that give the frame its value, at most, in degrees: 0 where Blender's
+/// `simplify` in the file's branch leaves out every one of them too, and so
+/// can give the frame that value with the same keys. Thinned in a branch a
+/// turn or half a turn away, a frame is left out by the threshold of its
+/// angles turned so, and the file's branch would have kept one that differs
+/// from the frame before or after it, or from the key kept before it, by
+/// more than its own (`left_out_past`). A frame the first thinning leaves out
+/// takes its value from the frames between the keys kept either side of it,
+/// and one the second leaves out from those of the first's between the keys
+/// the second kept either side of it. Where the turned threshold is the
+/// narrower, as past ±180, the first can keep a frame the file's own would
+/// have left out (`own_keeps`), and the second, in the file's branch, leave
+/// it out: the frames between the second's keys either side of it are then
+/// left out of the curve as one thinning in the file's branch would leave
+/// them, from the key before, and are past its thresholds as far as they
+/// differ from that key, or the frames beside them, by more.
+pub fn past_own(curve: &[f64], branches: &[f64]) -> Vec<Vec<f64>> {
+    branches
+        .iter()
+        .flat_map(|&branch| {
+            let shifted: Vec<f64> = curve.iter().map(|value| value + branch).collect();
+            let kept = blender_kept(&shifted);
+            let once_past = most_between_keys(&kept, &left_out_past(curve, curve, &kept));
+            let once: Vec<f64> = through_kept(&shifted, &kept)
+                .into_iter()
+                .map(|value| value - branch)
+                .collect();
+            let kept_twice = blender_kept(&once);
+            let mut twice_past = most_between_keys(&kept_twice, &once_past);
+            let is_own = own_keeps(curve, &kept);
+            let as_once = left_out_past(curve, &once, &kept_twice);
+            let mut before = 0;
+            for after in (1..curve.len()).filter(|&frame| kept_twice[frame]) {
+                let between = before + 1..after;
+                if between.clone().any(|frame| kept[frame] && !is_own[frame]) {
+                    let top = as_once[between.clone()].iter().copied().fold(0.0, f64::max);
+                    for past in &mut twice_past[between] {
+                        *past = past.max(top);
+                    }
+                }
+                before = after;
+            }
+            [once_past, twice_past]
+        })
+        .collect()
+}
+
+/// How far past the thresholds of `curve`'s own angles (`blender_threshold`)
+/// each frame `is_kept` leaves out differs from the frame before it or after
+/// it, or, unless it equals the frame before, from the key kept before it,
+/// `keys` holding each key's value, as `blender_thinned` keeps a frame that
+/// does: 0 where it differs from none past them, and at a frame kept.
+fn left_out_past(curve: &[f64], keys: &[f64], is_kept: &[bool]) -> Vec<f64> {
+    let past = |a: f64, b: f64| (a - b).abs() - blender_threshold(a, b);
+    let mut kept_last = 0;
+    (0..curve.len())
+        .map(|frame| {
+            if is_kept[frame] {
+                kept_last = frame;
+                return 0.0;
+            }
+            let mut most = 0.0_f64;
+            if frame > 0 {
+                most = most.max(past(curve[frame], curve[frame - 1]));
+                if curve[frame] != curve[frame - 1] {
+                    most = most.max(past(curve[frame], keys[kept_last]));
+                }
+            }
+            if frame + 1 < curve.len() {
+                most = most.max(past(curve[frame + 1], curve[frame]));
+            }
+            most
+        })
+        .collect()
+}
+
+/// Whether the thresholds of `curve`'s own angles keep each frame `is_kept`
+/// keeps, as `blender_thinned` keeps a frame against the keys `is_kept`
+/// keeps before it: the first and the last, and one that differs from the
+/// frame before or after it, or, unless it equals the frame before, from
+/// the key before it, by more. No frame it leaves out.
+fn own_keeps(curve: &[f64], is_kept: &[bool]) -> Vec<bool> {
+    let is_past = |a: f64, b: f64| (a - b).abs() > blender_threshold(a, b);
+    let mut kept_last = 0;
+    (0..curve.len())
+        .map(|frame| {
+            if !is_kept[frame] {
+                return false;
+            }
+            let before = std::mem::replace(&mut kept_last, frame);
+            frame == 0
+                || frame + 1 == curve.len()
+                || is_past(curve[frame], curve[frame - 1])
+                || is_past(curve[frame + 1], curve[frame])
+                || (curve[frame] != curve[frame - 1] && is_past(curve[frame], curve[before]))
+        })
+        .collect()
+}
+
+/// `values` at each frame `is_kept` keeps, and at each it leaves out the
+/// most of them from the key kept before it through the one after.
+fn most_between_keys(is_kept: &[bool], values: &[f64]) -> Vec<f64> {
+    let mut most = values.to_vec();
+    let mut before = 0;
+    for after in (1..is_kept.len()).filter(|&frame| is_kept[frame]) {
+        let top = values[before..=after].iter().copied().fold(0.0, f64::max);
+        most[before + 1..after].fill(top);
+        before = after;
+    }
+    most
+}
+
 /// What a bone's `Lcl` curves would hold at each frame, frame 0 its rest,
 /// if they played `expected`, each axis as it is and as one and two of
 /// Blender's default exports thin it (`thinnings`): the first in the file's
@@ -1939,6 +2065,9 @@ struct Wanted {
     /// By translation and rotation, then axis: each thinned curve, by
     /// frame.
     thinned: [[Vec<Vec<f64>>; 3]; 2],
+    /// By rotation axis, as `thinned`: how far past the thresholds of the
+    /// file's own angles each thinned curve left frames out (`past_own`).
+    past: [Vec<Vec<f64>>; 3],
 }
 
 impl Wanted {
@@ -1986,7 +2115,15 @@ impl Wanted {
                 thinnings(&curve, &branches)
             })
         });
-        Self { values, thinned }
+        let past = [0, 1, 2].map(|axis| {
+            let curve: Vec<f64> = values.iter().map(|value| value[1][axis]).collect();
+            past_own(&curve, &branches[axis])
+        });
+        Self {
+            values,
+            thinned,
+            past,
+        }
     }
 
     /// The values Blender can have held on an axis at a frame: the wanted,
@@ -2002,6 +2139,24 @@ impl Wanted {
                 .iter()
                 .map(move |curve| curve[frame]),
         )
+    }
+
+    /// Of the values Blender can have held on a rotation axis at a frame
+    /// (`candidates`) that `holds` takes, the least past the thresholds of
+    /// the file's own angles any had Blender leave frames out (`past_own`):
+    /// 0 where the wanted or a thinning in the file's branch is one, and
+    /// infinite where none is.
+    fn least_past_own(&self, axis: usize, frame: usize, holds: impl Fn(f64) -> bool) -> f64 {
+        std::iter::once((self.values[frame][1][axis], 0.0))
+            .chain(
+                self.thinned[1][axis]
+                    .iter()
+                    .zip(&self.past[axis])
+                    .map(|(curve, past)| (curve[frame], past[frame])),
+            )
+            .filter(|&(candidate, _)| holds(candidate))
+            .map(|(_, past)| past)
+            .fold(f64::INFINITY, f64::min)
     }
 }
 
@@ -2085,9 +2240,10 @@ fn poses_of(other: &Other, name: &str) -> Vec<(Mat3, Vec3)> {
 /// before it, from any of those values. Only a bone with Blender's rotation
 /// order and no pre- or post-rotation is read so. `others` are the
 /// armature's other takes (see `euler_branches`). Where it plays, each
-/// rotation axis only a branch other than the file's holds, off the stored
-/// sequence there by more than the file's own branch allows (`note_turned`),
-/// goes in `absorbed`.
+/// rotation axis held at some frame only by a thinning in a branch other
+/// than the file's that left frames out the file's own branch would have
+/// kept (`Off`) goes in `absorbed`, with how far its curve is off the stored
+/// sequence over the frames read so.
 fn bone_plays(
     sampler: &Sampler,
     bone: usize,
@@ -2112,10 +2268,8 @@ fn bone_plays(
     // `Lcl Rotation` is.
     let noises = [translation_tolerance, fit::ROTATION_TOLERANCE.to_degrees()];
     let mut wanted: Option<Wanted> = None;
-    // How far each rotation axis is off the stored sequence, at most, where
-    // only a branch other than the file's holds it, off by more than the
-    // file's own branch allows (`turned_off`).
-    let mut turned_off = [0.0_f64; 3];
+    // Each rotation axis's frames read so (`Off`).
+    let mut offs = [Off::default(); 3];
     let is_played = (0..sampler.count).all(|sample| {
         let pose = expected(sample);
         let played = sampler.pose(bone, sample);
@@ -2136,9 +2290,6 @@ fn bone_plays(
             let noise = noises[channel];
             for (axis, curve) in lcl.axes.iter().enumerate() {
                 let candidates = wanted.candidates(channel, axis, frame);
-                // The file's branch's: the value, and it thinned once and
-                // twice there.
-                let own = candidates.clone().take(3);
                 let value = wanted.values[frame][channel][axis];
                 let key = match curve {
                     Axis::Curve(curve) => {
@@ -2158,13 +2309,15 @@ fn bone_plays(
                                 (sampled - candidate).abs() <= noise
                                     && (candidate - value).abs() > noise
                             });
-                            if channel == 1
-                                && is_thinned
-                                && !own
-                                    .clone()
-                                    .any(|candidate| (sampled - candidate).abs() <= noise)
-                            {
-                                note_turned(&mut turned_off[axis], sampled, value, noise);
+                            if channel == 1 {
+                                let past = if is_thinned {
+                                    wanted.least_past_own(axis, frame, |candidate| {
+                                        (sampled - candidate).abs() <= noise
+                                    })
+                                } else {
+                                    0.0
+                                };
+                                offs[axis].note(sampled, value, past, noise);
                             }
                             values[channel][axis] = if is_thinned { value } else { sampled };
                             continue;
@@ -2179,16 +2332,15 @@ fn bone_plays(
                 {
                     return false;
                 }
-                if channel == 1
-                    && !own
-                        .clone()
-                        .any(|candidate| is_left_out_by_blender(candidate, key, noise))
-                {
+                if channel == 1 {
+                    let past = wanted.least_past_own(axis, frame, |candidate| {
+                        is_left_out_by_blender(candidate, key, noise)
+                    });
                     let there = match curve {
                         Axis::Curve(curve) => curve.sample(tick),
                         Axis::Held(held) => *held,
                     };
-                    note_turned(&mut turned_off[axis], there, value, noise);
+                    offs[axis].note(there, value, past, noise);
                 }
                 values[channel][axis] = value;
             }
@@ -2205,28 +2357,43 @@ fn bone_plays(
             .borrow_mut()
             .extend(
                 (0..3)
-                    .filter(|&axis| turned_off[axis] > 0.0)
+                    .filter(|&axis| offs[axis].is_turned)
                     .map(|axis| Absorbed {
                         bone: scene_bone.name.clone(),
                         axis,
-                        degrees: turned_off[axis],
+                        degrees: offs[axis].degrees,
                     }),
             );
     }
     is_played
 }
 
-/// Notes in `turned_off` how far an axis's curve, at `there`, is off the
-/// stored sequence's `value` at a frame only a branch other than the file's
-/// holds, where that is past what the file's own branch allows: two of
-/// Blender's thresholds at the angle, as far as a curve thinned twice there
-/// can be off the frames it left out, and `noise`, the unedited level. Near
-/// ±180 the two branches' thresholds are near alike, and a turn away a curve
-/// near 0 has one near that of 360.
-fn note_turned(turned_off: &mut f64, there: f64, value: f64, noise: f64) {
-    let off = (there - value).abs();
-    if off > 2.0 * blender_threshold(value, value) + noise {
-        *turned_off = turned_off.max(off);
+/// A rotation axis of a bone over the frames `bone_plays` reads its curve
+/// at, against the values Blender can have held there.
+#[derive(Clone, Copy, Default)]
+struct Off {
+    /// How far the curve is off the stored sequence, at most, in degrees.
+    degrees: f64,
+    /// Whether at some frame every value Blender can have held there that
+    /// gives the curve its value had Blender leave frames out past the
+    /// thresholds of the file's own angles by more than the unedited level
+    /// (`Wanted::least_past_own`): only a thinning in a branch a turn or half
+    /// a turn from the file's gives it, and no thinning in the file's own
+    /// branch, once or twice, can. Where the other branch's threshold is the
+    /// narrower, as on the side of ±180 the file's angles are past it, every
+    /// frame it leaves out the file's own leaves out too, but a second trip,
+    /// in the file's branch, can leave out a frame it kept that the file's
+    /// own threshold would have left out, and the frames beside it with it.
+    is_turned: bool,
+}
+
+impl Off {
+    /// Notes the curve at `there` at a frame where the stored sequence has
+    /// `value`, `past` as `Wanted::least_past_own` gives it and `noise` the
+    /// unedited level.
+    fn note(&mut self, there: f64, value: f64, past: f64, noise: f64) {
+        self.degrees = self.degrees.max((there - value).abs());
+        self.is_turned |= past > noise;
     }
 }
 
