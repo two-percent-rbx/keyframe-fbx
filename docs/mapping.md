@@ -1220,19 +1220,26 @@ or for a `WrapDeformer`, which Roblox's importer doesn't name, `<part>_Cage`; `<
 - **Not hidden** (run). A cage is written visible. Blender's FBX importer reads `Visibility` 0 as `hide_viewport`, and
   an object disabled in viewports that nothing depends on has no world matrix worked out: Blender 5.3.1's exporter wrote
   each hidden cage at the scene's origin, as its local place (`matrix_local` is taken from the stale `matrix_world`),
-  and every origin came back wrong. Hiding it in Blender after the import (`H`, which hides it in the view layer and
-  still works out its place) should keep it (inferred, not run).
+  and every origin came back wrong. After the import (run): hiding a cage with `H` (`hide_set`, the view layer's eye)
+  is safe, and a cage hidden so still follows its part when the part is moved; but a cage disabled in viewports
+  (`hide_viewport`, the monitor icon) doesn't follow its part, so moving the part then gives its cages wrong origins,
+  **with no warning**, as the reader can't tell a cage left behind from one moved on purpose. Hide cages with `H`.
 - **A container, not its wrap's class.** A cage's node has an empty `roblox_class` and stands for no instance, as an
   empty container does; `roblox_cage` names the property it is. Its parent is the wrap's node, an empty at the wrap's
   part (a wrap has no place of its own); the cage's local transform is its origin on the part. Coming back, the wrap is
   the nearest node above the cage that is an instance, so a cage moved under another node of the same wrap still comes
   back to it.
-- **The mesh is the file's vertices as they are** (inferred, a Studio check): not centred on its bounds and not scaled
-  by the part's `Size` against `InitialSize`, as a part's mesh is, since a cage's origin is a place on the part and
-  nothing says Roblox scales a cage with it. In Blender a cage sits on its part only where the part is at its
-  `InitialSize`.
-- **Its hash.** `roblox_mesh_hash` on a cage is the SHA-256 of a mesh file of its triangles at their raw places, with
-  face normals, not normalised: a cage that comes back scaled or with any vertex moved is a new file. `roblox_cage_uvs`
+- **The mesh is the file's vertices as they are, scaled with its part** (inferred, pending a Studio check): not
+  centred on its bounds, as a part's mesh is, and scaled along each axis by its part's `Size` against `InitialSize`
+  (1 where the part has no `InitialSize`). Roblox's body scaling resizes `MeshPart`s and layered clothing still fits
+  them, so a cage almost certainly scales with its part; unscaled, every cage on a scaled avatar would sit off its
+  body in Blender, and an edit made to fit it would go back at the wrong scale. The scale is the cage node's
+  `Lcl Scaling` (the vertices stay the file's, so Blender's float32 storage keeps them exact) and is divided out
+  coming back by the part's `Size` and `InitialSize` as they come back: a cage scaled with its part is no edit, and a
+  point moved in the world comes back moved by that distance over the scale (run).
+- **Its hash.** `roblox_mesh_hash` on a cage is the SHA-256 of a mesh file of its triangles at their file places, with
+  face normals, not normalised: a cage that comes back scaled other than its part, or with any vertex moved, is a new
+  file. `roblox_cage_uvs`
   hashes its point count and each corner's UV; a new file whose hash differs warns that Roblox may no longer pair its
   vertices.
 - **What a new file loses.** A new cage file is a version 2.00 mesh with one vertex per point and UV, and normals
@@ -1259,9 +1266,12 @@ with a shape is a generic empty, its URIs kept.
 **Run** (Blender 5.3.1, headless): a `WrapTarget` on an `UpperTorso` on its waist, a `WrapLayer` with both cages on a
 skinned `Handle` of an `Accessory`, a `WrapDeformer` on a `Part`, near the origin and at (5000, 50, 3500): unedited
 through the default export and the Fixture's settings, each at frame 0 and 10, and the default export twice, every
-file unchanged, each cage's corners exact, and the model equal (`compare_models`); a cage vertex moved in Blender a
-new file, the jacket's skinned mesh unchanged. **Not run**: a cage from a real Roblox layered accessory, and every
-Studio check (whether Roblox scales a cage with its part, and what a `WrapDeformer`'s cage is for).
+file unchanged, each cage's corners exact, and the model equal (`compare_models`), the torso scaled from its
+`InitialSize` (1.25, 0.75, 1.25); a cage vertex moved in Blender a new file, the jacket's skinned mesh unchanged; a
+point of the scaled torso's cage moved a quarter stud in the world, back a quarter over 1.25 along the file; the
+cages hidden with `H` and their parts moved, every file unchanged and every origin as it was. **Not run**: a cage
+from a real Roblox layered accessory, and every Studio check (whether Roblox scales a cage with its part as above,
+and what a `WrapDeformer`'s cage is for).
 
 #### The face: `FaceControls`, a dynamic head's FACS data, and `NumberPose`
 
@@ -1995,10 +2005,13 @@ The design is built in slices, each one useful alone and tested before the next.
    `<part>_InnerCage`, `<part>_OuterCage` or `<part>_Cage` under its wrap's empty at its origin, written visible, as
    Planned forms says with what As built (slice 8) says (`src/cages.rs`). Tested: unit tests (`src/cages_tests.rs`) of
    a body with a `WrapTarget`, a skinned accessory with a `WrapLayer` and a part with a `WrapDeformer`, near and far,
-   through unedited exactly (the files, their corners and `compare_models`), the FBX's layout and `assets_needed`, a
-   cage vertex and a UV edited, a cage moved and turned per component, a cage file not given and a cage moved off its
-   wrap; and through headless Blender 5.3 (ignored), the unedited trip at the default and the Fixture's settings, at
-   frame 0 and 10, near and far, and a cage vertex moved in Blender, the clothing's skinned mesh unchanged. omni-forge's
+   through unedited exactly (the files, their corners and `compare_models`), the torso scaled from its `InitialSize`,
+   the FBX's layout and `assets_needed`, a cage vertex and a UV edited, a vertex of the scaled torso's cage edited, a
+   cage moved and turned per component, a cage file not given and a cage moved off its wrap; and through headless
+   Blender 5.3 (ignored), the unedited trip at the default and the Fixture's settings, at frame 0 and 10, near and
+   far, a cage vertex moved in Blender, the clothing's skinned mesh unchanged, a point of the scaled torso's cage moved
+   in the world, and the cages hidden with `H` while their parts move. `rbx-fbx export` says a missing cage file keeps
+   its URI. omni-forge's
    57 clips convert to byte-identical `KeyframeSequence`s and its `watch.fbx` gives a byte-identical `.rbxm` and
    `.mesh` files, `to-model` and `import`.
 9. **The face and curve animations.** Planned, last, after slice 6's skins: `FaceControls` with the head's FACS data as
@@ -2040,7 +2053,7 @@ To check when built:
   part under bones, within the sixteen Conflicts allows there.
 - **Layered clothing.** Built as meshes in Blender (slice 8), visible, as a hidden one doesn't keep its place through
   Blender's export (As built (slice 8)). `ReferenceMeshContent` is the inner cage (read). Studio checks: whether Roblox
-  scales a cage with its part's `Size`, and what a `WrapDeformer`'s cage is for.
+  scales a cage with its part's `Size` against `InitialSize`, as slice 8 does, and what a `WrapDeformer`'s cage is for.
 - **Re-solving a written union** (unions are not planned). Whether Studio's Separate and then Union of a union whose `ChildData2` rbx-fbx wrote
   puts its operands where they were moved and solves them right (a Studio check, which the owner may run by hand).
 - **`SolidMeshHolder`'s triangles** (unions are not planned). Its positions and normals are plain, but its triangle indices are packed in a form

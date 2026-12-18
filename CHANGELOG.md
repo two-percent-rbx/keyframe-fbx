@@ -47,6 +47,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Layered clothing's cages, slice 8 of `docs/mapping.md`: in `tree_to_fbx` a
   `WrapLayer`, `WrapTarget` or `WrapDeformer` on a part is an empty under the
   part's mesh, with each cage it has a file for as a mesh at its origin,
+  scaled with its part's `Size` against `InitialSize`,
   named as Roblox's importer names cages (`<part>_InnerCage`,
   `<part>_OuterCage`, `<part>_Cage`); `assets_needed` asks for the cages'
   files. `fbx_to_tree` gives each cage back as a file for its property,
@@ -54,7 +55,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   version 2.00 file, warning where its points or UVs changed and of a skin
   or FACS data the given file had; a cage moved or turned changes its
   `CageOrigin` or `ReferenceOrigin` component by component. A cage whose file
-  wasn't given keeps its URI.
+  wasn't given keeps its URI, as `rbx-fbx export`'s warning says.
 - Lights, the camera, the mesh classes, ribbons and `CharacterMesh`, slice 7
   of `docs/mapping.md`: in `tree_to_fbx` a `PointLight`, `SpotLight` and
   `SurfaceLight` are FBX lights (a spot out of its `Face`, a surface light at

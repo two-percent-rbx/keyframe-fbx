@@ -34,6 +34,9 @@ const INNER: &str = "rbxassetid://604";
 const OUTER: &str = "rbxassetid://605";
 const CAPE_CAGE: &str = "rbxassetid://606";
 
+/// The torso's `Size` against its `InitialSize`.
+const TORSO_SCALE: [f32; 3] = [1.25, 0.75, 1.25];
+
 const NEAR: [f32; 3] = [0.0; 3];
 const FAR: [f32; 3] = [5000.0, 50.0, 3500.0];
 
@@ -118,14 +121,17 @@ fn caged_without(at_place: [f32; 3], missing: &[&str]) -> (WeakDom, Ref, Assets)
             .with_property("InitialSize", size)
             .with_property("MeshContent", Content::from_uri(uri))
     };
+    // The torso scaled from its mesh's size, as Roblox's body scaling
+    // leaves it, by TORSO_SCALE.
     let torso = dom.insert(
         model,
         mesh_part(
             "UpperTorso",
             turned(place(0.0, 3.6, 0.0), 10.0),
-            Vector3::new(2.0, 0.8, 1.0),
+            Vector3::new(2.5, 0.6, 1.25),
             TORSO,
-        ),
+        )
+        .with_property("InitialSize", Vector3::new(2.0, 0.8, 1.0)),
     );
     dom.insert(
         torso,
@@ -539,6 +545,16 @@ fn each_cage_is_a_mesh_under_its_wrap_at_its_origin() {
         for (found, expected) in translation.iter().zip([-x, z, y]) {
             assert!((found - expected).abs() < 1e-6, "{name}: {translation:?}");
         }
+        // Scaled with its part, along Blender's axes.
+        let [x, y, z] = if name == "UpperTorso_OuterCage" {
+            TORSO_SCALE.map(f64::from)
+        } else {
+            [1.0; 3]
+        };
+        let scaling = numbers(node, "Lcl Scaling");
+        for (found, expected) in scaling.iter().zip([x, z, y]) {
+            assert!((found - expected).abs() < 1e-6, "{name}: {scaling:?}");
+        }
         let wrap = model_named(&mut nodes, wrap);
         for (label, values) in [
             ("translation", numbers(wrap, "Lcl Translation")),
@@ -680,6 +696,69 @@ fn a_cage_edited_comes_back_as_a_new_file() {
         &["JacketWrap.CageMeshContent", "BodyCage.CageMeshContent"],
         &["Jacket/Handle/JacketWrap", "UpperTorso/BodyCage"],
     );
+}
+
+#[test]
+fn a_cage_on_a_scaled_part_is_edited_at_its_scale() {
+    let (dom, model, assets) = caged(FAR);
+    // A point of the body's cage moved a quarter along its mesh's X, which
+    // is Roblox's X, scaled with the part, in Blender's -X.
+    let tree = edited(&dom, model, &assets, |nodes| {
+        for value in geometry_array(nodes, "UpperTorso_OuterCage", "Vertices")
+            .iter_mut()
+            .step_by(3)
+        {
+            if *value < -1.0 {
+                *value -= 0.25;
+                break;
+            }
+        }
+    });
+    let body = tree
+        .files()
+        .iter()
+        .find(|file| file.previous.as_deref() == Some(BODY_CAGE))
+        .unwrap();
+    assert!(!body.is_unchanged);
+    assert_moved_once(&body.bytes, &assets, 0.25);
+    assert_caged(
+        &dom,
+        model,
+        &assets,
+        tree,
+        &["BodyCage.CageMeshContent"],
+        &["UpperTorso/BodyCage"],
+    );
+}
+
+/// That the body's cage file is its given file with the one point that
+/// was farthest along X moved `by` along it.
+fn assert_moved_once(bytes: &[u8], assets: &Assets, by: f32) {
+    let read = mesh_file::read(bytes).unwrap();
+    let given = mesh_file::read(&assets.0[&AssetKey::Uri(BODY_CAGE.to_owned())]).unwrap();
+    assert!(
+        (largest_x(bytes) - 1.07 - by).abs() < 1e-5,
+        "{}",
+        largest_x(bytes)
+    );
+    let mut moved = 0;
+    for (face, given_face) in read.faces.iter().zip(&given.faces) {
+        for (&vertex, &given_vertex) in face.iter().zip(given_face) {
+            let [a, b] = [
+                read.positions[vertex as usize],
+                given.positions[given_vertex as usize],
+            ];
+            if a != b {
+                assert!(
+                    (a[0] - b[0] - by).abs() < 1e-5 && a[1] == b[1] && a[2] == b[2],
+                    "{a:?} against {b:?}"
+                );
+                moved += 1;
+            }
+        }
+    }
+    // The one point's corners in the faces that hold it.
+    assert!((1..=6).contains(&moved), "{moved}");
 }
 
 fn cframe_of(dom: &WeakDom, root: Ref, path: &[&str], name: &str) -> CFrame {
@@ -843,6 +922,92 @@ fn a_caged_body_comes_back_through_blender() {
                 assert_caged(&dom, model, &assets, tree, &[], &[]);
             }
         }
+    }
+}
+
+/// Moves a point of the body's cage a quarter stud in the world along its
+/// mesh's -X, Roblox's X, which is less along the mesh as the part is
+/// scaled.
+const SCALED_CAGE_EDITED: &str = r#"
+cage = bpy.data.objects["UpperTorso_OuterCage"]
+vertex = min(cage.data.vertices, key=lambda vertex: vertex.co.x)
+vertex.co.x -= 0.25 / cage.matrix_world.to_scale().x
+"#;
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn a_cage_on_a_scaled_part_edited_in_blender_comes_back_at_its_scale() {
+    for place in [NEAR, FAR] {
+        let (dom, model, assets) = caged(place);
+        let fbx = tree_to_fbx(&dom, &[model], &assets).unwrap();
+        let again = through_blender_with(&fbx, SCALED_CAGE_EDITED);
+        let tree = fbx_to_tree(&again, &BTreeMap::new(), "unused").unwrap();
+        let body = tree
+            .files()
+            .iter()
+            .find(|file| file.previous.as_deref() == Some(BODY_CAGE))
+            .unwrap();
+        assert_moved_once(&body.bytes, &assets, 0.25 / TORSO_SCALE[0]);
+        assert_caged(
+            &dom,
+            model,
+            &assets,
+            tree,
+            &["BodyCage.CageMeshContent"],
+            &["UpperTorso/BodyCage"],
+        );
+    }
+}
+
+/// Hides every cage as Blender's `H` does, in the view layer, and moves
+/// the parts they're on a stud along Blender's X: the jacket's skinned
+/// `Handle` by its armature.
+const CAGES_HIDDEN: &str = r#"
+cages = [o for o in bpy.data.objects if o.name.endswith(("_InnerCage", "_OuterCage", "_Cage"))]
+assert len(cages) == 4, [o.name for o in cages]
+for cage in cages:
+    cage.hide_set(True)
+for name in ["UpperTorso", "Jacket", "Cape"]:
+    bpy.data.objects[name].location.x += 1.0
+bpy.context.view_layer.update()
+"#;
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn cages_hidden_in_blender_stay_on_their_parts() {
+    for place in [NEAR, FAR] {
+        let (dom, model, assets) = caged(place);
+        let fbx = tree_to_fbx(&dom, &[model], &assets).unwrap();
+        let again = through_blender_with(&fbx, CAGES_HIDDEN);
+        let tree = fbx_to_tree(&again, &BTreeMap::new(), "unused").unwrap();
+        // The parts moved, and each cage with its part: every file
+        // unchanged and every origin as it was.
+        let root = tree.roots()[0];
+        let cape = |dom: &WeakDom, root: Ref| cframe_of(dom, root, &["Cape"], "CFrame").position.x;
+        let moved = cape(tree.dom(), root) - cape(&dom, model);
+        assert!((moved + 1.0).abs() < 0.001, "{place:?}: {moved}");
+        for (path, origins) in [
+            (&["UpperTorso", "BodyCage"][..], &["CageOrigin"][..]),
+            (
+                &["Jacket", "Handle", "JacketWrap"],
+                &["CageOrigin", "ReferenceOrigin"],
+            ),
+            (&["Cape", "CapeDeformer"], &["CageOrigin"]),
+        ] {
+            for origin in origins {
+                let was = cframe_of(&dom, model, path, origin);
+                let now = cframe_of(tree.dom(), root, path, origin);
+                assert_eq!(now, was, "{place:?} {path:?} {origin}");
+            }
+        }
+        assert_caged(
+            &dom,
+            model,
+            &assets,
+            tree,
+            &[],
+            &["UpperTorso", "Jacket", "Cape"],
+        );
     }
 }
 

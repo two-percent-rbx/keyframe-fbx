@@ -18,7 +18,7 @@ use super::{
 use anyhow::Context;
 use log::warn;
 use rbx_dom_weak::{
-    WeakDom,
+    Instance, WeakDom,
     types::{Content, Ref, Variant},
 };
 use rbx_reflection::ReflectionDatabase;
@@ -103,8 +103,39 @@ pub fn origin(value: Option<&Variant>) -> Frame {
     }
 }
 
+/// How far a cage on `part` is scaled along each of Roblox's axes: its
+/// `Size` against its `InitialSize`, as Roblox scales a `MeshPart`'s mesh,
+/// 1 along an axis either doesn't give. Inferred, not checked in Studio:
+/// Roblox's body scaling resizes `MeshPart`s and layered clothing still
+/// fits them, so a cage scales with its part.
+pub fn scale_of(part: Option<&Instance>) -> Vec3 {
+    let vector = |name: &str| match part?.properties.get(&name.into()) {
+        Some(Variant::Vector3(vector)) => Some([vector.x, vector.y, vector.z].map(f64::from)),
+        _ => None,
+    };
+    let (Some(size), Some(initial)) = (vector("Size"), vector("InitialSize")) else {
+        return [1.0; 3];
+    };
+    [0, 1, 2].map(|axis| {
+        let scale = size[axis] / initial[axis];
+        if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        }
+    })
+}
+
+/// A cage node's `Lcl Scaling`: the part's `scale` ([`scale_of`]) along
+/// Blender's axes, in which its mesh is written.
+pub fn scaling(scale: Vec3) -> Vec3 {
+    [scale[0], scale[2], scale[1]]
+}
+
 /// A cage's mesh as the FBX holds it, and what keeps it unchanged.
 pub struct Written {
+    /// Its node's `Lcl Scaling` ([`scaling`]).
+    pub scaling: Vec3,
     /// The file's vertices as they are, in its node's space.
     pub mesh: shapes::Mesh,
     pub hash: String,
@@ -113,8 +144,9 @@ pub struct Written {
     pub loses: Vec<&'static str>,
 }
 
-/// A cage's mesh from its file; `None` for a file with no faces.
-pub fn written(file: &mesh_file::Mesh) -> Option<Written> {
+/// A cage's mesh from its file, its node scaled by its part's `scale`
+/// ([`scale_of`]); `None` for a file with no faces.
+pub fn written(file: &mesh_file::Mesh, scale: Vec3) -> Option<Written> {
     let mesh = native::file_geometry_as_it_is(file);
     if mesh.polygons.is_empty() {
         return None;
@@ -128,6 +160,7 @@ pub fn written(file: &mesh_file::Mesh) -> Option<Written> {
         loses.push("FACS");
     }
     Some(Written {
+        scaling: scaling(scale),
         hash: hash(&triangles),
         uvs: uvs_hash(
             mesh.positions.len(),
@@ -221,9 +254,9 @@ fn is_identity(matrix: &math::Mat3) -> bool {
 }
 
 /// A cage's mesh in its node's space, as its file has it: each point taken
-/// through the node's scale where it has one, which a scale in Blender
-/// gives it, and in Roblox's axes.
-fn read_mesh(object: &Object, affine: &Affine) -> anyhow::Result<Option<ReadMesh>> {
+/// through the node's scale where it isn't its part's `scale`
+/// ([`scale_of`]), which a scale in Blender gives it, and in Roblox's axes.
+fn read_mesh(object: &Object, affine: &Affine, scale: Vec3) -> anyhow::Result<Option<ReadMesh>> {
     let failed = || format!("Failed to read the cage {}", object.name);
     let node = object.geometry.context("A mesh has no geometry")?;
     let geometry = geometry::read(node).with_context(failed)?;
@@ -232,7 +265,16 @@ fn read_mesh(object: &Object, affine: &Affine) -> anyhow::Result<Option<ReadMesh
     }
     let rotation = math::rotation_of(&affine.linear)
         .with_context(|| format!("{} is scaled flat", object.name))?;
-    let mut shape = math::mul(&math::transpose(&rotation), &affine.linear);
+    let unscaled = scaling(scale).map(|value| 1.0 / value);
+    let unscale = [0, 1, 2].map(|row| {
+        let mut values = [0.0; 3];
+        values[row] = unscaled[row];
+        values
+    });
+    let mut shape = math::mul(
+        &unscale,
+        &math::mul(&math::transpose(&rotation), &affine.linear),
+    );
     if is_identity(&shape) {
         shape = math::IDENTITY;
     }
@@ -345,7 +387,9 @@ pub fn read(
             );
             continue;
         }
-        let Some(read) = read_mesh(object, &scene.affines[node])? else {
+        let part = scene.parents[&wrap].and_then(|part| scene.referents.get(&part));
+        let scale = scale_of(part.and_then(|&part| dom.get_by_ref(part)));
+        let Some(read) = read_mesh(object, &scene.affines[node], scale)? else {
             warn!(
                 "{} has no faces, so {wrap_name}'s {} comes back empty with no file",
                 object.name, cage.property
