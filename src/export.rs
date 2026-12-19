@@ -355,6 +355,8 @@ pub(super) fn stack_and_layer(
             p("LocalStop", "KTime", "Time", "", vec![stop.into()]),
             p("ReferenceStop", "KTime", "Time", "", vec![stop.into()]),
         ])),
+        // With an empty block, as Blender writes it: Studio's 3D Importer
+        // finds no animation timeline without it.
         Node::new(
             "AnimationLayer",
             vec![
@@ -362,17 +364,35 @@ pub(super) fn stack_and_layer(
                 object_name(layer_name, "AnimLayer"),
                 "".into(),
             ],
-        ),
+        )
+        .with_empty_block(),
     ]
+}
+
+/// The FBX `TimeMode` of a frame rate, and the rate itself as its
+/// `CustomFrameRate`: a standard rate's own mode, as the FBX SDK's and
+/// Blender's tables have it (Studio's 3D Importer misreads the frames of 30
+/// written as 14), and 14, custom, for any other rate.
+pub(super) fn time_mode(rate: u32) -> (i32, f64) {
+    let mode = match rate {
+        120 => 1,
+        100 => 2,
+        60 => 3,
+        50 => 4,
+        48 => 5,
+        30 => 6,
+        25 => 10,
+        24 => 11,
+        96 => 15,
+        72 => 16,
+        _ => 14,
+    };
+    (mode, f64::from(rate))
 }
 
 /// The `GlobalSettings` entries of the frame rate and the time span.
 pub(super) fn time_settings(rate: u32, stop: i64) -> Vec<Node> {
-    let (time_mode, custom_rate) = match rate {
-        60 => (3, 60.0),
-        120 => (1, 120.0),
-        rate => (14, f64::from(rate)),
-    };
+    let (time_mode, custom_rate) = time_mode(rate);
     vec![
         p("TimeMode", "enum", "", "", vec![Value::I32(time_mode)]),
         p("TimeSpanStart", "KTime", "Time", "", vec![0i64.into()]),

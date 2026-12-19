@@ -31,6 +31,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and a fitted `FloatCurve` stores a tangent not set as Studio does.
 - A face rig's head has `Frame0` `Neutral`, which Studio's 3D Importer asks
   for, and an edit of it is warned of as the rest of the face map is.
+- Every take's `AnimationLayer` ends in an empty child block, as Blender
+  writes it: without it Studio's 3D Importer finds no animation timeline.
+- A standard frame rate is written as its own FBX `TimeMode` (30 as 6, 24 as
+  11, 25 as 10, 48 as 5, 50 as 4, 100 as 2, 96 as 15, 72 as 16, as well as 60
+  and 120), in place of 14, custom, which Studio's 3D Importer misreads; any
+  other rate is still 14 with its `CustomFrameRate`.
 - A take beside a face rig far from the origin isn't warned of as moving the
   face bones for Blender's float32 noise there: the level is the take's own
   for each bone, which grows with its distance.

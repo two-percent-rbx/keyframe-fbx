@@ -657,6 +657,47 @@ fn several_sequences_come_back_whole() {
     assert_eq!(fbx, tree_to_fbx(&dom, &[model], &Assets::new()).unwrap());
 }
 
+/// Each `AnimationLayer` record of a file's bytes, as its end offset, where
+/// its properties end, and its children read.
+fn layer_records(fbx: &[u8]) -> Vec<(usize, usize)> {
+    let name = b"\x0eAnimationLayer";
+    (0..fbx.len() - name.len())
+        .filter(|&at| at >= 12 && &fbx[at..at + name.len()] == name)
+        .map(|at| {
+            let start = at - 12;
+            let word = |offset: usize| {
+                u32::from_le_bytes(fbx[start + offset..start + offset + 4].try_into().unwrap())
+                    as usize
+            };
+            (word(0), at + name.len() + word(8))
+        })
+        .collect()
+}
+
+#[test]
+fn a_take_s_layer_ends_in_an_empty_block_as_blender_writes_it() {
+    // Studio's 3D Importer finds no animation timeline in a file whose
+    // AnimationLayer has no block.
+    let (dom, model) = rig(vec![
+        sequence("Walk", &WALK),
+        sequence("Run", &[(0.0, 0.0, 0.0), (0.5, 0.4, 0.1)]),
+    ]);
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    let layers = layer_records(&fbx);
+    assert_eq!(layers.len(), 2);
+    for (end, props_end) in layers {
+        assert_eq!(end, props_end + 13);
+        assert!(fbx[props_end..end].iter().all(|&byte| byte == 0));
+    }
+    let nodes = reader::read(&fbx).unwrap();
+    let objects = nodes.iter().find(|node| node.name == "Objects").unwrap();
+    assert!(
+        objects
+            .children_named("AnimationLayer")
+            .all(|layer| layer.children.is_empty())
+    );
+}
+
 #[test]
 fn a_take_plays_its_sequence_as_the_clip_rules_read_it() {
     let (dom, model) = rig(vec![sequence("Walk", &WALK)]);

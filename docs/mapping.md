@@ -853,11 +853,18 @@ An FBX with no node that has `roblox_class` is a file of today, a clip or a mode
 
 - **Its one layer is named as the take**, as Blender's exporter names a take's layer. Blender's importer names an
   action `<object>|<take>` only where the layer's name is the take's, and `<object>|<take>|<layer>` otherwise (read,
-  `import_fbx.py`'s `blen_read_animations`).
+  `import_fbx.py`'s `blen_read_animations`). The `AnimationLayer` ends in an empty child block (`{ }` in ASCII, the
+  13-byte null record after its properties), as Blender writes it: Studio's 3D Importer finds no animation timeline
+  in a file whose layer has no block (Studio checks 7, found by bisecting rbx-fbx's file against Blender's; every take
+  was so before).
 - **One frame rate a file.** A file has one `TimeMode`, so every take of a tree is at one rate: the lowest of the clip
   rules' rates (60, 120, 300, 600, 1000) that each take's own rate divides. A sequence whose rate shares none with the
   takes before it in the walk, as one at 1000 a second beside one at 60, is a generic empty, with a warning. A tree
-  with no take writes no `TimeMode`, as before.
+  with no take writes no `TimeMode`, as before. A standard rate is written as its own `TimeMode`, as the FBX SDK's
+  and Blender's tables have it (120 as 1, 100 as 2, 60 as 3, 50 as 4, 48 as 5, 30 as 6, 25 as 10, 24 as 11, 96 as 15,
+  72 as 16), and any other as 14, custom, with its `CustomFrameRate`; the reader reads each of those modes, and
+  `CustomFrameRate` under 14 and any mode it doesn't know. 30 was written as 14 before, which Studio's 3D Importer
+  misreads: a face rig's take at 30 gave 'Animation has no frame 116 …' there, and 6 doesn't (Studio checks 7).
 - **Why a sequence can't be a take** is any reason the clip rules refuse it (a pose of no bone, or under another pose
   than its bone's parent's, no frame rate, a late jump, a weight other than 0 and 1, no pose off rest), a
   `NumberPose` that is no face value as slice 9 reads one (see The face, As built (slice 9)), no armature (no assembly with bones it is in, and no `Model` above it that has one), or a rate it
@@ -1819,14 +1826,16 @@ Code: `src/facs.rs` (the data), `src/face_rig.rs` (the rig out), `src/takes/face
 - **Not built.** `BlendShapeChannel`s showing a face (the design's second part): slice 9 animates a face with control
   bones, and Blender's default export writes no shape key animation, so shapes would be display only. A pose's weight
   is applied as built here, not checked against Roblox's own playback (a Studio check).
-- **Known gap: Studio's 3D Importer finds no timeline** (Studio checks 7). A real FACS head exported so opens in the
-  importer's preview, but its `FaceControls` is unticked with "No animation timeline found in FBX file.", with or
-  without the root part and neck, with `TimeMode` 6, and with `LocalStart`, `ReferenceStart`, `Current` and `Frame0`
-  added. The same head after a Blender trip has a timeline. What the importer keys on isn't found yet, and needs a
-  bisection in Studio between the two files: Blender keys `T`, `R` and `S` on every bone at every frame, where the rig
-  keys `T` on the face bones and only the frames that differ, and names the take `Scene`, where the rig's take shares
-  the head's name. The neck's bone is a `LimbNode` named `Head` too, as the mesh is, and the importer lists two `Head`
-  items, which may matter. Whether any of slice 5's takes shows as a timeline there is unchecked as well.
+- **In Studio's 3D Importer** (Studio checks 7, the preview only). A real FACS head's file opens with the head's
+  `FaceControls` built from its rig's take, with warnings only about the head's own data (a corrective missing the one
+  it builds on, a control nearly neutral), now that the take's `AnimationLayer` has its empty block and 30 frames a
+  second is `TimeMode` 6 (Animations, As built (slice 5)) and `Frame0` is `Neutral`. Before, it found no timeline. The
+  neck's bone is a `LimbNode` named `Head` too, as the mesh is, and the importer lists two `Head` items; that doesn't
+  block `FaceControls`.
+- **Known gap: no face pose plays in Studio.** The importer makes no `Bone` instances from the face skeleton, so a
+  `FaceControls` value moves nothing. In the file the skeleton hangs off a `Head` `LimbNode` beside the head's mesh;
+  whether the importer wants it under one armature with the mesh, as a Roblox or Blender export puts it, or other rig
+  settings, isn't known yet, and needs a check in the importer's preview.
 - **A bone's name.** A skin's bone named as Blender would rename a second of its name (Roblox's heads have
   `LeftUpperCenterEyelid.001` beside `LeftUpperCenterEyelid`) keeps its name coming back, where before the number was
   taken off and the skin read as changed.

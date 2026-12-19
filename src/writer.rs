@@ -68,6 +68,11 @@ pub struct Node {
     pub name: &'static str,
     pub props: Vec<Value>,
     pub children: Vec<Node>,
+    /// Whether the node ends in an empty child block, the sentinel alone,
+    /// with no children: Blender writes an `AnimationLayer` so (`{ }` in
+    /// ASCII), and Studio's 3D Importer finds no animation in a file whose
+    /// layer has no block.
+    pub empty_block: bool,
 }
 
 impl Node {
@@ -76,7 +81,14 @@ impl Node {
             name,
             props,
             children: Vec::new(),
+            empty_block: false,
         }
+    }
+
+    /// The node ending in an empty child block (`empty_block`).
+    pub fn with_empty_block(mut self) -> Self {
+        self.empty_block = true;
+        self
     }
 
     pub fn with(mut self, child: Node) -> Self {
@@ -124,8 +136,9 @@ fn write_node(out: &mut Vec<u8>, node: &Node) {
         write_node(out, child);
     }
     // A node with children ends its list with the sentinel, and so does one
-    // with nothing in it, as the FBX SDK writes it.
-    if !node.children.is_empty() || node.props.is_empty() {
+    // with nothing in it, as the FBX SDK writes it, and one written with an
+    // empty block.
+    if !node.children.is_empty() || node.props.is_empty() || node.empty_block {
         out.extend_from_slice(&SENTINEL);
     }
     let end = u32::try_from(out.len()).expect("an FBX 7.4 file is under 4 GB");
@@ -244,5 +257,25 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert!(data.ends_with(&FOOTER_MAGIC));
+    }
+
+    #[test]
+    fn a_node_written_with_an_empty_block_ends_in_the_sentinel_alone() {
+        let props = || vec![1i64.into(), "Layer\0\x01AnimLayer".into(), "".into()];
+        let plain = write(&[Node::new("AnimationLayer", props())]);
+        let blocked = write(&[Node::new("AnimationLayer", props()).with_empty_block()]);
+        // The record's end offset is past its properties and the 13 zero
+        // bytes of the empty block.
+        let start = MAGIC.len() + 4;
+        let end = u32::from_le_bytes(blocked[start..start + 4].try_into().unwrap()) as usize;
+        let props_len =
+            u32::from_le_bytes(blocked[start + 8..start + 12].try_into().unwrap()) as usize;
+        let props_end = start + 13 + "AnimationLayer".len() + props_len;
+        assert_eq!(end, props_end + SENTINEL.len());
+        assert_eq!(blocked[props_end..end], SENTINEL);
+        let plain_end = u32::from_le_bytes(plain[start..start + 4].try_into().unwrap()) as usize;
+        assert_eq!(plain_end, props_end);
+        let read = reader::read(&blocked).unwrap();
+        assert!(read[0].children.is_empty());
     }
 }
