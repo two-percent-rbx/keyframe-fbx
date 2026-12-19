@@ -2,34 +2,36 @@
 //! and played as its curves give it (`docs/mapping.md`, Curve animations,
 //! As built (slice 10)).
 //!
-//! What a curve holds (read: curves saved by Studio, `TestCurves`): a
-//! `FloatCurve`'s and a `RotationCurve`'s keys are in its `ValuesAndTimes`,
-//! a little-endian `BinaryString`; a `Vector3Curve` and an
-//! `EulerRotationCurve` hold none of their own, only `FloatCurve`s named
-//! `X`, `Y` and `Z`. A `MarkerCurve`'s isn't decoded, and stays as it is.
+//! What a curve holds (read: curves saved by Studio, `TestCurves`, and
+//! clips saved by the Animation Editor): a `FloatCurve`'s and a
+//! `RotationCurve`'s keys are in its `ValuesAndTimes`, a little-endian
+//! `BinaryString`; a `Vector3Curve` and an `EulerRotationCurve` hold none of
+//! their own, only `FloatCurve`s named `X`, `Y` and `Z`, an axis the editor
+//! doesn't key being an empty curve. A `MarkerCurve`'s isn't decoded, and
+//! stays as it is. A key's tangent is set or not by its flags; the bytes of
+//! one that isn't set are kept but not played, as Studio stores there a
+//! mirror of the other tangent, the next segment's slope or 0.
 //!
-//! How a clip is laid out (inferred, from Roblox's documentation of
-//! `CurveAnimation`; to check on a clip saved from the Animation Editor): a
-//! `Folder` for each joint, named after the part it moves and nested as the
-//! joints are, each holding a `Vector3Curve` `Position` and an
+//! How a clip is laid out (confirmed on clips the Animation Editor saved):
+//! a `Folder` for each joint, named after the part it moves and nested as
+//! the joints are, each holding a `Vector3Curve` `Position` and an
 //! `EulerRotationCurve` or `RotationCurve` `Rotation`, which are the joint's
 //! `Transform` as a `KeyframeSequence`'s `Pose` is; a `FaceControls` Folder
-//! of `FloatCurve`s named after FACS controls under a joint's folder for a
-//! face; and `MarkerCurve`s anywhere.
+//! of `FloatCurve`s named after FACS controls under a joint's folder (the
+//! head's) for a face; `MarkerCurve`s at the top, and anywhere; and the
+//! editor's `AnimationRigData` at the top, kept as it is.
 //!
-//! How a curve plays (Roblox's documentation of `FloatCurveKey` and
-//! `RotationCurveKey`; the units inferred from the keys Studio saved): a
-//! key's interpolation shapes the segment after it, Constant holding its
-//! value, Linear lerping (a rotation slerping) and Cubic a Hermite spline of
-//! the key's right tangent and the next key's left tangent, in units a
-//! second, a tangent that isn't set being 0; a rotation's Cubic segment is
-//! the slerp eased by that spline from 0 to 1, its tangents per second times
-//! the segment's length on that easing (inferred), and a slerp goes the
-//! shorter way round (inferred). Before its first key a curve holds that
-//! key's value and after its last its last key's (inferred). An Euler
-//! curve's angles are radians (inferred), composed in its `RotationOrder`:
-//! `XYZ` as Rx·Ry·Rz, `CFrame.Angles`, as the Curve Editor's documentation
-//! has it, and the other orders permuting it (inferred).
+//! How a curve plays (confirmed in Studio's playback): a key's
+//! interpolation shapes the segment after it, Constant holding its value,
+//! Linear lerping (a rotation slerping) and Cubic a Hermite spline of the
+//! key's right tangent and the next key's left tangent, in units a second, a
+//! tangent that isn't set being 0; a rotation's Cubic segment is the slerp
+//! eased by that spline from 0 to 1, its tangents per second times the
+//! segment's length on that easing, and a slerp goes the shorter way round.
+//! Before its first key a curve holds that key's value and after its last
+//! its last key's. An Euler curve's angles are radians, composed in its
+//! `RotationOrder`: `XYZ` as Rx·Ry·Rz, `CFrame.Angles`, and the other orders
+//! permuting it.
 
 use super::{
     MAX_POSES, Priority,
@@ -57,10 +59,11 @@ const TIMES_VERSION: u32 = 1;
 /// A `FloatCurve` key's tangent flags: which of its tangents are set.
 pub const LEFT_SET: u8 = 1;
 pub const RIGHT_SET: u8 = 2;
-/// The bits above a `RotationCurve` key's interpolation that Studio wrote
-/// on every key it saved, tangents set or not: their meaning isn't known, so
-/// a key is read only with bits 2 and 3 alone above it, and kept as it is.
-const ROTATION_HIGH_BITS: u8 = 0b1100;
+/// A `RotationCurve` key's byte: its interpolation in the low two bits, and
+/// above them its tangent flags, this one for its left tangent set and the
+/// next for its right (confirmed: Studio's `GetKeys` and playback agree).
+pub const ROTATION_LEFT_SET: u8 = 0x04;
+pub const ROTATION_RIGHT_SET: u8 = 0x08;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Interpolation {
@@ -89,7 +92,7 @@ impl Interpolation {
 }
 
 /// A `FloatCurve` key as `ValuesAndTimes` holds it: a tangent that isn't
-/// set is stored too, and kept.
+/// set is stored too, and kept, but plays as 0.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FloatKey {
     /// In ticks.
@@ -126,7 +129,9 @@ pub struct FloatCurve {
 }
 
 /// A `RotationCurve` key as `ValuesAndTimes` holds it, its first byte as it
-/// is: the interpolation in its low two bits.
+/// is: the interpolation in its low two bits and the tangent flags above
+/// them (`ROTATION_LEFT_SET`, `ROTATION_RIGHT_SET`). A tangent that isn't
+/// set is stored too, and kept, but plays as 0.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RotationKey {
     pub time: u32,
@@ -140,6 +145,23 @@ pub struct RotationKey {
 impl RotationKey {
     pub fn interpolation(&self) -> Interpolation {
         Interpolation::from_bits(self.byte & 0b11).expect("a read key's interpolation is known")
+    }
+
+    /// The tangent leaving the key, a second, 0 where it isn't set.
+    fn right_tangent(&self) -> f64 {
+        if self.byte & ROTATION_RIGHT_SET != 0 {
+            f64::from(self.right)
+        } else {
+            0.0
+        }
+    }
+
+    fn left_tangent(&self) -> f64 {
+        if self.byte & ROTATION_LEFT_SET != 0 {
+            f64::from(self.left)
+        } else {
+            0.0
+        }
     }
 
     /// The key's turn as a quaternion, w first.
@@ -279,9 +301,9 @@ fn write_times(out: &mut Vec<u8>, times: impl ExactSizeIterator<Item = u32>) {
 }
 
 /// The keys of a `RotationCurve`'s `ValuesAndTimes`. The error says what
-/// isn't as Studio writes it: a version other than 1, a key's byte other
-/// than its interpolation with bits 2 and 3 above it, or a length the keys
-/// don't fill.
+/// isn't as Studio writes it: a version other than 1, a key's byte with
+/// bits above its tangent flags or an interpolation not known, or a length
+/// the keys don't fill.
 pub fn read_rotation(data: &[u8]) -> anyhow::Result<RotationCurve> {
     let mut bytes = Bytes { data, at: 0 };
     let version = bytes.u32()?;
@@ -298,8 +320,9 @@ pub fn read_rotation(data: &[u8]) -> anyhow::Result<RotationCurve> {
     for key in 0..count {
         let byte = bytes.u8()?;
         ensure!(
-            byte & !0b11 == ROTATION_HIGH_BITS && Interpolation::from_bits(byte & 0b11).is_some(),
-            "its key {key} has the byte {byte:#04x}, where only 0x0c, 0x0d and 0x0e are known"
+            byte & !0x0f == 0 && Interpolation::from_bits(byte & 0b11).is_some(),
+            "its key {key} has the byte {byte:#04x}, where only an interpolation of 0 to 2 in \
+             bits 0 and 1 and the tangent flags 0x04 and 0x08 are known"
         );
         let rotation = [bytes.f32()?, bytes.f32()?, bytes.f32()?, bytes.f32()?];
         keys.push(RotationKey {
@@ -402,9 +425,8 @@ fn segment(from: &FloatKey, to: &FloatKey, alpha: f64, span: f64) -> f64 {
 }
 
 /// The turn `alpha` of the way from `a` to `b`, the shorter way round, as
-/// Roblox is taken to slerp (inferred: its documentation says only
-/// "spherical linear interpolation"; `fit_rotation` keeps each key on the
-/// side of the one before, so that either way plays it).
+/// Roblox slerps (confirmed in Studio's playback: identity to 200° about Y
+/// is -80° halfway).
 pub fn slerp(a: &Quat, b: &Quat, alpha: f64) -> Quat {
     let b = math::same_side(a, b);
     let cosine = math::dot(a, &b).min(1.0);
@@ -436,8 +458,8 @@ impl RotationCurve {
                     Interpolation::Cubic => hermite(
                         0.0,
                         1.0,
-                        f64::from(from.right) * span,
-                        f64::from(to.left) * span,
+                        from.right_tangent() * span,
+                        to.left_tangent() * span,
                         alpha,
                     ),
                 };
@@ -711,10 +733,12 @@ pub fn from_instance(dom: &WeakDom, animation: &Instance) -> anyhow::Result<Clip
         let instance = dom.get_by_ref(child).unwrap();
         match instance.class.as_str() {
             "Folder" => read_joint(dom, child, None, &mut clip)?,
-            "MarkerCurve" => {}
+            // The editor saves the rig's `AnimationRigData` in every clip:
+            // it stays in the stored clip, as a sequence's does.
+            "MarkerCurve" | "AnimationRigData" => {}
             class => bail!(
-                "it holds the {class} {} at its top, where a joint's Folder or a MarkerCurve is \
-                 read",
+                "it holds the {class} {} at its top, where a joint's Folder, a MarkerCurve or an \
+                 AnimationRigData is read",
                 instance.name
             ),
         }
@@ -1056,14 +1080,17 @@ pub fn fit_float(values: &[f64], fps: f64, tolerance: f64) -> FloatCurve {
             interpolation,
             flags: flags_left | right.map_or(0, |_| RIGHT_SET),
             value: values[start] as f32,
-            // A Cubic key's left tangent that isn't set is stored 0, a
-            // Linear key's the slope of its segment, as Studio stored them.
-            left: left.unwrap_or(if interpolation == Interpolation::Cubic {
-                0.0
-            } else {
-                slope
-            }),
-            right: right.unwrap_or(slope),
+            // A tangent that isn't set is stored as Studio stores it: the
+            // other tangent where that is set, else 0 on a Cubic key and the
+            // slope of its segment on a Linear one. It plays as 0 either way.
+            left: left
+                .or(right)
+                .unwrap_or(if interpolation == Interpolation::Cubic {
+                    0.0
+                } else {
+                    slope
+                }),
+            right: right.or(left).unwrap_or(slope),
         };
         if start + 1 >= count {
             keys.push(key(Interpolation::Linear, None, 0.0));
@@ -1188,7 +1215,8 @@ fn fit_cubic(
 
 /// A `RotationCurve` of Linear keys, each a turn slerped to the next, that
 /// plays `turns`, one a frame at `fps` from 0, within `tolerance` radians at
-/// each. Each key's byte is the one Studio writes for a Linear key.
+/// each. Each key's byte is Linear with no tangent set, its tangents stored
+/// 0.
 pub fn fit_rotation(turns: &[Quat], fps: f64, tolerance: f64) -> RotationCurve {
     let tick = |sample: usize| (sample as f64 * f64::from(TICKS_PER_SECOND) / fps).round() as u32;
     let stored = |turn: &Quat| {
@@ -1197,7 +1225,7 @@ pub fn fit_rotation(turns: &[Quat], fps: f64, tolerance: f64) -> RotationCurve {
     };
     let key = |sample: usize| RotationKey {
         time: tick(sample),
-        byte: ROTATION_HIGH_BITS | Interpolation::Linear.bits(),
+        byte: Interpolation::Linear.bits(),
         rotation: stored(&turns[sample]),
         left: 0.0,
         right: 0.0,
@@ -1228,8 +1256,8 @@ pub fn fit_rotation(turns: &[Quat], fps: f64, tolerance: f64) -> RotationCurve {
         start = best;
     }
     keys.push(key(start));
-    // Each key on the side of the one before, as Roblox's slerp may not take
-    // the shorter way round (inferred).
+    // Each key on the side of the one before: Roblox slerps the shorter way
+    // round, so this plays the same, but the curve's keys read as a path.
     for at in 1..keys.len() {
         let before = keys[at - 1].quat();
         if math::dot(&before, &keys[at].quat()) < 0.0 {

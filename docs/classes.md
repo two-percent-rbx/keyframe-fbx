@@ -127,7 +127,7 @@ class is decided here.
 | `CurveAnimation` | native, built | the Animation Editor's curve clip: a take as a `KeyframeSequence`'s, plus an empty holding the stored clip, kept for an unedited round trip (slice 10); one not laid out as its rig's joints, or with curves that can't be read, is a generic empty |
 | `Animation` | generic only | an asset id (owner's decision: an Animation keeps its id) |
 | `CompositeValueCurve`, `ValueCurve` | generic only | curve of a non-transform value: Blender's FBX carries no animated custom property |
-| `AnimationRigData` | generic only | opaque binary rig data |
+| `AnimationRigData` | generic only | opaque binary rig data; under a `KeyframeSequence` or a `CurveAnimation` (every clip the Animation Editor saves has one) it is kept in the clip's stored copy, and the clip is still a take |
 | `IKControl` | generic only | runtime IK solver; Blender IK constraints are not in FBX |
 | `AnimationController`, `AnimationGraphDefinition`, `AnimationNodeDefinition`, `Animator`, `RTAnimationTracker`, `TrackerStreamAnimation` | generic only | runtime player or graph, no FBX form |
 

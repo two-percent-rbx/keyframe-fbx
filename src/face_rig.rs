@@ -1,7 +1,8 @@
 //! A dynamic head's face rig (`docs/mapping.md`, The face, As built (slice
 //! 11)): its mesh file's FACS data as a take on the face bones of its skin,
 //! frame 0 neutral and one FACS pose a frame after it, and the head's mesh
-//! node's `Frame<N>` and `RootFaceJoint`, as Roblox's importer reads a head.
+//! node's `Frame<N>` (`Frame0` `Neutral`) and `RootFaceJoint`, as Roblox's
+//! importer reads a head.
 //! The take is read back in `takes::face_rig`.
 
 use super::{
@@ -28,6 +29,10 @@ pub const RIG: &str = "roblox_face_rig";
 /// The face map Roblox's importer reads on a head's mesh: the root face
 /// joint, and each frame's pose.
 pub const ROOT_FACE_JOINT: &str = "RootFaceJoint";
+
+/// The pose `Frame0` names: Studio's 3D Importer wants a frame of it ("No
+/// frame was set to \"Neutral\" in animation.").
+pub const NEUTRAL: &str = "Neutral";
 
 /// The frame rate of a file whose only take is a face rig's.
 pub const RATE: u32 = 30;
@@ -201,6 +206,7 @@ impl RigOut {
         if let Some(root) = &self.root {
             customs.push((ROOT_FACE_JOINT.to_owned(), Custom::Text(root.clone())));
         }
+        customs.push((frame_property(0), Custom::Text(NEUTRAL.to_owned())));
         for pose in 0..self.facs.pose_count() {
             customs.push((
                 frame_property(pose + 1),

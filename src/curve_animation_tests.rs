@@ -7,6 +7,7 @@ use super::{
     curves::{
         self, FloatCurve, FloatKey, Interpolation, LEFT_SET, RIGHT_SET, RotationCurve, RotationKey,
     },
+    curves_tests::editor,
     fbx_to_tree,
     generated_tests::{Capture, warnings_about},
     math::{Mat3, Vec3},
@@ -67,7 +68,8 @@ fn euler(order: u32, axes: [&[Key]; 3]) -> InstanceBuilder {
 }
 
 /// A quaternion key: its time, its turn of `radians` about `axis`, and its
-/// byte (`0x0d` Linear, `0x0e` Cubic, `0x0c` Constant).
+/// byte (`0x0d` Linear, `0x0e` Cubic, `0x0c` Constant, both tangents set, as
+/// Luau's `RotationCurveKey.new` writes them).
 fn quaternion(keys: &[(f32, usize, f32, u8)]) -> InstanceBuilder {
     let curve = RotationCurve {
         keys: keys
@@ -101,7 +103,7 @@ fn folder(name: &str) -> InstanceBuilder {
 use Interpolation::{Constant, Cubic, Linear};
 
 /// A curve clip on the R15's torso and face, as the Animation Editor lays
-/// one out (inferred): the waist's position on each interpolation and its
+/// one out: the waist's position on each interpolation and its
 /// turn as Euler angles of `order`, the chest's turn as a quaternion, the
 /// jaw's curve under the head, and a marker curve, which isn't read.
 fn curvy(name: &str, order: u32) -> InstanceBuilder {
@@ -245,6 +247,230 @@ fn curve_clips_are_takes_and_come_back_whole() {
     }
 }
 
+/// A curve of `class` holding `hex`, `ValuesAndTimes` as the Animation
+/// Editor saved them.
+fn saved(class: &str, name: &str, hex: &str) -> InstanceBuilder {
+    InstanceBuilder::new(class)
+        .with_name(name)
+        .with_property("ValuesAndTimes", curves::binary(hex_bytes(hex)))
+}
+
+fn hex_bytes(hex: &str) -> Vec<u8> {
+    (0..hex.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+        .collect()
+}
+
+fn saved_xyz(class: &str, name: &str, axes: [&str; 3]) -> InstanceBuilder {
+    InstanceBuilder::new(class).with_name(name).with_children(
+        ["X", "Y", "Z"]
+            .iter()
+            .zip(axes)
+            .map(|(axis, hex)| saved("FloatCurve", axis, hex)),
+    )
+}
+
+/// A position the editor didn't key: three empty axes.
+fn unkeyed() -> InstanceBuilder {
+    saved_xyz("Vector3Curve", "Position", [editor::EMPTY; 3])
+}
+
+/// The two clips the Animation Editor saved in our spare place, with the
+/// bytes it saved: "SeedKFS [CHANNELS]", of Euler angles, the waist's in
+/// YXZ, one of its keys Constant and one tangent dragged, and an arm's track
+/// added with one key; and "SeedKFS [CHANNELS] Q", of quaternions. Each has
+/// a root folder with no curves, empty axes, the jaw under the neck's
+/// folder, an empty `NamedKeyframeEvent` marker curve and a marker, the
+/// rig's `AnimationRigData` and a `CollectionService` tag, `Loop` false and
+/// `Action` priority, as the editor saved them.
+fn editor_clips() -> [InstanceBuilder; 2] {
+    let top = |name: &str, tag: &str, root: InstanceBuilder| {
+        let mut tags = rbx_dom_weak::types::Tags::new();
+        tags.push(tag);
+        InstanceBuilder::new("CurveAnimation")
+            .with_name(name)
+            .with_property("Loop", false)
+            .with_property("Priority", Enum::from_u32(2))
+            .with_property("Tags", tags)
+            .with_child(root)
+            .with_child(saved(
+                "MarkerCurve",
+                "NamedKeyframeEvent",
+                editor::NAMED_KEYFRAME_EVENT,
+            ))
+            .with_child(saved("MarkerCurve", "Hit", editor::HIT))
+            .with_child(
+                InstanceBuilder::new("AnimationRigData")
+                    .with_name("AERigAnimationRigData")
+                    .with_property("Generic", curves::binary(hex_bytes(editor::RIG_GENERIC)))
+                    .with_property("label", curves::binary(hex_bytes(editor::RIG_LABEL))),
+            )
+    };
+    let jaw = || folder(FACE_CONTROLS).with_child(saved("FloatCurve", "JawDrop", editor::JAW));
+    let euler = |order: u32, axes: [&str; 3]| {
+        saved_xyz("EulerRotationCurve", "Rotation", axes)
+            .with_property("RotationOrder", Enum::from_u32(order))
+    };
+    let turn = |hex: &str| saved("RotationCurve", "Rotation", hex);
+    let channels = top(
+        "SeedKFS [CHANNELS]",
+        editor::TAG,
+        folder("HumanoidRootPart").with_child(
+            folder("LowerTorso")
+                .with_child(saved_xyz(
+                    "Vector3Curve",
+                    "Position",
+                    [editor::WAIST_X, editor::WAIST_Y, editor::EMPTY],
+                ))
+                .with_child(euler(3, editor::WAIST_EULER))
+                .with_child(
+                    folder("UpperTorso")
+                        .with_child(
+                            folder("Head")
+                                .with_child(unkeyed())
+                                .with_child(euler(0, editor::NECK_EULER))
+                                .with_child(jaw()),
+                        )
+                        .with_child(unkeyed())
+                        .with_child(euler(0, editor::CHEST_EULER))
+                        .with_child(
+                            folder("RightUpperArm")
+                                .with_child(unkeyed())
+                                .with_child(turn(editor::ARM_TURN)),
+                        ),
+                ),
+        ),
+    );
+    let quaternions = top(
+        "SeedKFS [CHANNELS] Q",
+        editor::TAG_Q,
+        folder("HumanoidRootPart").with_child(
+            folder("LowerTorso")
+                .with_child(
+                    folder("UpperTorso")
+                        .with_child(
+                            folder("Head")
+                                .with_child(jaw())
+                                .with_child(unkeyed())
+                                .with_child(turn(editor::NECK_TURN)),
+                        )
+                        .with_child(unkeyed())
+                        .with_child(turn(editor::CHEST_TURN)),
+                )
+                .with_child(saved_xyz(
+                    "Vector3Curve",
+                    "Position",
+                    [editor::WAIST_X_Q, editor::WAIST_Y_Q, editor::EMPTY],
+                ))
+                .with_child(turn(editor::WAIST_TURN)),
+        ),
+    );
+    [channels, quaternions]
+}
+
+const CHANNELS: &str = "SeedKFS [CHANNELS]";
+const CHANNELS_Q: &str = "SeedKFS [CHANNELS] Q";
+
+/// The clip's `Tags` and its `AnimationRigData`, whole.
+fn editor_extras(dom: &WeakDom, root: Ref, name: &str) -> (Variant, Vec<u8>) {
+    let clip = dom.get_by_ref(clip_named(dom, root, name)).unwrap();
+    let rig_data: Vec<Ref> = clip
+        .children()
+        .iter()
+        .copied()
+        .filter(|&child| dom.get_by_ref(child).unwrap().class == "AnimationRigData")
+        .collect();
+    assert_eq!(rig_data.len(), 1, "{name}");
+    (
+        clip.properties[&"Tags".into()].clone(),
+        model::write_binary(dom, &rig_data).unwrap(),
+    )
+}
+
+#[test]
+fn clips_the_animation_editor_saved_are_takes_and_come_back_whole() {
+    let _ = log::set_logger(&Capture);
+    log::set_max_level(log::LevelFilter::Warn);
+    let (dom, model) = rig(editor_clips().into());
+    for name in [CHANNELS, CHANNELS_Q] {
+        let animation = dom.get_by_ref(clip_named(&dom, model, name)).unwrap();
+        let clip = curves::from_instance(&dom, animation).unwrap();
+        assert_eq!(clip.times, [0, 1200, 2400], "{name}");
+        assert_eq!(clip.faces.len(), 1, "{name}");
+    }
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    assert_eq!(take_names(&fbx), [CHANNELS, CHANNELS_Q]);
+    let tree = fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap();
+    assert_same(&dom, model, &tree);
+    for name in [CHANNELS, CHANNELS_Q] {
+        assert!(
+            clip_bytes(&dom, model, name) == clip_bytes(tree.dom(), tree.roots()[0], name),
+            "{name}"
+        );
+        assert_eq!(
+            editor_extras(&dom, model, name),
+            editor_extras(tree.dom(), tree.roots()[0], name)
+        );
+    }
+    assert!(
+        warnings_about("SeedKFS").is_empty(),
+        "{:?}",
+        warnings_about("SeedKFS")
+    );
+}
+
+#[test]
+fn an_edited_clip_the_animation_editor_saved_is_fitted_and_keeps_the_rest() {
+    let (dom, model) = rig(editor_clips().into());
+    let tree = edited(&dom, model, |nodes| {
+        move_curve(nodes, CHANNELS_Q, "UpperTorso", "Lcl Rotation", 2, 2, 4.0);
+        move_curve(nodes, CHANNELS, "LowerTorso", "Lcl Translation", 0, 2, 0.05);
+    });
+    let root = tree.roots()[0];
+    for (name, edited) in [
+        (CHANNELS_Q, "UpperTorso/Rotation"),
+        (CHANNELS, "LowerTorso/Position/"),
+    ] {
+        let before = curves_by_path(&dom, model, name);
+        let after = curves_by_path(tree.dom(), root, name);
+        assert_eq!(
+            before.keys().collect::<Vec<_>>(),
+            after.keys().collect::<Vec<_>>()
+        );
+        // Only the edited curve is fitted again; the empty axes, the other
+        // curves and the marker curves are as the editor saved them.
+        let changed: Vec<&String> = after
+            .keys()
+            .filter(|path| before[*path] != after[*path])
+            .collect();
+        assert!(
+            changed.len() == 1 && changed[0].contains(edited),
+            "{name}: {changed:?}"
+        );
+        assert_eq!(
+            editor_extras(&dom, model, name),
+            editor_extras(tree.dom(), root, name)
+        );
+    }
+    let fitted = curves::read_rotation(
+        &curves_by_path(tree.dom(), root, CHANNELS_Q)["/HumanoidRootPart/LowerTorso/UpperTorso/Rotation"],
+    )
+    .unwrap();
+    // Linear, no tangent set.
+    assert!(fitted.keys.iter().all(|key| key.byte == 0x01));
+    // The waist's axis moved is keyed.
+    let after = curves_by_path(tree.dom(), root, CHANNELS);
+    let moved = after
+        .keys()
+        .find(|path| {
+            path.contains("LowerTorso/Position/")
+                && curves_by_path(&dom, model, CHANNELS)[*path] != after[*path]
+        })
+        .unwrap();
+    assert!(!curves::read_float(&after[moved]).unwrap().keys.is_empty());
+}
+
 /// The model node of a bone, by name.
 fn bone_id(nodes: &mut [Node], name: &str) -> i64 {
     objects(nodes)
@@ -322,7 +548,7 @@ fn an_edited_curve_take_fits_only_the_curves_it_no_longer_plays() {
         if path.ends_with("UpperTorso/Rotation") {
             assert_ne!(after[path], *data, "{path} is fitted again");
             let fitted = curves::read_rotation(&after[path]).unwrap();
-            assert!(fitted.keys.iter().all(|key| key.byte == 0x0d));
+            assert!(fitted.keys.iter().all(|key| key.byte == 0x01));
             // Its instance is the stored one, which keeps its id.
             let id = |dom: &WeakDom, root: Ref| {
                 let clip = clip_named(dom, root, "Curvy");
@@ -1108,4 +1334,125 @@ fn the_curves_studio_saved_come_back_whole_as_a_generic_clip() {
         curves,
         curves_by_path(tree.dom(), tree.roots()[0], "TestCurves")
     );
+}
+
+/// The instance at `path` from the root of a place.
+fn place_child(dom: &WeakDom, path: &[&str]) -> Ref {
+    path.iter().fold(dom.root_ref(), |at, name| {
+        dom.get_by_ref(at)
+            .unwrap()
+            .children()
+            .iter()
+            .copied()
+            .find(|&child| dom.get_by_ref(child).unwrap().name == *name)
+            .unwrap_or_else(|| panic!("no {name} in {path:?}"))
+    })
+}
+
+/// The clips the Animation Editor saved in `RBX_FBX_EDITOR_CLIP`, our spare
+/// place `checks3.rbxl`, on the rig they were made on, and the probe curves
+/// made there with Luau.
+#[test]
+#[ignore = "needs RBX_FBX_EDITOR_CLIP, checks3.rbxl, the place we saved Animation Editor clips in"]
+fn the_clips_the_animation_editor_saved_in_our_place_are_takes_and_come_back_whole() {
+    let path = std::env::var("RBX_FBX_EDITOR_CLIP")
+        .expect("RBX_FBX_EDITOR_CLIP names checks3.rbxl, the place we saved editor clips in");
+    let mut place = model::read(&std::fs::read(path).unwrap()).unwrap();
+    // The probes play as Studio played them.
+    let probes = place_child(&place, &["ServerStorage", "Check7Probes"]);
+    let mut probed = 0;
+    for &probe in place.get_by_ref(probes).unwrap().children() {
+        let probe = place.get_by_ref(probe).unwrap();
+        let Some(Variant::BinaryString(data)) = probe.properties.get(&"ValuesAndTimes".into())
+        else {
+            continue;
+        };
+        let data: &[u8] = data.as_ref();
+        let about_y = |turn: super::math::Quat| {
+            let turn = if turn[0] < 0.0 {
+                turn.map(|value| -value)
+            } else {
+                turn
+            };
+            (2.0 * turn[2].atan2(turn[0])).to_degrees()
+        };
+        match (probe.class.as_str(), probe.name.as_str()) {
+            ("RotationCurve", name) => {
+                let curve = curves::read_rotation(data).unwrap();
+                assert_eq!(curves::write_rotation(&curve), data, "{name}");
+                let half_way = about_y(curve.sample(1.0).unwrap());
+                let expected: f64 = match name {
+                    "Slerp200" => -80.0,
+                    "CubicR1" => 67.5,
+                    "Hemisphere150" => 180.0,
+                    _ => continue,
+                };
+                assert!(
+                    (half_way.abs() - expected.abs()).abs() < 1e-3
+                        && (expected == 180.0 || half_way.signum() == expected.signum()),
+                    "{name}: {half_way}"
+                );
+            }
+            ("FloatCurve", name) => {
+                let curve = curves::read_float(data).unwrap();
+                assert_eq!(curves::write_float(&curve), data, "{name}");
+                if name == "UnsetTangents" {
+                    assert!((curve.sample(0.5).unwrap() - 0.5).abs() < 1e-9);
+                }
+            }
+            _ => continue,
+        }
+        probed += 1;
+    }
+    assert_eq!(probed, 4);
+    // The clips on their rig.
+    let saves = place_child(&place, &["ServerStorage", "RBX_ANIMSAVES", "AERig"]);
+    let clips: Vec<(Ref, String)> = place
+        .get_by_ref(saves)
+        .unwrap()
+        .children()
+        .iter()
+        .map(|&clip| (clip, place.get_by_ref(clip).unwrap().name.clone()))
+        .collect();
+    assert_eq!(clips.len(), 2);
+    let rig = place_child(&place, &["Workspace", "AERig"]);
+    let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+    let root = dom.root_ref();
+    place.transfer(rig, &mut dom, root);
+    let model = dom.root().children()[0];
+    for (clip, _) in &clips {
+        place.transfer(*clip, &mut dom, model);
+    }
+    let (dom, model) = super::parts_tests::as_read(&dom, model);
+    let (dom, model) = super::parts_tests::as_read(&dom, model);
+    let fbx = tree_to_fbx(&dom, &[model], &Assets::new()).unwrap();
+    let takes = take_names(&fbx);
+    for (_, name) in &clips {
+        assert!(takes.contains(name), "{name} of {takes:?}");
+    }
+    let tree = fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap();
+    assert_same(&dom, model, &tree);
+    // Each clip is as it was but for its empty `Attributes`, which the
+    // generic layer leaves out on a clip as on any instance.
+    let mut dom = dom;
+    for (_, name) in &clips {
+        let clip = clip_named(&dom, model, name);
+        let clip = dom.get_by_ref_mut(clip).unwrap();
+        let attributes = clip.properties.get(&"Attributes".into());
+        assert!(
+            matches!(attributes, Some(Variant::Attributes(found)) if found.is_empty()),
+            "{name}"
+        );
+        clip.properties.remove(&"Attributes".into());
+    }
+    for (_, name) in &clips {
+        assert!(
+            clip_bytes(&dom, model, name) == clip_bytes(tree.dom(), tree.roots()[0], name),
+            "{name}"
+        );
+        assert_eq!(
+            editor_extras(&dom, model, name),
+            editor_extras(tree.dom(), tree.roots()[0], name)
+        );
+    }
 }

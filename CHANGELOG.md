@@ -21,6 +21,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Clips the Animation Editor saves are takes: a `RotationCurve` key's byte is
+  read as its interpolation and two tangent flags (`0x04` left set, `0x08`
+  right set), as Studio checks found, in place of refusing every byte but
+  `0x0c` to `0x0e`, and the `AnimationRigData` every editor clip holds is
+  kept in its stored clip in place of keeping the clip generic. A tangent
+  that isn't set plays as 0 whatever its bytes, on a `RotationCurve` too; a
+  fitted `RotationCurve`'s keys are `Linear` with no tangent set (`0x01`),
+  and a fitted `FloatCurve` stores a tangent not set as Studio does.
+- A face rig's head has `Frame0` `Neutral`, which Studio's 3D Importer asks
+  for, and an edit of it is warned of as the rest of the face map is.
+- A take beside a face rig far from the origin isn't warned of as moving the
+  face bones for Blender's float32 noise there: the level is the take's own
+  for each bone, which grows with its distance.
+- Of several takes named as a head's rig, the edited one is the rig (a posed
+  head's edit keyed into a new action named for the rig, beside Blender's
+  own), and each left out is named in the warning, as edited or not.
 - A skinned mesh coming back as a new file keeps its FACS data, in place of
   dropping it, when the data decodes.
 - A skin's bone named as Blender renames a second of a name (`Eyelid.001`)
@@ -127,8 +143,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - Curve animations (slice 10): a `CurveAnimation` laid out as its rig's
   joints, a `Folder` per joint with a `Vector3Curve` `Position` and an
-  `EulerRotationCurve` or `RotationCurve` `Rotation` (inferred from Roblox's
-  documentation, to check on a clip saved from the Animation Editor), and a
+  `EulerRotationCurve` or `RotationCurve` `Rotation` (from Roblox's
+  documentation, since confirmed on clips the Animation Editor saved), and a
   `FaceControls` Folder of `FloatCurve`s for a face, is a take on its
   assembly's bones as a `KeyframeSequence` is, played as Roblox documents its
   `Constant`, `Linear` and `Cubic` keys, plus an empty holding the whole clip

@@ -408,7 +408,11 @@ fn a_head_s_facs_data_is_its_face_rig_with_its_face_map() {
             Some(head_facs().pose_name(pose))
         );
     }
-    assert_eq!(text_of(&fbx, "Head", "Frame0"), None);
+    // Frame 0 is named neutral, as Studio's 3D Importer wants.
+    assert_eq!(
+        text_of(&fbx, "Head", "Frame0").as_deref(),
+        Some(face_rig::NEUTRAL)
+    );
     assert_eq!(
         text_of(&fbx, "Head", face_rig::DATA),
         Some(base64::encode(facs::write(&head_facs())))
@@ -646,18 +650,20 @@ fn edits_a_mesh_file_can_t_hold_are_left_out_with_a_warning() {
             .iter_mut()
             .find(|child| child.name == "Properties70")
             .unwrap();
-        let frame = list
-            .children
-            .iter_mut()
-            .find(|child| matches!(&child.props[0], Value::String(name) if name == b"Frame2"))
-            .unwrap();
-        frame.props[4] = Value::from("Funneler");
+        for (name, value) in [(&b"Frame2"[..], "Funneler"), (b"Frame0", "Rest")] {
+            let frame = list
+                .children
+                .iter_mut()
+                .find(|child| matches!(&child.props[0], Value::String(found) if found == name))
+                .unwrap();
+            frame.props[4] = Value::from(value);
+        }
     });
     let jaw = warnings_about("off its bind on frame 0");
     assert!(jaw.iter().any(|warning| warning.contains("Jaw")), "{jaw:?}");
     let map = warnings_about("face map");
     assert!(
-        map.iter().any(|warning| warning.contains("Frame2")),
+        map.iter().any(|warning| warning.contains("Frame0, Frame2")),
         "{map:?}"
     );
     // The poses are read against the bind, so they are as they were.
@@ -896,16 +902,22 @@ fn a_head_s_attribute_named_as_its_face_map_is_kept_apart_from_it() {
         .unwrap()
         .referent();
     let mut attributes = rbx_dom_weak::types::Attributes::new();
-    attributes.insert(
-        "Frame1".to_owned(),
-        rbx_dom_weak::types::Variant::String("mine".to_owned()),
-    );
+    for name in ["Frame0", "Frame1"] {
+        attributes.insert(
+            name.to_owned(),
+            rbx_dom_weak::types::Variant::String("mine".to_owned()),
+        );
+    }
     dom.get_by_ref_mut(head).unwrap().properties.insert(
         "Attributes".into(),
         rbx_dom_weak::types::Variant::Attributes(attributes),
     );
     let fbx = tree_to_fbx(&dom, &[model], &assets).unwrap();
     assert_eq!(text_of(&fbx, "Head", "Frame1").as_deref(), Some("JawDrop"));
+    assert_eq!(
+        text_of(&fbx, "Head", "Frame0").as_deref(),
+        Some(face_rig::NEUTRAL)
+    );
     assert_unchanged(
         &dom,
         model,
@@ -967,6 +979,22 @@ fn a_face_rig_beside_a_sequence_comes_back_from_blender() {
     let (dom, model) = as_read(&dom, model);
     let (dom, model) = as_read(&dom, model);
     assert_through_blender(&dom, model, &assets);
+}
+
+#[test]
+#[ignore = "needs Blender 5.3, at BLENDER or on the PATH"]
+fn a_face_rig_beside_a_sequence_far_from_the_origin_comes_back_from_blender_quietly() {
+    let _ = log::set_logger(&Capture);
+    log::set_max_level(log::LevelFilter::Warn);
+    let (mut dom, model, assets) = avatar([5000.0, 50.0, 3500.0], [1.2; 3], head_mesh());
+    dom.insert(model, nod("FarNod", 15.0));
+    let (dom, model) = as_read(&dom, model);
+    let (dom, model) = as_read(&dom, model);
+    assert_through_blender(&dom, model, &assets);
+    // Blender's float32 noise on the face bones there, about 0.001, is no
+    // move of the face.
+    let found = warnings_about("FarNod moves Head's face bones");
+    assert!(found.is_empty(), "{found:?}");
 }
 
 #[test]
@@ -1340,14 +1368,102 @@ fn a_second_rig_take_on_the_head_s_armature_is_left_out_with_a_warning() {
         bundled(),
     )
     .unwrap();
-    let found = warnings_about("too on its armature, which are left out");
+    let found = warnings_about("Head's face rig has more than one take named for it");
     assert!(
-        found.iter().any(
-            |warning| warning.contains("Avatar|Avatar|Head") && warning.contains("rig is Head")
-        ),
+        found
+            .iter()
+            .any(|warning| warning.contains("rig is Head, none being edited")
+                && warning.contains("Avatar|Avatar|Head (as its FACS data stored) is left out")),
         "{found:?}"
     );
     assert!(head_file(&tree).is_unchanged);
+}
+
+#[test]
+fn of_two_rig_takes_on_a_posed_head_the_edited_one_is_the_rig() {
+    let _ = log::set_logger(&Capture);
+    log::set_max_level(log::LevelFilter::Warn);
+    // A posed head, its rig's take imported by Blender as the action
+    // `Avatar|Head` and exported unedited as `Avatar|Avatar|Head`, and a new
+    // action the user named `Head`, holding the edit, exported as
+    // `Avatar|Head`: first by name, the unedited one comes first.
+    let (dom, model, assets) = head_named(&head_facs(), "EditHead");
+    let mut nodes = generic::nodes_with_assets(&dom, &[model], &assets, bundled()).unwrap();
+    super::takes_tests::copy_take(&mut nodes, "EditHead", "Avatar", "Avatar|Avatar|EditHead");
+    let tree = read_tree(
+        &writer::write(&nodes),
+        &BTreeMap::new(),
+        "unused",
+        bundled(),
+    )
+    .unwrap();
+    assert!(file_named(&tree, "EditHead").is_unchanged);
+    // The jaw 0.05 further on JawDrop's frame, in the user's take.
+    let ids = {
+        let bone = objects(&mut nodes)
+            .children
+            .iter()
+            .find(|node| {
+                node.name == "Model"
+                    && matches!(&node.props[1], Value::String(bytes)
+                        if bytes.starts_with(b"Jaw\0"))
+            })
+            .map(object_id)
+            .unwrap();
+        let mut curves = curves_of(&nodes, "EditHead")
+            .into_iter()
+            .find(|animated| animated.model == bone && animated.property == "Lcl Translation")
+            .unwrap()
+            .curves;
+        curves.sort();
+        curves
+    };
+    let tick = super::export::tick(1, face_rig::RATE);
+    let curve = objects(&mut nodes)
+        .children
+        .iter_mut()
+        .find(|node| node.name == "AnimationCurve" && object_id(node) == ids[1].1)
+        .unwrap();
+    let at = match &curve
+        .children
+        .iter()
+        .find(|child| child.name == "KeyTime")
+        .unwrap()
+        .props[0]
+    {
+        Value::I64Array(times) => times.iter().position(|&time| time == tick).unwrap(),
+        _ => panic!("a curve has times"),
+    };
+    match &mut curve
+        .children
+        .iter_mut()
+        .find(|child| child.name == "KeyValueFloat")
+        .unwrap()
+        .props[0]
+    {
+        Value::F32Array(values) => values[at] += 0.05,
+        _ => panic!("a curve has values"),
+    }
+    rename_take(&mut nodes, "EditHead", "Avatar|EditHead");
+    let tree = read_tree(
+        &writer::write(&nodes),
+        &BTreeMap::new(),
+        "unused",
+        bundled(),
+    )
+    .unwrap();
+    let file = file_named(&tree, "EditHead");
+    assert!(!file.is_unchanged);
+    // The data is the edit's.
+    assert!(facs_of(&file.bytes) != head_facs());
+    let found = warnings_about("EditHead's face rig has more than one take named for it");
+    assert!(
+        found.iter().any(
+            |warning| warning.contains("rig is Avatar|EditHead, the first edited")
+                && warning.contains("Avatar|Avatar|EditHead (as its FACS data stored) is left out")
+        ),
+        "{found:?}"
+    );
 }
 
 /// The head's FACS data at rest throughout, as some of Roblox's own heads

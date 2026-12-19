@@ -37,6 +37,9 @@ fn is_rig_name(rig: &str, armature: &str, name: &str) -> bool {
 pub(super) struct RigIn {
     pub head: usize,
     pub take: TakeIn,
+    /// The other takes on the head's armature named as its rig, which are
+    /// left out (`choose`).
+    pub others: Vec<TakeIn>,
 }
 
 /// What a head's `roblox_face_rig` holds.
@@ -98,11 +101,11 @@ fn armature_of(objects: &Objects, mut index: usize) -> Option<usize> {
 /// The takes of a file apart from its face rigs': each take named as a
 /// head's rig through Blender is that head's rig on the head's armature,
 /// and Blender's copy of it on another armature, which is left out. Where
-/// two on the head's armature are named so, the rig is the one named as the
-/// head's rig itself, else the first by name (the takes' order), and the
-/// other is left out with a warning. `still` are the stacks that move no
-/// bone: those named as a head's rig are its rig at rest (the heads given
-/// back third), and every other is warned of and left out.
+/// several on the head's armature are named so, `choose` picks the rig
+/// among them; here the one named as the head's rig itself comes first,
+/// then the rest by name (the takes' order). `still` are the stacks that
+/// move no bone: those named as a head's rig are its rig at rest (the heads
+/// given back third), and every other is warned of and left out.
 pub(super) fn split(
     takes: Vec<TakeIn>,
     still: &[String],
@@ -163,19 +166,83 @@ pub(super) fn split(
         let name = &heads.iter().find(|(found, _, _)| *found == head).unwrap().1;
         let chosen = list.iter().position(|take| take.name == *name).unwrap_or(0);
         let take = list.remove(chosen);
-        if !list.is_empty() {
-            let left: Vec<&str> = list.iter().map(|other| other.name.as_str()).collect();
-            warn!(
-                "{}'s face rig has the takes {} too on its armature, which are left out: its \
-                 rig is {}, the take named for it or else the first by name",
-                objects.objects[head].name,
-                left.join(", "),
-                take.name
-            );
-        }
-        rigs.push(RigIn { head, take });
+        rigs.push(RigIn {
+            head,
+            take,
+            others: list,
+        });
     }
     (kept, rigs, still_rigs)
+}
+
+/// Of a head's several takes named as its rig, the rig: the first whose
+/// poses aren't its FACS data's, the edited one, else the first (`split`'s
+/// order), with a warning naming each left out and whether it was edited
+/// too. A user who keys a posed head's edit into a new action named for the
+/// rig has two such takes: Blender's own, unedited, and theirs.
+pub(super) fn choose(matched: &mut Matched, objects: &Objects) {
+    let mut rigs = std::mem::take(&mut matched.rigs);
+    for rig in &mut rigs {
+        if rig.others.is_empty() {
+            continue;
+        }
+        let object = &objects.objects[rig.head];
+        let mut others = std::mem::take(&mut rig.others);
+        let edited: Vec<bool> = std::iter::once(&rig.take)
+            .chain(&others)
+            .map(|take| {
+                let (Some(Ok(mut out)), Some(named)) = (face_out(object), named(object)) else {
+                    return false;
+                };
+                read_rig(
+                    matched,
+                    objects,
+                    rig.head,
+                    take,
+                    &named,
+                    &mut out,
+                    &mut Vec::new(),
+                );
+                !out.is_unchanged
+            })
+            .collect();
+        let chosen = edited.iter().position(|&is_edited| is_edited).unwrap_or(0);
+        if chosen > 0 {
+            std::mem::swap(&mut rig.take, &mut others[chosen - 1]);
+        }
+        // The left out, in the order they came, each as edited or not.
+        let mut left: Vec<(usize, &TakeIn)> = others
+            .iter()
+            .enumerate()
+            .map(|(at, take)| (if at + 1 == chosen { 0 } else { at + 1 }, take))
+            .collect();
+        left.sort_by_key(|&(at, _)| at);
+        let left: Vec<String> = left
+            .into_iter()
+            .map(|(at, take)| {
+                let state = if edited[at] {
+                    "edited too"
+                } else {
+                    "as its FACS data stored"
+                };
+                format!("{} ({state})", take.name)
+            })
+            .collect();
+        warn!(
+            "{}'s face rig has more than one take named for it on its armature: its rig is {}, \
+             {}, and {} {} left out",
+            object.name,
+            rig.take.name,
+            if edited[chosen] {
+                "the first edited"
+            } else {
+                "none being edited, the take named as the rig or else the first by name"
+            },
+            left.join(", "),
+            if left.len() == 1 { "is" } else { "are" }
+        );
+    }
+    matched.rigs = rigs;
 }
 
 /// Warns of a take that is no rig's moving a head's face bones on its
@@ -189,10 +256,11 @@ fn warn_of_face_bones(take: &TakeIn, heads: &[(usize, String, Option<usize>)], o
         let Some(named) = named(&objects.objects[*head]) else {
             continue;
         };
-        let moves =
-            take.scene.bones.iter().any(|bone| {
-                named.bones.contains(&bone.name) && bone.is_animated() && is_moved(bone)
-            });
+        let moves = take.scene.bones.iter().enumerate().any(|(index, bone)| {
+            named.bones.contains(&bone.name)
+                && bone.is_animated()
+                && is_moved(bone, take.tolerances[index])
+        });
         if moves {
             let head = &objects.objects[*head].name;
             warn!(
@@ -205,10 +273,14 @@ fn warn_of_face_bones(take: &TakeIn, heads: &[(usize, String, Option<usize>)], o
 }
 
 /// Whether a bone's curves move it past the levels a rig's poses are read
-/// to (`fit`'s): Blender's float32 rebuild of a bone under a turned parent
-/// moves it a little past `is_still` (about 0.000002 along a 0.1 offset,
-/// run), which is no pose.
-fn is_moved(bone: &scene::Bone) -> bool {
+/// to: along each axis `tolerance`, the take's for the bone, at least
+/// `fit`'s (`takes::translation_tolerance`: sixteen float32 steps at the
+/// size of the bone's place, as Blender's noise grows far from the origin),
+/// and `fit`'s turn. Blender's float32 rebuild of a bone under a
+/// turned parent moves it a little past `is_still` (about 0.000002 along a
+/// 0.1 offset, run), which is no pose.
+fn is_moved(bone: &scene::Bone, tolerance: f64) -> bool {
+    let tolerance = tolerance.max(fit::TRANSLATION_TOLERANCE);
     let range = |curve: &scene::Curve| {
         let (low, high) = curve
             .values
@@ -222,7 +294,7 @@ fn is_moved(bone: &scene::Bone) -> bool {
         && (bone
             .translation
             .curves()
-            .any(|curve| range(curve) > fit::TRANSLATION_TOLERANCE)
+            .any(|curve| range(curve) > tolerance)
             || bone
                 .rotation
                 .curves()
@@ -296,30 +368,18 @@ fn inverse(affine: &Affine) -> Affine {
     }
 }
 
-/// Each head's FACS data coming back, by its mesh's index among the
-/// objects: every mesh with `roblox_facs_data`.
-pub fn read(matched: &Matched, objects: &Objects) -> HashMap<usize, FaceOut> {
-    let mut found = HashMap::new();
-    for (index, object) in objects.objects.iter().enumerate() {
-        let Some(data) = setting(object, DATA) else {
-            continue;
-        };
-        let decoded = data
-            .text()
-            .ok()
-            .and_then(|text| base64::decode(text).ok())
-            .ok_or_else(|| anyhow::anyhow!("it isn't base64"))
-            .and_then(|bytes| facs::read(&bytes));
-        let facs = match decoded {
-            Ok(facs) => facs,
-            Err(error) => {
-                warn!(
-                    "{}'s {DATA} doesn't read, so it is as if its mesh had no FACS data: {error:#}",
-                    object.name
-                );
-                continue;
-            }
-        };
+/// A mesh's FACS data as stored, before its rig's take is read into it:
+/// `None` where it has no `roblox_facs_data`, the error where that doesn't
+/// read.
+fn face_out(object: &Object) -> Option<anyhow::Result<FaceOut>> {
+    let data = setting(object, DATA)?;
+    let decoded = data
+        .text()
+        .ok()
+        .and_then(|text| base64::decode(text).ok())
+        .ok_or_else(|| anyhow::anyhow!("it isn't base64"))
+        .and_then(|bytes| facs::read(&bytes));
+    Some(decoded.map(|facs| {
         let named = named(object);
         // Each face bone's axes in the part's space, from its stored record.
         let stored = match setting(object, skins::SKIN) {
@@ -341,17 +401,43 @@ pub fn read(matched: &Matched, objects: &Objects) -> HashMap<usize, FaceOut> {
             .and_then(|raw| raw.text().ok().and_then(face_rig::read_scale))
             .or(named.as_ref().map(|named| named.scale))
             .unwrap_or([1.0; 3]);
-        let rig = matched.rigs.iter().find(|rig| rig.head == index);
-        let mut out = FaceOut {
+        FaceOut {
             facs,
             is_unchanged: true,
             scale,
             rotations,
+        }
+    }))
+}
+
+/// Each head's FACS data coming back, by its mesh's index among the
+/// objects: every mesh with `roblox_facs_data`.
+pub fn read(matched: &Matched, objects: &Objects) -> HashMap<usize, FaceOut> {
+    let mut found = HashMap::new();
+    for (index, object) in objects.objects.iter().enumerate() {
+        let mut out = match face_out(object) {
+            None => continue,
+            Some(Ok(out)) => out,
+            Some(Err(error)) => {
+                warn!(
+                    "{}'s {DATA} doesn't read, so it is as if its mesh had no FACS data: {error:#}",
+                    object.name
+                );
+                continue;
+            }
         };
+        let named = named(object);
+        let rig = matched.rigs.iter().find(|rig| rig.head == index);
         match (&named, rig) {
             (Some(named), Some(rig)) => {
                 check_face_map(object, named, &out.facs);
-                read_rig(matched, objects, rig, named, &mut out);
+                let mut notes = Vec::new();
+                read_rig(
+                    matched, objects, rig.head, &rig.take, named, &mut out, &mut notes,
+                );
+                for note in notes {
+                    warn!("{note}");
+                }
             }
             // A rig whose every pose is at rest has a take that moves no
             // bone, which Blender's export leaves out: no take is then its
@@ -391,6 +477,7 @@ fn check_face_map(object: &Object, named: &Named, facs: &Facs) {
     let mut wanted: Vec<(String, String)> = (0..facs.pose_count())
         .map(|pose| (face_rig::frame_property(pose + 1), facs.pose_name(pose)))
         .collect();
+    wanted.push((face_rig::frame_property(0), face_rig::NEUTRAL.to_owned()));
     if !named.root.is_empty() {
         wanted.push((ROOT_FACE_JOINT.to_owned(), named.root.clone()));
     }
@@ -423,9 +510,22 @@ fn check_face_map(object: &Object, named: &Named, facs: &Facs) {
 /// turn's Euler angles in degrees.
 type Shown = [Vec3; 2];
 
-fn read_rig(matched: &Matched, objects: &Objects, rig: &RigIn, named: &Named, out: &mut FaceOut) {
-    let head = &objects.objects[rig.head].name;
-    let take = &rig.take;
+/// Reads a rig's take into its head's FACS data, what it warns of noted.
+fn read_rig(
+    matched: &Matched,
+    objects: &Objects,
+    head_index: usize,
+    take: &TakeIn,
+    named: &Named,
+    out: &mut FaceOut,
+    notes: &mut Vec<String>,
+) {
+    macro_rules! warn {
+        ($($argument:tt)*) => {
+            notes.push(format!($($argument)*))
+        };
+    }
+    let head = &objects.objects[head_index].name;
     let scene = &take.scene;
     let facs = &out.facs;
     let count = facs.pose_count();
@@ -490,7 +590,7 @@ fn read_rig(matched: &Matched, objects: &Objects, rig: &RigIn, named: &Named, ou
     // Each face bone's bind on its parent, from its cluster's link and its
     // parent's, and its place on frame 0: the poses are read against the
     // bind, Roblox's neutral.
-    let binds = binds(objects, rig, &bones, named);
+    let binds = binds(objects, head_index, take, &bones, named);
     let firsts: Vec<Option<Frame>> = bones
         .iter()
         .map(|bone| {
@@ -803,12 +903,13 @@ fn read_rig(matched: &Matched, objects: &Objects, rig: &RigIn, named: &Named, ou
 /// its parent's, where the head's skin has both.
 fn binds(
     objects: &Objects,
-    rig: &RigIn,
+    head: usize,
+    take: &TakeIn,
     bones: &[Option<usize>],
     named: &Named,
 ) -> Vec<Option<Frame>> {
-    let head = &objects.objects[rig.head];
-    let under = bones_under(objects, rig.take.armature);
+    let head = &objects.objects[head];
+    let under = bones_under(objects, take.armature);
     let link_of = |object: usize| {
         head.clusters
             .iter()

@@ -1037,14 +1037,16 @@ pub fn matched(nodes: &[ReaderNode], objects: &Objects) -> anyhow::Result<Matche
         take_of[*empty] = Some(*take);
         last = Some(*empty);
     }
-    Ok(Matched {
+    let mut matched = Matched {
         takes,
         empties,
         take_of,
         last,
         rigs,
         still_rigs,
-    })
+    };
+    face_rig::choose(&mut matched, objects);
+    Ok(matched)
 }
 
 /// Each head's FACS data coming back from its face rig's take, by its
