@@ -1603,8 +1603,8 @@ tests: `src/face_tests.rs`.
   5's level for such bones only.
 - **`to-fbx`** writes no face: it warns that a sequence's face values aren't written, and refuses a sequence that moves
   only its face.
-- **Not built.** Shape keys showing a face, and the face rig (built in slice 11, As built (slice 11)). `CurveAnimation`, generic
-  in this slice as `ValuesAndTimes` wasn't decoded, is built in slice 10 from curves saved in Studio.
+- **Not built.** Shape keys showing a face, and the face rig (built in slice 11, As built (slice 11)). `CurveAnimation`,
+  generic in this slice as `ValuesAndTimes` wasn't decoded, is built in slice 10 from curves saved in Studio.
 
 **Run, Blender 5.3** (`src/face_tests.rs`, ignored): three takes, two with different faces and one of the body, came
 back each with its own face, byte for byte, through Blender's default export and the Fixture's settings, from frame 0
@@ -1750,14 +1750,14 @@ Code: `src/facs.rs` (the data), `src/face_rig.rs` (the rig out), `src/takes/face
   them), which is what Roblox's importer reads a combination frame as. On the head's mesh node, `RootFaceJoint` names
   the first bone the face bones all hang from that is no face bone (`DynamicHead` in every head read) and `Frame1`
   onwards each frame's pose (`Frame0` isn't written: frame 0 is neutral). The take is one of a dynamic head's, so it is
-  kept out of the takes matched to `KeyframeSequence`s, and Blender's copies of it on another armature are left out.
-  Of two takes on the head's armature named as its rig, the rig is the one named as the rig itself, else the first by
-  name (the order takes are read in), and the other is left out with a warning. The data itself is `roblox_facs_data` (base64) on the mesh node,
-  `roblox_facs_scale` the scale of the file's vertices on the part, and `roblox_face_rig` names the take, the root and
-  the bones' nodes. A head whose data has no pose, or moves a bone its skin hasn't, has no rig, with a warning, and its
-  data is kept, in a new mesh file too, there with the warning below (one of the 125, a 7.00 head of 6 bones whose data
-  moves 57, is so); the moves of a bone its skin hasn't aren't scaled to the part, as it has no axes to scale along.
-  `FaceControls` is still a generic empty, its `InternalOverrideFACSData` generic.
+  kept out of the takes matched to `KeyframeSequence`s, and Blender's copies of it on another armature are left out. Of
+  two takes on the head's armature named as its rig, the rig is the one named as the rig itself, else the first by name
+  (the order takes are read in), and the other is left out with a warning. The data itself is `roblox_facs_data`
+  (base64) on the mesh node, `roblox_facs_scale` the scale of the file's vertices on the part, and `roblox_face_rig`
+  names the take, the root and the bones' nodes. A head whose data has no pose, or moves a bone its skin hasn't, has no
+  rig, with a warning, and its data is kept, in a new mesh file too, there with the warning below (one of the 125, a
+  7.00 head of 6 bones whose data moves 57, is so); the moves of a bone its skin hasn't aren't scaled to the part, as it
+  has no axes to scale along. `FaceControls` is still a generic empty, its `InternalOverrideFACSData` generic.
 - **Coming back.** A face bone whose every frame plays the pose stored (the take's level, Blender's thinning, Euler
   branches and gimbal noise and sixteen float32 steps of its distance, as a sequence's take) is unedited; a head whose
   face bones are all unedited, and whose mesh is unchanged, gives its FACS data back byte for byte in the file it had.
@@ -1771,30 +1771,33 @@ Code: `src/facs.rs` (the data), `src/face_rig.rs` (the rig out), `src/takes/face
   frame changes only it. Values are written back in the matrix's range where they fit, each other step as it was; a
   matrix a value overflows is written as a raw (version 1) matrix of the values as Roblox read them. The new file is a
   5.00 file, slice 6's skin with the data, its moves in the part's units where the file is scaled to the part.
-- **Warned of and left out**, the data as stored there: a face bone off its bind on frame 0; a bone the take moves
-  that is no face bone (Blender's leaf bones, which have no `roblox_class`, aren't); a face bone moved after the last
-  pose's frame; a take that ends before the last pose's frame; a face bone the take has lost; a face map (`Frame<N>`,
+- **Warned of and left out**, the data as stored there: a face bone off its bind on frame 0; a bone the take moves that
+  is no face bone (Blender's leaf bones, which have no `roblox_class`, aren't); a face bone moved after the last pose's
+  frame; a take that ends before the last pose's frame; a face bone the take has lost; a face map (`Frame<N>`,
   `RootFaceJoint`) edited, added to or emptied (the data names the poses, so the map is never read as attributes on a
   head with FACS data); a rig take that is gone, or that moves no bone though the poses move their bones. A head whose
   FACS data is at rest throughout (three of the 125, `RBX_FBX_MESHES`' 5.00 `5.mesh` and two 7.00 heads, every value
   about 1e-38) has a rig take that moves no bone, which is no take of an armature, and which Blender's export leaves out
   altogether: for such a head a still take or none is its take unedited, as an edit would have keyed a bone, with no
-  warning, so a take of it deleted in Blender can't be told from a clean trip, and loses nothing. An edit to such a
-  head in Blender is read where it is keyed into the rig's action (named for the head, as the importer names it). A
-  new mesh file's skin that has lost a FACS bone is warned of too; its
-  data is still written, and Roblox doesn't play that bone's poses.
+  warning, so a take of it deleted in Blender can't be told from a clean trip, and loses nothing. Blender imports no
+  action for such a head, so to edit its poses key them into a new action named `<armature>|<rig>` (`Avatar|StillHead`
+  for a head `StillHead` on `Avatar`, the name the importer gives a rig's action) or `<rig>`, both read as the rig; a
+  take of any other action that moves a FACS head's face bones (a posed head's too) is read as a sequence, with a
+  warning naming the action to key it into, and the FACS data is as it was. A new mesh file's skin that has lost a FACS
+  bone is warned of too; its data is still written, and Roblox doesn't play that bone's poses.
 - **Not built.** `BlendShapeChannel`s showing a face (the design's second part): slice 9 animates a face with control
   bones, and Blender's default export writes no shape key animation, so shapes would be display only. A pose's weight
   is applied as built here, not checked against Roblox's own playback (a Studio check).
 - **A bone's name.** A skin's bone named as Blender would rename a second of its name (Roblox's heads have
   `LeftUpperCenterEyelid.001` beside `LeftUpperCenterEyelid`) keeps its name coming back, where before the number was
   taken off and the skin read as changed.
-- **A record far from the origin.** A skin's record is the one stored within the turn Blender's float32 rebuild of
-  its own bone allows (a float32 step of its place over its own length, up to 0.01 radians, as a bone's rest has had
-  since slice 5, and its own Euler noise, not its ancestors'), past the 0.0001 it had: a real head's eyelid bones about 6,000 studs out came back turned about 0.002 radians,
-  which read the skin as changed and wrote a new file. A record kept only within that allowance warns that an edit up
-  to its size can't be told from Blender's float32 noise, so a clean trip of such a skin that far out warns, as it must
-  (a bind turned 0.0005 radians there is kept, with the warning, and 0.005 is the edit's).
+- **A record far from the origin.** A skin's record is the one stored within the turn Blender's float32 rebuild of its
+  own bone allows (a float32 step of its place over its own length, up to 0.01 radians, as a bone's rest has had since
+  slice 5, and its own Euler noise, not its ancestors'), past the 0.0001 it had: a real head's eyelid bones about 6,000
+  studs out came back turned about 0.002 radians, which read the skin as changed and wrote a new file. A record kept
+  only within that allowance warns that an edit up to its size can't be told from Blender's float32 noise, so a clean
+  trip of such a skin that far out warns, as it must (a bind turned 0.0005 radians there is kept, with the warning, and
+  0.005 is the edit's).
 
 **Run, Blender 5.3** (`src/face_rig_tests.rs`, ignored): a head of three face bones, four controls and three
 correctives (quantized matrices and a raw one), beside a `KeyframeSequence` and alone, came back with its mesh file

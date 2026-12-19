@@ -1368,20 +1368,30 @@ fn still_facs() -> Facs {
 /// The avatar of `head()` with its head named `StillHead`, its mesh's FACS
 /// data `facs`.
 fn still_head(facs: &Facs) -> (WeakDom, Ref, Assets) {
+    head_named(facs, "StillHead")
+}
+
+/// The avatar of `head()` with its head named `name`, its mesh's FACS data
+/// `facs`.
+fn head_named(facs: &Facs, name: &str) -> (WeakDom, Ref, Assets) {
     let (mut dom, model, assets) = avatar([0.0; 3], [1.2; 3], head_mesh_with(&facs::write(facs)));
     let head = dom
         .descendants()
         .find(|instance| instance.name == "Head" && instance.class == "MeshPart")
         .unwrap()
         .referent();
-    dom.get_by_ref_mut(head).unwrap().name = "StillHead".to_owned();
+    dom.get_by_ref_mut(head).unwrap().name = name.to_owned();
     (dom, model, assets)
 }
 
 fn still_file(tree: &Tree) -> &super::TreeFile {
+    file_named(tree, "StillHead")
+}
+
+fn file_named<'a>(tree: &'a Tree, name: &str) -> &'a super::TreeFile {
     tree.files()
         .iter()
-        .find(|file| tree.dom().get_by_ref(file.instance).unwrap().name == "StillHead")
+        .find(|file| tree.dom().get_by_ref(file.instance).unwrap().name == name)
         .expect("the head's mesh file")
 }
 
@@ -1426,24 +1436,7 @@ fn a_face_rig_at_rest_comes_back_quietly_and_its_poses_edited_are_read() {
     let mut posed =
         generic::nodes_with_assets(&posed_dom, &[posed_model], &posed_assets, bundled()).unwrap();
     let posed_clean = posed.clone();
-    let data = super::face_rig::data(&still_facs());
-    let super::encoding::Custom::Text(data) = data else {
-        panic!("the data is text")
-    };
-    for node in objects_mut(&mut posed) {
-        if let Some(list) = node
-            .children
-            .iter_mut()
-            .find(|child| child.name == "Properties70")
-        {
-            for property in &mut list.children {
-                if matches!(&property.props[0], Value::String(name) if name == face_rig::DATA.as_bytes())
-                {
-                    property.props[4] = Value::from(data.as_str());
-                }
-            }
-        }
-    }
+    with_data(&mut posed, &still_facs());
     let tree = read_tree(
         &writer::write(&posed),
         &BTreeMap::new(),
@@ -1467,4 +1460,123 @@ fn a_face_rig_at_rest_comes_back_quietly_and_its_poses_edited_are_read() {
 
 fn objects_mut(nodes: &mut [Node]) -> impl Iterator<Item = &mut Node> {
     objects(nodes).children.iter_mut()
+}
+
+/// The nodes with the head's `roblox_facs_data` that of `facs`: a take of
+/// the poses the nodes were written with, edited against `facs`.
+fn with_data(nodes: &mut [Node], facs: &Facs) {
+    let super::encoding::Custom::Text(data) = super::face_rig::data(facs) else {
+        panic!("the data is text")
+    };
+    for node in objects_mut(nodes) {
+        if let Some(list) = node
+            .children
+            .iter_mut()
+            .find(|child| child.name == "Properties70")
+        {
+            for property in &mut list.children {
+                if matches!(&property.props[0], Value::String(name) if name == face_rig::DATA.as_bytes())
+                {
+                    property.props[4] = Value::from(data.as_str());
+                }
+            }
+        }
+    }
+}
+
+/// Renames the take `from` to `to`, as an action of that name in Blender
+/// would be exported.
+fn rename_take(nodes: &mut [Node], from: &str, to: &str) {
+    let stack = objects(nodes)
+        .children
+        .iter_mut()
+        .find(|node| {
+            node.name == "AnimationStack"
+                && matches!(&node.props[1], Value::String(bytes)
+                    if bytes.split(|&byte| byte == 0).next() == Some(from.as_bytes()))
+        })
+        .unwrap();
+    let mut name = to.as_bytes().to_vec();
+    name.extend_from_slice(b"\x00\x01AnimStack");
+    stack.props[1] = Value::String(name);
+}
+
+#[test]
+fn a_take_that_is_no_rig_s_moving_face_bones_is_warned_of() {
+    let _ = log::set_logger(&Capture);
+    log::set_max_level(log::LevelFilter::Warn);
+    // A posed head: a take `Smile` beside its rig's, a copy of the rig's.
+    let (dom, model, assets) = head();
+    let mut nodes = generic::nodes_with_assets(&dom, &[model], &assets, bundled()).unwrap();
+    super::takes_tests::copy_take(&mut nodes, "Head", "Avatar", "Smile");
+    let tree = read_tree(
+        &writer::write(&nodes),
+        &BTreeMap::new(),
+        "unused",
+        bundled(),
+    )
+    .unwrap();
+    assert!(head_file(&tree).is_unchanged);
+    let found = warnings_about("The take Smile moves Head's face bones");
+    assert!(
+        found
+            .iter()
+            .any(|warning| warning.contains("key it into the action Avatar|Head")),
+        "{found:?}"
+    );
+
+    // A head at rest, whose rig's take Blender leaves out: a take `Frown`
+    // of poses on its face bones.
+    let (dom, model, assets) = head_named(&head_facs(), "QuietHead");
+    let mut nodes = generic::nodes_with_assets(&dom, &[model], &assets, bundled()).unwrap();
+    with_data(&mut nodes, &still_facs());
+    rename_take(&mut nodes, "QuietHead", "Frown");
+    let tree = read_tree(
+        &writer::write(&nodes),
+        &BTreeMap::new(),
+        "unused",
+        bundled(),
+    )
+    .unwrap();
+    assert!(file_named(&tree, "QuietHead").is_unchanged);
+    let found = warnings_about("The take Frown moves QuietHead's face bones");
+    assert!(
+        found
+            .iter()
+            .any(|warning| warning.contains("key it into the action Avatar|QuietHead")),
+        "{found:?}"
+    );
+    assert_eq!(
+        sequence_named(tree.dom(), tree.roots()[0], "Frown").len(),
+        1
+    );
+}
+
+#[test]
+fn a_take_of_an_action_named_for_the_rig_is_the_rig() {
+    let _ = log::set_logger(&Capture);
+    log::set_max_level(log::LevelFilter::Warn);
+    // A head at rest edited in Blender in a new action named `NamedHead`,
+    // exported as `Avatar|NamedHead`, or named `Avatar|NamedHead`, exported
+    // as `Avatar|Avatar|NamedHead`.
+    for name in ["Avatar|NamedHead", "Avatar|Avatar|NamedHead"] {
+        let (dom, model, assets) = head_named(&head_facs(), "NamedHead");
+        let mut nodes = generic::nodes_with_assets(&dom, &[model], &assets, bundled()).unwrap();
+        with_data(&mut nodes, &still_facs());
+        rename_take(&mut nodes, "NamedHead", name);
+        let tree = read_tree(
+            &writer::write(&nodes),
+            &BTreeMap::new(),
+            "unused",
+            bundled(),
+        )
+        .unwrap();
+        let file = file_named(&tree, "NamedHead");
+        assert!(!file.is_unchanged, "{name}");
+        let jaw_drop_y = facs_of(&file.bytes).own(0, 0)[0][1];
+        assert!((jaw_drop_y + 0.1).abs() < 1e-4, "{name}: {jaw_drop_y}");
+        assert!(sequence_named(tree.dom(), tree.roots()[0], name).is_empty());
+        let found = warnings_about(&format!("The take {name} moves"));
+        assert!(found.is_empty(), "{found:?}");
+    }
 }

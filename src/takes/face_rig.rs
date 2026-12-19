@@ -16,11 +16,22 @@ use crate::{
     facs::{self, Facs},
     fit, generic, local_matrix,
     math::{self, Affine, Frame, Mat3, Quat, Vec3},
-    scene::{Kind, Object, Objects},
+    scene::{self, Kind, Object, Objects},
     skins,
 };
 use log::{debug, warn};
 use std::{cell::RefCell, collections::HashMap};
+
+/// Whether a take's name is a rig's, `rig`, on the armature named
+/// `armature`: the rig's own, as Blender names it after trips
+/// (`is_named_through_blender`), or as Blender names a take of an action
+/// named `<rig>` or `<armature>|<rig>` and its trips after. No sequence's
+/// take is named so: a sequence's take escapes `|` in its name
+/// (`takes::escape`), and the rig is named apart from every sequence's.
+fn is_rig_name(rig: &str, armature: &str, name: &str) -> bool {
+    is_named_through_blender(rig, armature, name)
+        || is_named_through_blender(&format!("{armature}|{rig}"), armature, name)
+}
 
 /// A face rig's take: its head's mesh, by its index among the objects.
 pub(super) struct RigIn {
@@ -114,7 +125,7 @@ pub(super) fn split(
     for name in still {
         let head = heads.iter().find(|(_, take, armature)| {
             let armature_name = armature.map_or("", |armature| &objects.objects[armature].name);
-            is_named_through_blender(take, armature_name, name)
+            is_rig_name(take, armature_name, name)
         });
         match head {
             Some(&(head, _, _)) if !still_rigs.contains(&head) => still_rigs.push(head),
@@ -129,7 +140,7 @@ pub(super) fn split(
         let armature_name = &objects.objects[take.armature].name;
         let found = heads
             .iter()
-            .find(|(_, name, _)| is_named_through_blender(name, armature_name, &take.name));
+            .find(|(_, name, _)| is_rig_name(name, armature_name, &take.name));
         match found {
             Some(&(head, _, armature)) if armature == Some(take.armature) => {
                 match found_of.iter_mut().find(|(found, _)| *found == head) {
@@ -141,7 +152,10 @@ pub(super) fn split(
                 "The take {} is Blender's copy of {}'s face rig, so it's left out",
                 take.name, objects.objects[*head].name
             ),
-            None => kept.push(take),
+            None => {
+                warn_of_face_bones(&take, &heads, objects);
+                kept.push(take);
+            }
         }
     }
     let mut rigs = Vec::new();
@@ -162,6 +176,57 @@ pub(super) fn split(
         rigs.push(RigIn { head, take });
     }
     (kept, rigs, still_rigs)
+}
+
+/// Warns of a take that is no rig's moving a head's face bones on its
+/// armature: it is read as a sequence, and the head's FACS data is as it
+/// was, as only the rig's take is read into it.
+fn warn_of_face_bones(take: &TakeIn, heads: &[(usize, String, Option<usize>)], objects: &Objects) {
+    for (head, rig, armature) in heads {
+        if *armature != Some(take.armature) {
+            continue;
+        }
+        let Some(named) = named(&objects.objects[*head]) else {
+            continue;
+        };
+        let moves =
+            take.scene.bones.iter().any(|bone| {
+                named.bones.contains(&bone.name) && bone.is_animated() && is_moved(bone)
+            });
+        if moves {
+            let head = &objects.objects[*head].name;
+            warn!(
+                "The take {} moves {head}'s face bones: it is read as a sequence, and {head}'s \
+                 FACS data is as it was; key it into the action {}|{rig} to edit its poses",
+                take.name, objects.objects[take.armature].name
+            );
+        }
+    }
+}
+
+/// Whether a bone's curves move it past the levels a rig's poses are read
+/// to (`fit`'s): Blender's float32 rebuild of a bone under a turned parent
+/// moves it a little past `is_still` (about 0.000002 along a 0.1 offset,
+/// run), which is no pose.
+fn is_moved(bone: &scene::Bone) -> bool {
+    let range = |curve: &scene::Curve| {
+        let (low, high) = curve
+            .values
+            .iter()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), &value| {
+                (low.min(value), high.max(value))
+            });
+        f64::from(high - low)
+    };
+    !is_still(bone)
+        && (bone
+            .translation
+            .curves()
+            .any(|curve| range(curve) > fit::TRANSLATION_TOLERANCE)
+            || bone
+                .rotation
+                .curves()
+                .any(|curve| range(curve) > fit::ROTATION_TOLERANCE.to_degrees()))
 }
 
 /// A head's FACS data coming back.
