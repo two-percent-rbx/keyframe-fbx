@@ -558,6 +558,16 @@ fn mesh_ids_are_set_and_written() {
         &vector(part, "InitialSize"),
         &[22.62, 34.4, 34.3].map(|value: f32| f64::from(value)),
     );
+
+    // The comparison with the model a mesh's upload gives leaves out what the
+    // caller sets: each part's MeshId and the InitialSize of its mesh.
+    let comparison = compare_models(
+        &unset,
+        unset.root().children()[0],
+        &set,
+        set.root().children()[0],
+    );
+    assert!(comparison.is_match(), "{:?}", comparison.differences);
 }
 
 #[test]
@@ -569,6 +579,21 @@ fn the_same_fbx_gives_the_same_bytes() {
     for (a, b) in first.parts().iter().zip(second.parts()) {
         assert_eq!(a.mesh, b.mesh);
     }
+}
+
+#[test]
+fn a_model_is_the_same_model_as_a_binary_file_or_an_xml_one() {
+    let (fbx, _) = fixture("rigged_watch");
+    let model = fbx_to_model(&fbx, "watch").unwrap();
+    let binary = model.to_rbxm().unwrap();
+    let dom = written(&model);
+    let mut xml = Vec::new();
+    rbx_xml::to_writer_default(&mut xml, &dom, dom.root().children()).unwrap();
+    let comparison = compare_model_files(&binary, &xml).unwrap();
+    assert!(comparison.is_match(), "{:?}", comparison.differences);
+    // The 12 parts, the 11 joints, the 2 attachments and the model.
+    assert_eq!(comparison.instances, 26);
+    assert!(comparison.values > 26 * 5);
 }
 
 fn p(name: &'static str, kind: &str, flags: &str, values: Vec<FbxValue>) -> FbxNode {
@@ -866,6 +891,27 @@ fn a_measured_model_is_where_its_measurements_say() {
     }
 }
 
+/// Checks the model of a model FBX outside the repository against the model
+/// beside it, `<name>.rbxm`, which it replaces: Roblox's own import of the
+/// FBX, or the model the game had. Run with `RBX_FBX_REPLACED` set to the
+/// FBX: `cargo test model_it_replaces -- --ignored`.
+#[test]
+#[ignore = "needs RBX_FBX_REPLACED, an FBX and its model outside the repository"]
+fn a_built_model_is_the_model_it_replaces() {
+    let path = std::path::PathBuf::from(std::env::var("RBX_FBX_REPLACED").unwrap());
+    let fbx = fs::read(&path).unwrap();
+    let expected = fs::read(path.with_extension("rbxm")).unwrap();
+    let name = path.file_stem().unwrap().to_str().unwrap();
+    let built = fbx_to_model(&fbx, name).unwrap().to_rbxm().unwrap();
+    let comparison = compare_model_files(&expected, &built).unwrap();
+    let differences: Vec<String> = comparison
+        .differences
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(comparison.is_match(), "{}", differences.join("\n"));
+}
+
 fn material_item(name: &str) -> Variant {
     let items = &rbx_reflection_database::get_bundled().enums["Material"].items;
     Variant::Enum(rbx_dom_weak::types::Enum::from_u32(items[name]))
@@ -997,6 +1043,29 @@ fn an_armature_exported_posed_is_built_in_its_pose() {
     assert!(
         rest_c0.rotation != posed_c0.rotation,
         "the two exports are the same"
+    );
+
+    // The comparison finds the ring's joint and where the ring and what hangs
+    // from it are put, and nothing else.
+    let comparison = compare_models(
+        &rest,
+        rest.root().children()[0],
+        &posed,
+        posed.root().children()[0],
+    );
+    let differing: Vec<(&str, Option<&str>)> = comparison
+        .differences
+        .iter()
+        .map(|difference| (difference.path.as_str(), difference.property.as_deref()))
+        .collect();
+    assert_eq!(
+        differing,
+        [
+            ("WristDialRing", Some("CFrame")),
+            ("WristDialRing.WristDialRing", Some("C0")),
+            ("WristDialRingGlow", Some("CFrame")),
+            ("WristDialRingInset", Some("CFrame")),
+        ]
     );
 }
 

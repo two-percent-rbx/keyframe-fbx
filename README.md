@@ -27,6 +27,8 @@ Roblox `.mesh` file.
   imports and the converter turns back into the same keys. The rig is one or more Roblox models, joined as a game joins
   them; an R15 rig comes with the tool.
 - Converts a file or a whole folder, mirroring paths.
+- Compares two Roblox models, instance by instance and property by property, within 0.001 studs, 0.1 degrees and
+  0.000001 for any other number, to prove that a model built here is the one it replaces.
 - Builds a Roblox model from an FBX of meshes, an armature and empties: a MeshPart for each mesh, at its place and sized
   to its bounds, a Motor6D for each bone that carries one, a Weld for each mesh hanging from another, an Attachment for
   each empty, and custom properties as attributes. Each mesh is written as a version 2.00 `.mesh` file, and the caller
@@ -101,6 +103,34 @@ Without `--mesh-prefix` the parts' MeshIds are left empty. With it, each part's 
 file's name, such as `rbxasset://models/watch/WristDial.mesh`, which Studio reads from the `models/watch` folder of its
 `content` folder. The model is named after the file. See Models below.
 
+Export a Roblox model's whole tree as an FBX Blender opens, and build the model again from what Blender exports. Every
+instance is a node with its class and properties, parts are meshes and joints bones, and a `MeshPart` is its mesh:
+
+```sh
+rbx-fbx export model.rbxm -o model.fbx --assets cache
+rbx-fbx export model.rbxm --list-assets
+rbx-fbx import model.fbx -o model.rbxm --files files
+```
+
+`export` reads each `MeshPart`'s mesh from `--assets` as `<id>.mesh`, by the asset id in its `MeshContent`, and
+downloads one that isn't there from Roblox's asset delivery API with your Open Cloud API key, saving it there. Give the
+key with `--api-key` or, to keep it out of the command line, in `RBX_FBX_API_KEY`; it needs legacy-asset manage. A mesh
+it can't get is a placeholder box, with a warning that says why. `--list-assets` prints the URIs the model asks for.
+`import` writes the `.rbxm` and, into `--files`, a `.mesh` for each mesh with its `MeshContent` left empty, and a
+`files.json` that says for each file which instance and property it is for, the URI it had and whether it is
+unchanged, so a tool can put the old id back or upload the new file. See [`docs/mapping.md`](docs/mapping.md) (API).
+
+Compare a built model with the one it replaces. It prints each instance and property that differs, with both values, and
+exits with 1 if any does:
+
+```sh
+rbx-fbx compare expected.rbxm built.rbxm
+```
+
+Both are `.rbxm` or `.rbxmx` files of one model. The properties of a mesh's upload (`MeshId`, `InitialSize` and the
+physics data Roblox makes from it) aren't compared, and the command lists them. See Comparing models in
+[`docs/conversion.md`](docs/conversion.md).
+
 ## Rigs
 
 `--rig` is a rigged Roblox model, `.rbxm` or `.rbxmx`, and is given once for each rig the clip's poses drive. Its joints
@@ -156,6 +186,19 @@ a part its MeshId, an `rbxasset://` path to its file or an uploaded mesh's `rbxa
 size)` sets its `InitialSize` where that mesh's bounds aren't the part's, as the meshes of Roblox's own import of the
 FBX are in the file's units. `dom_mut()` hands over the tree for anything else, and `to_rbxm()` writes the model.
 
+```rust
+let comparison = rbx_fbx::compare_model_files(&std::fs::read("expected.rbxm")?, &model.to_rbxm()?)?;
+for difference in &comparison.differences {
+    println!("{difference}");
+}
+```
+
+`compare_model_files(expected, built)` returns a `Comparison`: its `differences` (each with the instance's `path`, the
+`property` and both values), the count of instances and values compared, and the `furthest` a matching value was off.
+`compare_models(expected, expected_root, built, built_root)` compares two trees, such as a `Model`'s `dom()` and
+`root()`. The tolerances are the constants `POSITION_TOLERANCE`, `ANGLE_TOLERANCE` and `VALUE_TOLERANCE`, and the
+properties left out are `SKIPPED` and `SKIPPED_PREFIXES`.
+
 `keyframe_sequence_to_fbx(data, skeleton)` returns the bytes of a binary FBX of the KeyframeSequence in an `.rbxm` or
 `.rbxmx`, and `Skeleton::add_rig(model, mount)` joins a rig as `--rig` does. Each returns `rbx_fbx::Error`, which
 says what failed, and with `{:#}` why. Depend on it with `default-features = false` to leave out the command line and its
@@ -210,6 +253,16 @@ the name decides those: an integer named `is_`, `has_`, `can_`, `should_` or `wa
 three numbers named `_color` or `_colour` are a `Color3`. For any other name, a string property `roblox_types` on the
 object names their types, and it wins over the name: `roblox_types = "green: Color3, grey: Color3"`.
 Properties named `roblox_` aren't attributes. [`docs/conversion.md`](docs/conversion.md) (Models) has the rules.
+
+## Roblox and FBX, both ways
+
+The aim is wider than clips and models: any Roblox instance tree to an FBX scene and back, with nothing an instance
+carries left behind. Every instance becomes an FBX node, an empty where its class has no form Blender can show, holding
+its class, its name and every property as custom properties; the classes Blender can show or edit (parts, joints,
+skins, attachments, animations, materials and their images) get that form as well. [`docs/mapping.md`](docs/mapping.md)
+is the design, with what survives a trip through Blender and what can't; its
+[Summary](docs/mapping.md#summary) has a row for each kind of instance and says what is built today: the generic
+layer, parts and joints, and `MeshPart` meshes, with `export` and `import` on the command line.
 
 ## Accuracy
 

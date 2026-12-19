@@ -6,6 +6,10 @@ is the poses' hierarchy, and each pose is the bone's motion against its own rest
 is under KeyframeSequence to FBX, and `rbx-fbx to-model`, which builds a Roblox model from an FBX of meshes, is under
 Models.
 
+These rules are the parts that exist of a wider design, any Roblox instance tree to an FBX scene and back, which is
+[`mapping.md`](mapping.md). For an FBX that uses it, it changes some of the rules under Models and adds to Clip
+settings (see its Changes to the rules today).
+
 `tests/fixtures/prime.fbx` is a real input, `tests/fixtures/prime.expected.json` the frames its conversion must play
 (see Fixture). Every number below was checked against them (see Proof).
 
@@ -557,9 +561,9 @@ same bytes), the creator `rbx-fbx` with no version (so that a release changes no
   armature object at its default axes and unit scale, which its importer undoes. It carries the clip's settings as
   custom properties (see Clip settings): `roblox_looped`, `roblox_priority`, `roblox_nlerp`, and `roblox_held` when a
   joint is held.
-- **The bones** are a `LimbNode` model each, its static `Lcl` values its rest: a root's is its joint's frame turned a
-  quarter turn about X, Roblox's Y up to Blender's Z up, and any other's is its parent's joint frame inverted times its
-  own. Every bone of each rig a pose with weight drives is in the FBX, and every bone of the rigs that rig joins on:
+- **The bones** are a `LimbNode` model each, its static `Lcl` values its rest: a root's is its joint's frame turned
+  into Blender's space, half a turn about Y and a quarter turn about X, so that Blender's `(x, y, z)` is Roblox's
+  `(-x, z, y)` as under Units and axes, and any other's is its parent's joint frame inverted times its own. Every bone of each rig a pose with weight drives is in the FBX, and every bone of the rigs that rig joins on:
   Blender's importer connects a bone to its parent where it is the parent's only child and lies along it, and a
   connected bone loses its moves. With only the driven bones and those above them, as the script exported, an
   upper-body clip has `UpperTorso` as `LowerTorso`'s only child, and Blender's round trip of five of the watch clips
@@ -592,7 +596,12 @@ Arrays over 128 bytes are zlib-compressed, as Blender's are.
 - **Against the script's FBX files**, made by Blender: all 52 have the same frame rate, last frame, custom properties
   and animated bones, and every bone's local transform and pose at every frame within 0.00007 degrees and 0.0000014
   studs. Rests differ by up to 0.00051 studs, the R15's rests above. The Rust FBX files also hold the unkeyed bones of
-  the whole rig, 0 to 15 a clip.
+  the whole rig, 0 to 15 a clip. This was measured before `to-fbx` turned its rigs half a turn (see Units and axes):
+  the root bone's rest, `HumanoidRootPart`'s, is in the file's world and now differs from the script's by that turn,
+  and no other bone's rest or curve, nor any pose, changed. That was checked on the game's 53 clips `to-fbx` takes
+  (the four `speed` clips pose bones no rig here has), by comparing the files the two versions write node by node:
+  only `HumanoidRootPart`'s `Lcl Rotation` differs, in each (no clip keys the root), and the 53 files each version
+  writes convert back to byte-identical sequences.
 - **Round trips**: all 52 clips pass both ways, and so does the fixture, at the limits above. The worst is 0.00012
   degrees and 0.0000013 studs (`dash/air`); on the way back the two sequences' poses are within 0.00003 degrees and
   the two FBX files within 0.00012 degrees and 0.0000002 studs.
@@ -649,8 +658,9 @@ The file's world is Y up already: Blender's exporter turns its objects -90 degre
 the file, whose unit is a centimetre times `UnitScaleFactor`. A stud is a Blender unit, a metre, so the file's world in
 studs is its world times `UnitScaleFactor / 100`. Roblox's world is that turned half a turn about Y, so that what faces
 Blender's front view (Blender's -Y, the file's +Z) faces Roblox's front (-Z): Blender's `(x, y, z)` is Roblox's
-`(-x, z, y)`. That is how Roblox's own FBX import places the game's watch and its forms; `to-fbx` leaves out the half
-turn (see Open questions). The skeleton is the same either way, as a pose is a bone's motion against its own rest.
+`(-x, z, y)`. That is how Roblox's own FBX import places the game's watch and its forms, and `to-fbx` turns its rigs
+the same way, so a clip's rig and a model face the same way in Blender. Only a root bone's rest and curves change with
+the turn, as they are in the file's world; a pose is a bone's motion against its own rest, so the clip is the same.
 
 Each object's frame in Roblox's world leaves its scale out: its rotation is its world matrix with its columns made unit
 and square, by Gram-Schmidt. A bone's axes are its own, as Pose has them, so a joint's frame is its bone's rest frame
@@ -714,6 +724,9 @@ when the game clones the model); a property only a `MeshPart` has is every part'
 watch sets `CanCollide`, `CanQuery`, `CanTouch`, `Massless`, `CastShadow` and `Material` once on its armature, and
 `Material = "Neon"` on each glow. A `Color` set so is taken as it is, over the material's.
 
+[`mapping.md`](mapping.md) changes these rules for an FBX whose nodes have `roblox_class` (Changes to the rules today,
+there).
+
 Every other custom property is an attribute. A bone with no `Motor6D`, or an empty with no part, has its properties left
 out with a warning. Blender writes a bone's pose-bone properties on its model, and those are read; its edit-bone
 properties are on its `NodeAttribute`, and aren't.
@@ -755,6 +768,55 @@ posed bone back at its rest. `unrigged.fbx` is three loose meshes. Three of the 
 and 5 meshes) convert with every part's centre and size within 0.00001 studs of the game's own measurements of them, and
 the game's `watch.fbx`, its meshes without the armature, gives the twelve parts of `watch.rbxm` at their sizes and
 places, to the 0.0001 studs that file is rounded to.
+
+### Comparing models
+
+`rbx-fbx compare <expected> <built>`, and `compare_model_files` and `compare_models` in the library, say whether a model
+rbx-fbx built is the one it replaces: Roblox's own import of the same FBX, or a model made by hand. The two are `.rbxm`
+or `.rbxmx` files of one model each, or trees `compare_models` is given the root of. The command prints what differs,
+the instance and the property with both values, and exits with 1 if anything does; the library returns the list, with
+how many instances and values it compared and the furthest any value that matched was off, which shows how much of its
+tolerance a passing build used (a value that differs is listed, not counted there).
+
+**Pairing.** An instance is its names from the model down, `WristDevice.WristDial` (the model itself is `model`), and
+two models hold the same instances where their paths are the same. Of instances that share a path, the first is that
+path and the next are `path#2`, `path#3`, in the order they are children. An instance in one model only is reported as
+missing or extra, and one of another class as a difference of its class, and its properties aren't compared.
+
+**What is compared.** For each pair, every property its class serializes in `rbx_reflection`'s database (the value in
+the file, or else the class's default, so a file that leaves out a default equals one that writes it), the instance's
+attributes one by one as `Attributes.<name>`, and its tags as a set. A `Ref` is the path of the instance it points at, so
+`PrimaryPart`, `Part0` and `Part1` match when they join the same parts. `WorldPivotData` is compared: rbx-fbx writes the
+model's pivot at its origin, as Roblox's import does. A model's `Name` is a property too, and rbx-fbx names
+a model after its file, so a built model is named as the one it replaces.
+
+**Tolerances.** A position or a vector (a `CFrame`'s position, a `Size`) is the same within `POSITION_TOLERANCE`, 0.001
+studs apart. An orientation is the same within `ANGLE_TOLERANCE`, 0.1 degrees of turn between the two, measured by the
+turn's sine and its cosine both, as a stored rotation is a little off square, and its cosine alone, near 1 for a small
+turn, reads that as a turn of its own. Any other float, and each channel of a colour from 0 to 1 (a `Color3uint8` is
+its byte over 255, so one compares with a `Color3`), is the same within `VALUE_TOLERANCE`, 0.000001, so a colour of 0.5 in memory doesn't
+match a file's byte 128, which is 0.50196: compare the model as written. Everything else is exact.
+
+**Left out.** `SKIPPED` and `SKIPPED_PREFIXES` list each with why; the command prints them. The meshes' shapes aren't
+compared either, only the properties above.
+
+| Property | Why it is left out |
+|---|---|
+| `MeshId`, `MeshContent` | the id names where the mesh lives, an upload's `rbxassetid` or a local `rbxasset` path, so it never matches between two models; the caller gives each part its own (see MeshIds) |
+| `InitialSize` | the size of the mesh `MeshId` names, which Roblox's upload set; the caller sets it from that model (`set_initial_size`) |
+| `PhysicalConfigData`, `PhysicsData`, `InertiaMigrated`, `Unscaled*` | physics data and its migration flag, which Roblox makes from the mesh it uploads |
+| `UniqueId`, `HistoryId` | each instance's own id, never the same in two files |
+| `SerializedOverrides` | Studio's record of an instance's overrides, an empty one on every instance it saves, which a built model has none of; the database `rbx_reflection_database` 3.0.1 declares it, 3.0.0 doesn't |
+
+`WorldPivotData` was on this list while rbx-fbx wrote no pivot; it is compared now. Roblox's import writes the other
+properties of a mesh upload, such as `AeroMeshData`, `VertexCount` and `SlimHash`, at their class's default (checked on
+the game's badge model), so they compare equal and need no entry. A property rbx-fbx will one day write from its own
+data moves off this list the way the pivot did.
+
+The tests use it where a model should match: the model written and read back in each format, with and without the
+mesh ids and initial sizes a caller sets, and the posed watch against the watch at rest, which differs at the one
+joint and the three parts it moves. `RBX_FBX_REPLACED` set to an FBX makes an ignored test compare its model with the
+`.rbxm` beside it.
 
 ## Parity
 
@@ -1110,11 +1172,6 @@ Both clips have `Loop` false and `Priority` `Action3`.
 - **PreRotation, PostRotation, pivots, offsets, scale, cubic curves, rotation orders other than XYZ.** Written from the
   FBX documentation and Blender's importer, but nothing in the fixture uses them: Blender's exporter writes none. Test
   them on an FBX from Maya or MotionBuilder before trusting them.
-- **The half turn between `to-fbx` and `to-model`.** `to-model` turns the file's world half a turn about Y into
-  Roblox's, as Roblox's import places the game's watch and forms, and `to-fbx` writes Roblox's world as the file's
-  without it. A rig exported by `to-fbx` and built again by `to-model` comes back turned half a turn, with its joints'
-  `C0` and `C1` turned with it; its animations are the same. Whether `to-fbx` should turn its rigs to match isn't
-  decided.
 - **A model's meshes uploaded by Roblox.** `to-model`'s parts are turned as their Blender objects are, with each mesh
   in its part's axes. Whether a mesh Roblox makes from an upload of a turned object is in the object's axes or the
   world's isn't measured: the game's watch and forms turn none of theirs. Where it is in the world's, an uploaded mesh

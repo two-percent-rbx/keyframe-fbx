@@ -18,6 +18,7 @@ const MAX_FPS: f64 = 1000.0;
 /// as the bones do, and are built and written by going down them.
 pub const MAX_DEPTH: usize = 256;
 
+#[derive(Clone)]
 pub struct Scene {
     pub fps: f64,
     /// Depth first, roots and each bone's children sorted by name.
@@ -31,6 +32,7 @@ pub struct Scene {
     pub is_nlerp: Option<bool>,
 }
 
+#[derive(Clone)]
 pub struct Bone {
     pub name: String,
     pub parent: Option<usize>,
@@ -44,16 +46,19 @@ pub struct Bone {
 
 /// One `Lcl` property: its static value, which is the rest, and on each axis
 /// either a curve or the value the axis holds without one.
+#[derive(Clone)]
 pub struct Channel {
     pub value: Vec3,
     pub axes: [Axis; 3],
 }
 
+#[derive(Clone)]
 pub enum Axis {
     Curve(Curve),
     Held(f64),
 }
 
+#[derive(Clone)]
 pub struct Curve {
     pub times: Vec<i64>,
     pub values: Vec<f32>,
@@ -329,6 +334,18 @@ fn read_held(property: &Property, bones: &[Bone]) -> anyhow::Result<Vec<usize>> 
 }
 
 pub fn read(nodes: &[Node]) -> anyhow::Result<Scene> {
+    read_filtered(nodes, None)
+}
+
+/// One take of a file of several: the curves of its layers, on the bones
+/// under its armature.
+pub struct Take<'a> {
+    pub layers: &'a [i64],
+    pub armature: i64,
+}
+
+/// The file as [`read`] reads it, or only the take `take`.
+pub fn read_filtered(nodes: &[Node], take: Option<&Take>) -> anyhow::Result<Scene> {
     let fps = frame_rate(nodes)?;
 
     let objects = nodes
@@ -388,6 +405,20 @@ pub fn read(nodes: &[Node]) -> anyhow::Result<Scene> {
     let mut axis_curves = BTreeMap::new();
 
     let connections = nodes.iter().find(|node| node.name == "Connections");
+    // The curve nodes of the take's layers.
+    let in_take: Option<std::collections::BTreeSet<i64>> = take.map(|take| {
+        connections
+            .iter()
+            .flat_map(|node| node.children_named("C"))
+            .filter_map(|connection| {
+                let kind = connection.props.first().and_then(Property::as_bytes)?;
+                let child = connection.props.get(1).and_then(Property::as_i64)?;
+                let parent = connection.props.get(2).and_then(Property::as_i64)?;
+                (kind == b"OO" && curve_nodes.contains_key(&child) && take.layers.contains(&parent))
+                    .then_some(child)
+            })
+            .collect()
+    });
     for connection in connections.iter().flat_map(|node| node.children_named("C")) {
         let kind = connection.props.first().and_then(Property::as_bytes);
         let child = connection.props.get(1).and_then(Property::as_i64);
@@ -396,6 +427,12 @@ pub fn read(nodes: &[Node]) -> anyhow::Result<Scene> {
         let (Some(kind), Some(child), Some(parent)) = (kind, child, parent) else {
             continue;
         };
+        if let Some(in_take) = &in_take
+            && curve_nodes.contains_key(&child)
+            && !in_take.contains(&child)
+        {
+            continue;
+        }
 
         match (kind, property) {
             (b"OO", _)
@@ -426,6 +463,29 @@ pub fn read(nodes: &[Node]) -> anyhow::Result<Scene> {
                 axis_curves.insert((parent, axis), child);
             }
             _ => {}
+        }
+    }
+
+    // Of a take, only the bones under its armature.
+    if let Some(take) = take {
+        let ids: Vec<i64> = models.keys().copied().collect();
+        for id in ids {
+            let mut at = model_parents.get(&id).copied();
+            let mut is_under = false;
+            let mut depth = 0;
+            while let Some(parent) = at
+                && depth <= models.len()
+            {
+                if parent == take.armature {
+                    is_under = true;
+                    break;
+                }
+                at = model_parents.get(&parent).copied();
+                depth += 1;
+            }
+            if !is_under {
+                models.get_mut(&id).unwrap().is_bone = false;
+            }
         }
     }
 
@@ -589,7 +649,10 @@ pub enum Kind {
 }
 
 /// A `Model` of the file, for a model's instances.
+#[derive(Clone)]
 pub struct Object<'a> {
+    /// Its id in the file; 0 for a node the reader made.
+    pub id: i64,
     pub name: String,
     pub kind: Kind,
     /// The object it hangs from, by index.
@@ -597,6 +660,8 @@ pub struct Object<'a> {
     /// Its transform in its parent's space: `Lcl Translation`, then its
     /// rotation as under Pose, then `Lcl Scaling`.
     pub local: math::Affine,
+    /// `Lcl Scaling`.
+    pub scaling: Vec3,
     /// The custom properties, `Properties70` entries flagged `U`, in order.
     pub properties: Vec<UserProperty<'a>>,
     /// A mesh's `Geometry`.
@@ -605,11 +670,71 @@ pub struct Object<'a> {
     pub colour: Option<Vec3>,
     /// Whether a `Skin` deformer bends its mesh.
     pub is_skinned: bool,
+    /// The clusters of the `Skin` deformers on its mesh, in the order the
+    /// file connects them.
+    pub clusters: Vec<Cluster>,
     /// Its world transform in a `BindPose`, which is its rest where its
     /// `Lcl` values are a pose.
     pub bind: Option<math::Affine>,
+    /// The materials in its slots, by index into `Objects::materials`, in
+    /// the order the file connects them.
+    pub materials: Vec<usize>,
+    /// The `Light` or `Camera` its `NodeAttribute` is.
+    pub attribute: Option<Attribute>,
 }
 
+/// A `NodeAttribute` of class `Light` or `Camera`: its properties that hold
+/// numbers, by name, each with its values.
+#[derive(Debug, Clone)]
+pub struct Attribute {
+    pub class: String,
+    pub numbers: BTreeMap<String, Vec<f64>>,
+}
+
+impl Attribute {
+    /// A property's first number.
+    pub fn number(&self, name: &str) -> Option<f64> {
+        self.numbers.get(name)?.first().copied()
+    }
+}
+
+/// A `Cluster` of a mesh's skin: the bone it is on, the points of the mesh
+/// it moves and by how much, and the bone's world transform at bind.
+#[derive(Debug, Clone)]
+pub struct Cluster {
+    /// The bone, by its index among the objects.
+    pub bone: usize,
+    /// Each point, by its place in the geometry's `Vertices`, and its weight.
+    pub weights: Vec<(usize, f64)>,
+    /// `TransformLink`.
+    pub link: Option<math::Affine>,
+}
+
+/// A `Material` of the file, with the images on its channels.
+pub struct Material<'a> {
+    pub name: String,
+    /// The custom properties, as an object's.
+    pub properties: Vec<UserProperty<'a>>,
+    /// `DiffuseColor`, linear.
+    pub colour: Option<Vec3>,
+    /// `TransparencyFactor`.
+    pub transparency: Option<f64>,
+    /// Each channel an image is on (`DiffuseColor`, `NormalMap`) and the
+    /// image, in the order the file connects them.
+    pub images: Vec<(String, Image<'a>)>,
+}
+
+/// An image of the file: the file name of its `Video`'s `RelativeFilename`,
+/// and its bytes where the file holds them. Its `FileName` and `Path`, which
+/// hold the folder of whoever wrote it, are never read, and of
+/// `RelativeFilename`, which Blender can write absolute, only the last part.
+#[derive(Debug, Clone)]
+pub struct Image<'a> {
+    pub file: String,
+    pub content: Option<&'a [u8]>,
+}
+
+#[derive(Clone)]
 pub struct UserProperty<'a> {
     pub name: String,
     /// The FBX type, such as `double`, `int`, `KString` or `Vector`.
@@ -617,9 +742,20 @@ pub struct UserProperty<'a> {
     pub values: &'a [Property],
 }
 
+/// The last part of a path an FBX names, `/` or `\\` between its parts, so
+/// that no folder of whoever wrote it is kept.
+pub fn file_name(path: &str) -> String {
+    path.rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}
+
 pub struct Objects<'a> {
     /// In the order the file lists them.
     pub objects: Vec<Object<'a>>,
+    /// The materials, in the order the file lists them.
+    pub materials: Vec<Material<'a>>,
     /// `UnitScaleFactor`: how many centimetres a unit of the file is.
     pub unit_scale: f64,
 }
@@ -664,6 +800,12 @@ impl Objects<'_> {
                 .collect(),
             rest,
         })
+    }
+
+    /// Each object's transform in the file's world space as its `Lcl` values
+    /// and its parents' put it, whatever its `BindPose`.
+    pub fn placed(&self) -> anyhow::Result<Vec<math::Affine>> {
+        self.compose(false)
     }
 
     fn compose(&self, use_bind: bool) -> anyhow::Result<Vec<math::Affine>> {
@@ -713,6 +855,28 @@ const IGNORED_TRANSFORMS: &[&str] = &[
     "GeometricTranslation",
     "GeometricRotation",
 ];
+
+/// The properties of a `Properties70` that hold numbers, by name.
+fn numbers_of(node: &Node) -> BTreeMap<String, Vec<f64>> {
+    let mut numbers = BTreeMap::new();
+    let Some(list) = node.child("Properties70") else {
+        return numbers;
+    };
+    for p in list.children_named("P") {
+        let Some(name) = p.props.first().and_then(Property::as_bytes) else {
+            continue;
+        };
+        let values: Vec<f64> = p
+            .props
+            .get(4..)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(Property::as_f64)
+            .collect();
+        numbers.insert(String::from_utf8_lossy(name).into_owned(), values);
+    }
+    numbers
+}
 
 /// A `Properties70` node's custom properties: the `P` children flagged `U`.
 fn user_properties(node: &Node) -> Vec<UserProperty<'_>> {
@@ -768,12 +932,21 @@ fn local_transform(model: &Model) -> anyhow::Result<math::Affine> {
     } else {
         rotation
     };
-    let scaling = model.vector("Lcl Scaling", [1.0; 3])?;
-    let linear = [0, 1, 2].map(|row| [0, 1, 2].map(|col| rotation[row][col] * scaling[col]));
-    Ok(math::Affine {
-        linear,
-        translation: model.vector("Lcl Translation", [0.0; 3])?,
-    })
+    Ok(local_affine(
+        &rotation,
+        &model.vector("Lcl Scaling", [1.0; 3])?,
+        model.vector("Lcl Translation", [0.0; 3])?,
+    ))
+}
+
+/// The transform of an object with the rotation `rotation`, its `Lcl
+/// Rotation` with any pre- and post-rotation, the `Lcl Scaling` `scaling`
+/// and the `Lcl Translation` `translation`.
+pub fn local_affine(rotation: &Mat3, scaling: &Vec3, translation: Vec3) -> math::Affine {
+    math::Affine {
+        linear: [0, 1, 2].map(|row| [0, 1, 2].map(|col| rotation[row][col] * scaling[col])),
+        translation,
+    }
 }
 
 /// Reads every `Model` in the file, with how they hang from each other, their
@@ -802,10 +975,24 @@ pub fn read_objects(nodes: &[Node]) -> anyhow::Result<Objects<'_>> {
     let mut models = Vec::new();
     let mut geometries = BTreeMap::new();
     let mut materials = BTreeMap::new();
+    let mut material_nodes = Vec::new();
+    let mut material_index = BTreeMap::new();
+    let mut textures = BTreeMap::new();
+    let mut videos = BTreeMap::new();
     let mut skins = std::collections::BTreeSet::new();
+    let mut cluster_nodes: BTreeMap<i64, &Node> = BTreeMap::new();
     let mut binds = BTreeMap::new();
+    let mut attributes: BTreeMap<i64, Attribute> = BTreeMap::new();
     for node in &objects.children {
         match node.name.as_str() {
+            "NodeAttribute" => {
+                let class = node.props.get(2).and_then(Property::as_bytes);
+                if let Some(class @ (b"Light" | b"Camera")) = class {
+                    let class = String::from_utf8_lossy(class).into_owned();
+                    let numbers = numbers_of(node);
+                    attributes.insert(object_id(node)?, Attribute { class, numbers });
+                }
+            }
             "Model" => {
                 let id = object_id(node)?;
                 let name = node
@@ -837,6 +1024,9 @@ pub fn read_objects(nodes: &[Node]) -> anyhow::Result<Objects<'_>> {
             "Deformer" if node.props.get(2).and_then(Property::as_bytes) == Some(b"Skin") => {
                 skins.insert(object_id(node)?);
             }
+            "Deformer" if node.props.get(2).and_then(Property::as_bytes) == Some(b"Cluster") => {
+                cluster_nodes.insert(object_id(node)?, node);
+            }
             "Pose" if node.props.get(2).and_then(Property::as_bytes) == Some(b"BindPose") => {
                 for pose_node in node.children_named("PoseNode") {
                     let id = pose_node
@@ -860,14 +1050,39 @@ pub fn read_objects(nodes: &[Node]) -> anyhow::Result<Objects<'_>> {
                 }
             }
             "Material" => {
-                let colour = properties70(node)
+                let props = properties70(node);
+                let colour = props
                     .get(b"DiffuseColor".as_slice())
                     .and_then(|values| {
                         let [r, g, b] = [0, 1, 2].map(|axis| values.get(axis)?.as_f64());
                         Some([r?, g?, b?])
                     })
                     .filter(|colour| colour.iter().all(|value| value.is_finite()));
+                let transparency = props
+                    .get(b"TransparencyFactor".as_slice())
+                    .and_then(|values| values.first()?.as_f64())
+                    .filter(|value| value.is_finite());
+                let name = node
+                    .props
+                    .get(1)
+                    .and_then(Property::as_bytes)
+                    .unwrap_or_default();
+                let name = name.split(|&byte| byte == 0).next().unwrap_or_default();
                 materials.insert(object_id(node)?, colour);
+                material_index.insert(object_id(node)?, material_nodes.len());
+                material_nodes.push(Material {
+                    name: String::from_utf8_lossy(name).into_owned(),
+                    properties: user_properties(node),
+                    colour,
+                    transparency,
+                    images: Vec::new(),
+                });
+            }
+            "Texture" => {
+                textures.insert(object_id(node)?, node);
+            }
+            "Video" => {
+                videos.insert(object_id(node)?, node);
             }
             _ => {}
         }
@@ -877,18 +1092,56 @@ pub fn read_objects(nodes: &[Node]) -> anyhow::Result<Objects<'_>> {
     let mut model_geometry = vec![None; models.len()];
     let mut model_colour = vec![None; models.len()];
     let mut skinned = std::collections::BTreeSet::new();
+    let mut skin_geometry: BTreeMap<i64, i64> = BTreeMap::new();
+    let mut cluster_skin: BTreeMap<i64, i64> = BTreeMap::new();
+    let mut cluster_bone: BTreeMap<i64, usize> = BTreeMap::new();
+    let mut cluster_order: Vec<i64> = Vec::new();
+    let mut model_materials = vec![Vec::new(); models.len()];
+    let mut model_attribute: Vec<Option<Attribute>> = vec![None; models.len()];
+    let mut texture_video: BTreeMap<i64, i64> = BTreeMap::new();
+    let mut material_textures: Vec<(usize, String, i64)> = Vec::new();
     let connections = nodes.iter().find(|node| node.name == "Connections");
     for connection in connections.iter().flat_map(|node| node.children_named("C")) {
-        if connection.props.first().and_then(Property::as_bytes) != Some(b"OO") {
-            continue;
-        }
+        let kind = connection.props.first().and_then(Property::as_bytes);
         let child = connection.props.get(1).and_then(Property::as_i64);
         let parent = connection.props.get(2).and_then(Property::as_i64);
         let (Some(child), Some(parent)) = (child, parent) else {
             continue;
         };
+        if kind == Some(b"OP") {
+            if textures.contains_key(&child)
+                && let Some(&material) = material_index.get(&parent)
+                && let Some(channel) = connection.props.get(3).and_then(Property::as_bytes)
+            {
+                material_textures.push((
+                    material,
+                    String::from_utf8_lossy(channel).into_owned(),
+                    child,
+                ));
+            }
+            continue;
+        }
+        if kind != Some(b"OO") {
+            continue;
+        }
+        if videos.contains_key(&child) && textures.contains_key(&parent) {
+            texture_video.entry(parent).or_insert(child);
+            continue;
+        }
         if skins.contains(&child) && geometries.contains_key(&parent) {
             skinned.insert(parent);
+            skin_geometry.entry(child).or_insert(parent);
+            continue;
+        }
+        if cluster_nodes.contains_key(&child) && skins.contains(&parent) {
+            cluster_skin.entry(child).or_insert(parent);
+            cluster_order.push(child);
+            continue;
+        }
+        if let Some(&bone) = index_of.get(&child)
+            && cluster_nodes.contains_key(&parent)
+        {
+            cluster_bone.entry(parent).or_insert(bone);
             continue;
         }
         let Some(&model) = index_of.get(&parent) else {
@@ -896,11 +1149,79 @@ pub fn read_objects(nodes: &[Node]) -> anyhow::Result<Objects<'_>> {
         };
         if let Some(&index) = index_of.get(&child) {
             parents[index] = Some(model);
+        } else if let Some(attribute) = attributes.get(&child) {
+            model_attribute[model].get_or_insert_with(|| attribute.clone());
         } else if let Some(geometry) = geometries.get(&child) {
             model_geometry[model].get_or_insert((child, *geometry));
         } else if let Some(colour) = materials.get(&child) {
             model_colour[model].get_or_insert(*colour);
+            if !model_materials[model].contains(&material_index[&child]) {
+                model_materials[model].push(material_index[&child]);
+            }
         }
+    }
+
+    // Each image's bytes: its Video's, or another Video's of the same file,
+    // as Blender writes one image on two channels as two Videos and embeds
+    // the file once.
+    let text = |node: &Node, name: &str| {
+        node.child(name)
+            .and_then(|child| child.props.first())
+            .and_then(Property::as_bytes)
+            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+            .unwrap_or_default()
+    };
+    fn content(node: &Node) -> Option<&[u8]> {
+        node.child("Content")
+            .and_then(|child| child.props.first())
+            .and_then(Property::as_bytes)
+            .filter(|bytes| !bytes.is_empty())
+    }
+    let mut embedded: BTreeMap<String, &[u8]> = BTreeMap::new();
+    for video in videos.values() {
+        if let Some(bytes) = content(video) {
+            embedded
+                .entry(text(video, "RelativeFilename"))
+                .or_insert(bytes);
+        }
+    }
+    for (material, channel, texture) in material_textures {
+        let image = match texture_video
+            .get(&texture)
+            .and_then(|video| videos.get(video))
+        {
+            Some(video) => {
+                let relative = text(video, "RelativeFilename");
+                Image {
+                    content: content(video).or_else(|| embedded.get(&relative).copied()),
+                    file: file_name(&relative),
+                }
+            }
+            None => {
+                let relative = text(textures[&texture], "RelativeFilename");
+                Image {
+                    content: embedded.get(&relative).copied(),
+                    file: file_name(&relative),
+                }
+            }
+        };
+        material_nodes[material].images.push((channel, image));
+    }
+
+    // Each geometry's clusters, through its skins.
+    let mut geometry_clusters: BTreeMap<i64, Vec<Cluster>> = BTreeMap::new();
+    for &cluster in &cluster_order {
+        let (Some(&skin), Some(&bone)) = (cluster_skin.get(&cluster), cluster_bone.get(&cluster))
+        else {
+            continue;
+        };
+        let Some(&geometry) = skin_geometry.get(&skin) else {
+            continue;
+        };
+        geometry_clusters
+            .entry(geometry)
+            .or_default()
+            .push(read_cluster(cluster_nodes[&cluster], bone)?);
     }
 
     let objects = models
@@ -911,7 +1232,9 @@ pub fn read_objects(nodes: &[Node]) -> anyhow::Result<Objects<'_>> {
             if !local.linear.iter().flatten().all(|value| value.is_finite()) {
                 bail!("{}'s transform is not finite", model.name);
             }
+            let scaling = model.vector("Lcl Scaling", [1.0; 3])?;
             Ok(Object {
+                id: object_id(node)?,
                 kind: if kind == Kind::Mesh && model_geometry[index].is_none() {
                     Kind::Other
                 } else {
@@ -920,17 +1243,76 @@ pub fn read_objects(nodes: &[Node]) -> anyhow::Result<Objects<'_>> {
                 name: model.name,
                 parent: parents[index],
                 local,
+                scaling,
                 properties: user_properties(node),
                 geometry: model_geometry[index].map(|(_, geometry)| geometry),
                 colour: model_colour[index].flatten(),
                 is_skinned: model_geometry[index].is_some_and(|(id, _)| skinned.contains(&id)),
+                clusters: model_geometry[index]
+                    .and_then(|(id, _)| geometry_clusters.get(&id))
+                    .cloned()
+                    .unwrap_or_default(),
                 bind: binds.get(&object_id(node)?).copied(),
+                materials: std::mem::take(&mut model_materials[index]),
+                attribute: model_attribute[index].take(),
             })
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
 
     Ok(Objects {
         objects,
+        materials: material_nodes,
         unit_scale,
+    })
+}
+
+/// A 4x4 matrix of an FBX array, by columns with the move in the last.
+fn affine_of(values: &[f64]) -> Option<math::Affine> {
+    if values.len() != 16 || !values.iter().all(|value| value.is_finite()) {
+        return None;
+    }
+    Some(math::Affine {
+        linear: [0, 1, 2].map(|row| [0, 1, 2].map(|col| values[col * 4 + row])),
+        translation: [0, 1, 2].map(|row| values[12 + row]),
+    })
+}
+
+/// A `Cluster`'s points, weights and `TransformLink`, on the bone `bone`.
+fn read_cluster(node: &Node, bone: usize) -> anyhow::Result<Cluster> {
+    let indexes: Vec<i64> = match node.child("Indexes").and_then(|child| child.props.first()) {
+        Some(Property::I32Array(values)) => values.iter().map(|&value| i64::from(value)).collect(),
+        Some(Property::I64Array(values)) => values.clone(),
+        None => Vec::new(),
+        Some(_) => bail!("A Cluster's Indexes aren't integers"),
+    };
+    let weights: Vec<f64> = match node.child("Weights").and_then(|child| child.props.first()) {
+        Some(Property::F64Array(values)) => values.clone(),
+        Some(Property::F32Array(values)) => values.iter().map(|&value| f64::from(value)).collect(),
+        None => Vec::new(),
+        Some(_) => bail!("A Cluster's Weights aren't numbers"),
+    };
+    if indexes.len() != weights.len() {
+        bail!(
+            "A Cluster has {} Indexes and {} Weights",
+            indexes.len(),
+            weights.len()
+        );
+    }
+    let link = match node
+        .child("TransformLink")
+        .and_then(|child| child.props.first())
+    {
+        Some(Property::F64Array(values)) => affine_of(values),
+        _ => None,
+    };
+    Ok(Cluster {
+        bone,
+        weights: indexes
+            .into_iter()
+            .zip(weights)
+            .filter(|(_, weight)| weight.is_finite())
+            .filter_map(|(index, weight)| Some((usize::try_from(index).ok()?, weight)))
+            .collect(),
+        link,
     })
 }

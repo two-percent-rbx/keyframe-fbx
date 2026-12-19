@@ -5,7 +5,7 @@ can be agreed before the work is done.
 
 ## Building
 
-You need Rust 1.88 or newer.
+You need Rust 1.94 or newer.
 
 ```sh
 cargo build --release

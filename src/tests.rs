@@ -2295,6 +2295,47 @@ fn custom_rate_fbx(fps: f64) -> Vec<Node> {
     nodes
 }
 
+/// `settings_fbx`'s nodes at `TimeMode` `mode`, with a `CustomFrameRate`
+/// of `custom`.
+fn time_mode_fbx(mode: i32, custom: f64) -> Vec<Node> {
+    let mut nodes = custom_rate_fbx(custom);
+    nodes[0].children[0].children[0].props[4] = Property::I32(mode);
+    nodes
+}
+
+#[test]
+fn each_standard_rate_is_written_as_its_own_time_mode_and_read_back() {
+    for (rate, mode) in [
+        (120, 1),
+        (100, 2),
+        (60, 3),
+        (50, 4),
+        (48, 5),
+        (30, 6),
+        (25, 10),
+        (24, 11),
+        (96, 15),
+        (72, 16),
+    ] {
+        assert_eq!(super::export::time_mode(rate), (mode, f64::from(rate)));
+        // Read by its mode, not its CustomFrameRate.
+        assert_eq!(
+            scene::read(&time_mode_fbx(mode, 1.0)).unwrap().fps,
+            f64::from(rate),
+            "{rate}"
+        );
+    }
+    // Any other rate is custom.
+    for rate in [300, 600, 40, 1] {
+        let (mode, custom) = super::export::time_mode(rate);
+        assert_eq!((mode, custom), (14, f64::from(rate)));
+        assert_eq!(
+            scene::read(&time_mode_fbx(mode, custom)).unwrap().fps,
+            custom
+        );
+    }
+}
+
 #[test]
 fn reads_a_custom_frame_rate() {
     assert_eq!(scene::read(&custom_rate_fbx(300.0)).unwrap().fps, 300.0);

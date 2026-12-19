@@ -55,23 +55,51 @@ use rbx_dom_weak::{
 };
 use std::fmt;
 
+mod cages;
+mod cards;
+mod compare;
+mod curves;
+mod encoding;
 mod export;
+mod face_rig;
+mod facs;
 mod fit;
+mod generic;
 mod geometry;
+mod lights;
+mod looks;
 mod math;
 mod mesh;
+mod mesh_file;
 mod model;
+mod names;
+mod native;
 mod reader;
 mod rig;
 mod scene;
+mod schema;
 mod sequence;
+mod shapes;
+mod skins;
+mod takes;
 mod to_model;
+mod tree;
+mod unions;
 mod writer;
 
+pub use compare::{
+    ANGLE_TOLERANCE, Comparison, Difference, Furthest, POSITION_TOLERANCE, SKIPPED,
+    SKIPPED_PREFIXES, VALUE_TOLERANCE, compare_model_files, compare_models,
+};
 use fit::{Blend, Easing, Easings, Samples};
 use math::{Mat3, Vec3};
 use scene::{Interpolation, Scene, TICKS_PER_SECOND};
 use std::collections::{BTreeMap, BTreeSet};
+pub use tree::{
+    AssetKey, AssetKind, AssetRequest, Assets, ExportOptions, MeshNode, Tree, TreeFile,
+    UnresolvedRef, assets_needed, check_image, check_mesh, fbx_files_needed, fbx_mesh_nodes,
+    fbx_to_tree, read_model_file, tree_to_fbx, tree_to_fbx_with,
+};
 
 /// The longest clip converted, an hour.
 const MAX_SECONDS: f64 = 3600.0;
@@ -154,6 +182,33 @@ struct Clip {
     keys: Vec<Vec<(usize, Pose, Easing)>>,
     /// The blend of the path the keys are for, which they are written for.
     blend: Blend,
+    /// Each face control's keys, as `NumberPose`s in a `FaceControls` Folder
+    /// under its bone's pose.
+    faces: Vec<FaceKeys>,
+}
+
+/// A face control's keys in a clip: the keyframe, the value and its easing.
+struct FaceKeys {
+    /// The bone whose pose holds it.
+    head: usize,
+    name: String,
+    keys: Vec<(usize, f64, Easing)>,
+}
+
+/// A face control of a take, read off its control bone: the bone whose pose
+/// holds it, its name, and its value at each sample.
+struct FaceChannel {
+    head: usize,
+    name: String,
+    values: Vec<f64>,
+}
+
+/// What a take's face control bones give its clip: the face controls, and
+/// the bones that stand for them, which are no poses.
+#[derive(Default)]
+struct Faces {
+    channels: Vec<FaceChannel>,
+    bones: Vec<usize>,
 }
 
 /// Why an FBX could not be converted. `{}` shows the outermost message, which
@@ -356,11 +411,9 @@ impl Model {
     /// The model as a binary `.rbxm`. The same model always gives the same
     /// bytes.
     pub fn to_rbxm(&self) -> Result<Vec<u8>, Error> {
-        let mut bytes = Vec::new();
-        rbx_binary::to_writer(&mut bytes, &self.dom, &[self.root])
+        model::write_binary(&self.dom, &[self.root])
             .context("Failed to write the model")
-            .map_err(Error)?;
-        Ok(bytes)
+            .map_err(Error)
     }
 }
 
@@ -386,12 +439,9 @@ pub fn fbx_to_model(data: &[u8], name: &str) -> Result<Model, Error> {
 }
 
 fn rbxm_to_xml(rbxm: &[u8]) -> anyhow::Result<Vec<u8>> {
-    let dom =
-        rbx_binary::from_reader(rbxm).context("Failed to read the converted KeyframeSequence")?;
-    let mut xml = Vec::new();
-    rbx_xml::to_writer_default(&mut xml, &dom, dom.root().children())
-        .context("Failed to write the KeyframeSequence as XML")?;
-    Ok(xml)
+    let dom = model::read(rbxm).context("Failed to read the converted KeyframeSequence")?;
+    model::write_xml(&dom, dom.root().children())
+        .context("Failed to write the KeyframeSequence as XML")
 }
 
 fn read_clip(data: &[u8]) -> anyhow::Result<Clip> {
@@ -400,6 +450,13 @@ fn read_clip(data: &[u8]) -> anyhow::Result<Clip> {
 }
 
 fn clip_from_scene(scene: &Scene) -> anyhow::Result<Clip> {
+    clip_from_scene_with(scene, &Faces::default())
+}
+
+/// The clip of a scene whose bones `faces.bones` stand for the face controls
+/// `faces.channels`, which are fitted with the poses and keyed as
+/// `NumberPose`s.
+fn clip_from_scene_with(scene: &Scene, faces: &Faces) -> anyhow::Result<Clip> {
     let sampler = Sampler::new(scene)?;
     let count = sampler.count;
     let bone_count = scene.bones.len();
@@ -407,14 +464,18 @@ fn clip_from_scene(scene: &Scene) -> anyhow::Result<Clip> {
     // A held bone's curves are ignored: they're float noise under a moving
     // parent.
     let animated: Vec<usize> = (0..bone_count)
-        .filter(|bone| scene.bones[*bone].is_animated() && !scene.held.contains(bone))
+        .filter(|bone| {
+            scene.bones[*bone].is_animated()
+                && !scene.held.contains(bone)
+                && !faces.bones.contains(bone)
+        })
         .collect();
-    let poses = count.saturating_mul(animated.len() + scene.held.len());
+    let poses = count.saturating_mul(animated.len() + scene.held.len() + faces.channels.len());
     if poses > MAX_POSES {
         bail!(
             "FBX's animation is {count} frames of {} bones, {poses} poses, and at most {MAX_POSES} \
              are converted; shorten it or lower its frame rate",
-            animated.len() + scene.held.len()
+            animated.len() + scene.held.len() + faces.channels.len()
         );
     }
     // So are the curves of a bone they leave at its rest, which is then
@@ -427,7 +488,20 @@ fn clip_from_scene(scene: &Scene) -> anyhow::Result<Clip> {
         })
         .filter(|(_, samples)| !samples.is_at_rest())
         .unzip();
-    if fitted_bones.is_empty() && scene.held.is_empty() {
+    // A face control is fitted as a translation along X by its value.
+    let (fitted_faces, face_samples): (Vec<&FaceChannel>, Vec<Samples>) = faces
+        .channels
+        .iter()
+        .map(|channel| {
+            let poses = (0..count).map(|sample| Pose {
+                translation: [channel.values.get(sample).copied().unwrap_or(0.0), 0.0, 0.0],
+                rotation: math::IDENTITY,
+            });
+            (channel, Samples::new(poses))
+        })
+        .filter(|(_, samples)| !samples.is_at_rest())
+        .unzip();
+    if fitted_bones.is_empty() && scene.held.is_empty() && fitted_faces.is_empty() {
         bail!(
             "FBX's animation leaves every bone at its rest; name the bones to key there in \
              roblox_held"
@@ -448,6 +522,8 @@ fn clip_from_scene(scene: &Scene) -> anyhow::Result<Clip> {
             Blend::RotationVector
         }
     });
+    let body_count = samples.len();
+    let samples: Vec<Samples> = samples.into_iter().chain(face_samples).collect();
     let fitted = fit::fit(&samples, count, named);
 
     // A held bone is keyed in every keyframe.
@@ -477,7 +553,25 @@ fn clip_from_scene(scene: &Scene) -> anyhow::Result<Clip> {
         translation: [0.0; 3],
         rotation: math::IDENTITY,
     };
-    for (&bone, bone_keys) in fitted_bones.iter().chain(&scene.held).zip(&easings) {
+    let (body_easings, after_body) = easings.split_at(body_count);
+    let (face_easings, held_easings) = after_body.split_at(fitted_faces.len());
+    let faces_keys = fitted_faces
+        .iter()
+        .zip(face_easings)
+        .map(|(channel, face_keys)| FaceKeys {
+            head: channel.head,
+            name: channel.name.clone(),
+            keys: face_keys
+                .iter()
+                .map(|&(sample, easing)| (index_of[&sample], channel.values[sample], easing))
+                .collect(),
+        })
+        .collect();
+    for (&bone, bone_keys) in fitted_bones
+        .iter()
+        .chain(&scene.held)
+        .zip(body_easings.iter().chain(held_easings))
+    {
         keys[bone] = bone_keys
             .iter()
             .map(|&(sample, easing)| {
@@ -513,6 +607,7 @@ fn clip_from_scene(scene: &Scene) -> anyhow::Result<Clip> {
         } else {
             Blend::RotationVector
         },
+        faces: faces_keys,
     })
 }
 
@@ -620,10 +715,38 @@ fn cframe(pose: &Pose, blend: Blend) -> CFrame {
 /// The pose of `bone` and the poses below it in keyframe `keyframe`, or
 /// `None` when none of them is keyed in it.
 fn pose_builder(clip: &Clip, keyframe: usize, bone: usize) -> Option<InstanceBuilder> {
-    let children: Vec<InstanceBuilder> = clip.children[bone]
+    let mut children: Vec<InstanceBuilder> = clip.children[bone]
         .iter()
         .filter_map(|&child| pose_builder(clip, keyframe, child))
         .collect();
+    let numbers: Vec<InstanceBuilder> = clip
+        .faces
+        .iter()
+        .filter(|face| face.head == bone)
+        .filter_map(|face| {
+            let index = face
+                .keys
+                .binary_search_by_key(&keyframe, |key| key.0)
+                .ok()?;
+            let (_, value, easing) = face.keys[index];
+            let (style, direction) = easing.style_and_direction();
+            Some(
+                InstanceBuilder::new("NumberPose")
+                    .with_name(face.name.as_str())
+                    .with_property("Value", value)
+                    .with_property("EasingStyle", Enum::from_u32(style))
+                    .with_property("EasingDirection", Enum::from_u32(direction))
+                    .with_property("Weight", 1.0f32),
+            )
+        })
+        .collect();
+    if !numbers.is_empty() {
+        children.push(
+            InstanceBuilder::new("Folder")
+                .with_name(sequence::FACE_CONTROLS)
+                .with_children(numbers),
+        );
+    }
     let keys = &clip.keys[bone];
     let key = keys
         .binary_search_by_key(&keyframe, |key| key.0)
@@ -668,15 +791,50 @@ fn write_keyframe_sequence(clip: &Clip, name: &str) -> anyhow::Result<Vec<u8>> {
     let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
     let sequence = dom.insert(dom.root_ref(), sequence);
 
-    let mut bytes = Vec::new();
-    rbx_binary::to_writer(&mut bytes, &dom, &[sequence])
-        .context("Failed to write the KeyframeSequence")?;
-    Ok(bytes)
+    model::write_binary(&dom, &[sequence]).context("Failed to write the KeyframeSequence")
 }
 
 #[cfg(test)]
+mod animation_constraints_tests;
+#[cfg(test)]
+mod assets_tests;
+#[cfg(test)]
+mod cages_tests;
+#[cfg(test)]
+mod classes_tests;
+#[cfg(test)]
+mod curve_animation_tests;
+#[cfg(test)]
+mod curves_tests;
+#[cfg(test)]
+mod encoding_tests;
+#[cfg(test)]
+mod face_rig_tests;
+#[cfg(test)]
+mod face_tests;
+#[cfg(test)]
+mod far_tests;
+#[cfg(test)]
+mod generated_tests;
+#[cfg(test)]
+mod lights_tests;
+#[cfg(test)]
+mod looks_tests;
+#[cfg(test)]
+mod mesh_file_tests;
+#[cfg(test)]
 mod model_tests;
+#[cfg(test)]
+mod parts_tests;
+#[cfg(test)]
+mod skins_tests;
+#[cfg(test)]
+mod takes_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod to_fbx_tests;
+#[cfg(test)]
+mod tree_tests;
+#[cfg(test)]
+mod unions_tests;

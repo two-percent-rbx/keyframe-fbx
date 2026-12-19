@@ -1,13 +1,14 @@
 //! Reads the joints of a rigged Roblox model, and joins rigs into the
 //! skeleton an FBX is built on.
 //!
-//! A joint is a Motor6D, an AnimationConstraint or a Bone: the part it moves
-//! hangs from the part it is joined to, at C0 on that part and C1 on its own.
-//! An AnimationConstraint's C0 and C1 are the CFrames of its `Attachment0` and
-//! `Attachment1`, and a Bone's C0 is its CFrame and its C1 none. Parts that a
-//! Weld, a WeldConstraint or a RigidConstraint holds together move as one, so
-//! a welded part is no joint and gets no bone: a joint that hangs from it has
-//! its bone under the bone of the part the welds hold it to.
+//! A joint is a Motor6D (or a Motor), an AnimationConstraint or a Bone: the
+//! part it moves hangs from the part it is joined to, at C0 on that part and
+//! C1 on its own. An AnimationConstraint's C0 and C1 are the CFrames of its
+//! `Attachment0` and `Attachment1`, and a Bone's C0 is its CFrame and its C1
+//! none. Parts that a Weld (or any other legacy joint that holds its parts), a
+//! WeldConstraint or a RigidConstraint holds together move as one, so a welded
+//! part is no joint and gets no bone: a joint that hangs from it has its bone
+//! under the bone of the part the welds hold it to.
 
 use super::{
     math::{Frame, Mat3},
@@ -17,11 +18,13 @@ use anyhow::{Context, bail};
 use rbx_dom_weak::{Instance, WeakDom, types::Ref};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// The turn from Roblox's space, Y up, to Blender's, Z up: a quarter turn
-/// about X. A bone's rest in the armature is its joint's frame turned by it,
-/// as Blender's armature has the R15's bones, so that the FBX imports into
-/// Blender with its armature upright.
-pub const QUARTER_TURN: Mat3 = [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]];
+/// The turn from Roblox's space, Y up, to Blender's, Z up: half a turn about
+/// Y and then a quarter turn about X, so that Blender's `(x, y, z)` is
+/// Roblox's `(-x, z, y)`, as `to-model` and the tree's export have it. A root
+/// bone's rest in the armature is its joint's frame turned by it, so that the
+/// FBX imports into Blender with its armature upright and facing Blender's
+/// front, as a model does (`docs/mapping.md`, Changes to the rules today).
+pub const ROBLOX_TO_BLENDER: Mat3 = [[-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]];
 
 /// `child` hangs from `parent`, by a joint or held to it by a weld.
 #[derive(Clone, Copy)]
@@ -150,9 +153,9 @@ impl<'a> Reader<'a> {
                 model::referent(instance, "Part1"),
             )
         };
-        if model::is_a(instance, "Motor6D") {
+        if model::is_a(instance, "Motor") {
             let (Some(part0), Some(part1)) = parts() else {
-                bail!("The Motor6D {} is missing a part", instance.name);
+                bail!("The {} {} is missing a part", instance.class, instance.name);
             };
             self.join(
                 part1,
@@ -181,10 +184,7 @@ impl<'a> Reader<'a> {
                 model::frame(instance, "CFrame")?,
                 Frame::IDENTITY,
             )?;
-        } else if ["Weld", "ManualWeld", "Snap"]
-            .iter()
-            .any(|class| model::is_a(instance, class))
-        {
+        } else if model::is_a(instance, "JointInstance") {
             if let (Some(part0), Some(part1)) = parts() {
                 self.weld(
                     part0,
@@ -272,7 +272,9 @@ pub fn from_dom(dom: &WeakDom) -> anyhow::Result<Rig> {
         reader.read(top)?;
     }
     if reader.joined.is_empty() {
-        bail!("The model has no Motor6D, AnimationConstraint or Bone: it isn't a rigged model");
+        bail!(
+            "The model has no Motor6D, Motor, AnimationConstraint or Bone: it isn't a rigged model"
+        );
     }
 
     let joined = reader.joined.clone();
@@ -423,13 +425,13 @@ impl Skeleton {
     }
 
     /// A bone's rest against its parent bone, or for a root against the
-    /// armature: its joint's frame turned a quarter about X.
+    /// armature: its joint's frame turned into Blender's space.
     pub fn rest(&self, bone: usize) -> Frame {
         let frame = &self.bones[bone].frame;
         match self.bones[bone].parent {
             Some(parent) => self.bones[parent].frame.inverse().mul(frame),
             None => Frame {
-                rotation: QUARTER_TURN,
+                rotation: ROBLOX_TO_BLENDER,
                 position: [0.0; 3],
             }
             .mul(frame),

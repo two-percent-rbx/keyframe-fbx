@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 
 /// A FBX unit is a centimetre times `UnitScaleFactor`, and a stud is a
 /// Blender unit, a metre.
-const CENTIMETRES_PER_STUD: f64 = 100.0;
+pub(super) const CENTIMETRES_PER_STUD: f64 = 100.0;
 /// The smallest a part may be on each axis, as Roblox clamps it.
 const MIN_SIZE: f64 = 0.001;
 /// The properties the converter sets, which no custom property may.
@@ -47,16 +47,16 @@ const SET_BY_CONVERTER: &[&str] = &[
 const TYPES_PROPERTY: &str = "roblox_types";
 /// The prefixes that name a custom property holding a bool, which Blender
 /// writes as an integer.
-const BOOL_PREFIXES: [&str; 5] = ["is_", "has_", "can_", "should_", "was_"];
+pub(super) const BOOL_PREFIXES: [&str; 5] = ["is_", "has_", "can_", "should_", "was_"];
 /// The suffixes that name a custom property holding a colour.
 const COLOUR_SUFFIXES: [&str; 2] = ["_color", "_colour"];
 /// Custom properties named so are the converter's settings, not attributes.
 const RESERVED_PREFIX: &str = "roblox_";
-const HALF_TURN_Y: Mat3 = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]];
+pub(super) const HALF_TURN_Y: Mat3 = [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]];
 /// Blender's world in Roblox's: Blender's exporter turns it -90 degrees
 /// about X into the file's, and `HALF_TURN_Y` turns that into Roblox's, so
 /// Blender's `(x, y, z)` is Roblox's `(-x, z, y)`.
-const BLENDER_TO_ROBLOX: Mat3 = [[-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]];
+pub(super) const BLENDER_TO_ROBLOX: Mat3 = [[-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]];
 
 pub struct Part {
     pub name: String,
@@ -86,17 +86,20 @@ enum Joint {
 }
 
 /// A mesh's triangles moved into its part's space, and where the part is.
-struct Shape {
-    triangles: Vec<[mesh::Corner; 3]>,
-    frame: Frame,
-    size: Vec3,
+pub(super) struct Shape {
+    pub triangles: Vec<[mesh::Corner; 3]>,
+    /// Each triangle's corners' points, by their place in the geometry's
+    /// `Vertices`.
+    pub points: Vec<[usize; 3]>,
+    pub frame: Frame,
+    pub size: Vec3,
     colour: Option<Vec3>,
 }
 
 /// The file's world in Roblox's: a half turn about Y, so that what faces
 /// Blender's front view (-Y in Blender, +Z in the file) faces Roblox's front
 /// (-Z), as Roblox's own FBX import has it; and its units in studs.
-fn to_roblox(world: &Affine, studs: f64) -> Affine {
+pub(super) fn to_roblox(world: &Affine, studs: f64) -> Affine {
     Affine {
         linear: math::mul(&HALF_TURN_Y, &world.linear).map(|row| row.map(|value| value * studs)),
         translation: math::scale(&math::mul_vec(&HALF_TURN_Y, &world.translation), studs),
@@ -121,7 +124,7 @@ fn frame(object: &Object, world: &Affine) -> anyhow::Result<Frame> {
     })
 }
 
-fn shape(object: &Object, world: &Affine) -> anyhow::Result<Option<Shape>> {
+pub(super) fn shape(object: &Object, world: &Affine) -> anyhow::Result<Option<Shape>> {
     let node = object.geometry.context("A mesh has no geometry")?;
     let geometry = geometry::read(node)?;
     if geometry.triangles.is_empty() {
@@ -155,6 +158,17 @@ fn shape(object: &Object, world: &Affine) -> anyhow::Result<Option<Shape>> {
             corners
         })
         .collect();
+    let points = geometry
+        .triangles
+        .iter()
+        .map(|triangle| {
+            let mut points = triangle.map(|corner| corner.vertex);
+            if is_mirrored {
+                points.swap(1, 2);
+            }
+            points
+        })
+        .collect();
 
     let mut low = [f64::INFINITY; 3];
     let mut high = [f64::NEG_INFINITY; 3];
@@ -170,6 +184,7 @@ fn shape(object: &Object, world: &Affine) -> anyhow::Result<Option<Shape>> {
     }
     Ok(Some(Shape {
         triangles,
+        points,
         frame: Frame {
             rotation: frame.rotation,
             position: math::add(&frame.position, &math::mul_vec(&frame.rotation, &centre)),
@@ -179,7 +194,7 @@ fn shape(object: &Object, world: &Affine) -> anyhow::Result<Option<Shape>> {
     }))
 }
 
-fn cframe(frame: &Frame) -> CFrame {
+pub(super) fn cframe(frame: &Frame) -> CFrame {
     let vector = |v: [f64; 3]| Vector3::new(v[0] as f32, v[1] as f32, v[2] as f32);
     CFrame::new(
         vector(frame.position),
@@ -204,7 +219,7 @@ fn srgb(linear: f64) -> f32 {
 }
 
 /// Roblox's rule for an attribute's name.
-fn is_attribute_name(name: &str) -> bool {
+pub(super) fn is_attribute_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 100
         && !name.starts_with("RBX")
@@ -286,12 +301,12 @@ fn bool_of(values: &Values) -> Option<bool> {
 
 /// Whether a custom property named `name` holds a bool, by the prefix that
 /// names a question.
-fn is_bool_name(name: &str) -> bool {
+pub(super) fn is_bool_name(name: &str) -> bool {
     BOOL_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
 }
 
 /// Whether a custom property named `name` holds a colour.
-fn is_colour_name(name: &str) -> bool {
+pub(super) fn is_colour_name(name: &str) -> bool {
     COLOUR_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
 }
 

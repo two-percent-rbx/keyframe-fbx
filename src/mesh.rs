@@ -50,15 +50,25 @@ fn channel(value: f64) -> u8 {
     (value.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
-/// The mesh file of the triangles, each vertex written once.
-pub fn write(triangles: &[[Corner; 3]]) -> Vec<u8> {
-    let mut vertices: Vec<Vertex> = Vec::new();
-    let mut index_of: HashMap<[u32; 9], u32> = HashMap::new();
+/// A vertex's bones, by their place in the file's list, and their weights,
+/// which add to 255; an unused slot is `(0, 0)`.
+pub type Envelope = [(u16, u8); 4];
+
+/// The vertices of the triangles, each written once, and the faces that use
+/// them; a vertex's envelope, where `envelopes` gives each corner one, is
+/// part of what makes it one.
+fn vertices_of(
+    triangles: &[[Corner; 3]],
+    envelopes: Option<&[[Envelope; 3]]>,
+) -> (Vec<(Vertex, Envelope)>, Vec<[u32; 3]>) {
+    let mut vertices: Vec<(Vertex, Envelope)> = Vec::new();
+    let mut index_of: HashMap<([u32; 9], Envelope), u32> = HashMap::new();
     let mut faces: Vec<[u32; 3]> = Vec::with_capacity(triangles.len());
-    for triangle in triangles {
+    for (at, triangle) in triangles.iter().enumerate() {
         let [a, b, c] = triangle.map(|corner| corner.position);
         let face_normal = math::normalize3(&math::cross(&math::sub(&b, &a), &math::sub(&c, &a)))
             .unwrap_or([0.0, 1.0, 0.0]);
+        let mut corner_at = 0;
         let face = triangle.map(|corner| {
             let vertex = Vertex {
                 position: corner.position.map(|value| value as f32),
@@ -70,13 +80,44 @@ pub fn write(triangles: &[[Corner; 3]]) -> Vec<u8> {
                 uv: [corner.uv[0] as f32, (1.0 - corner.uv[1]) as f32],
                 colour: corner.colour.map(channel),
             };
-            *index_of.entry(vertex.key()).or_insert_with(|| {
-                vertices.push(vertex);
+            let envelope = envelopes.map_or([(0, 0); 4], |envelopes| envelopes[at][corner_at]);
+            corner_at += 1;
+            *index_of.entry((vertex.key(), envelope)).or_insert_with(|| {
+                vertices.push((vertex, envelope));
                 (vertices.len() - 1) as u32
             })
         });
         faces.push(face);
     }
+    (vertices, faces)
+}
+
+/// A vertex's 40 bytes.
+fn push_vertex(bytes: &mut Vec<u8>, vertex: &Vertex, tangent: &[i8; 4]) {
+    for value in vertex
+        .position
+        .iter()
+        .chain(&vertex.normal)
+        .chain(&vertex.uv)
+    {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes.extend(tangent.map(|value| value as u8));
+    bytes.extend_from_slice(&vertex.colour);
+}
+
+fn push_faces(bytes: &mut Vec<u8>, faces: &[[u32; 3]]) {
+    for face in faces {
+        for index in face {
+            bytes.extend_from_slice(&index.to_le_bytes());
+        }
+    }
+}
+
+/// The mesh file of the triangles, each vertex written once.
+pub fn write(triangles: &[[Corner; 3]]) -> Vec<u8> {
+    let (vertices, faces) = vertices_of(triangles, None);
+    let vertices: Vec<Vertex> = vertices.into_iter().map(|(vertex, _)| vertex).collect();
     let tangents = tangents(&vertices, &faces);
 
     let mut bytes = Vec::with_capacity(
@@ -92,20 +133,158 @@ pub fn write(triangles: &[[Corner; 3]]) -> Vec<u8> {
     bytes.extend_from_slice(&(vertices.len() as u32).to_le_bytes());
     bytes.extend_from_slice(&(faces.len() as u32).to_le_bytes());
     for (vertex, tangent) in vertices.iter().zip(&tangents) {
-        for value in vertex
-            .position
-            .iter()
-            .chain(&vertex.normal)
-            .chain(&vertex.uv)
-        {
+        push_vertex(&mut bytes, vertex, tangent);
+    }
+    push_faces(&mut bytes, &faces);
+    bytes
+}
+
+/// The first line of a skinned mesh file.
+pub const SKINNED_VERSION: &[u8] = b"version 4.00\n";
+const SKINNED_HEADER_SIZE: u16 = 24;
+
+/// A skinned mesh file, version 4.00, of the triangles, each corner with its
+/// envelope, on the bones `bones`: after the line `version 4.00`, a 24-byte
+/// header; the vertices as 2.00's and an envelope each, its bones by their
+/// place among its subset's; the faces; two level offsets, the first level
+/// every face; the bones (the offset of the name, the parent and the parent
+/// for levels of detail, `0xFFFF` for none, the cull distance and the
+/// `CFrame`'s twelve components); the names, each ended by a 0; and the
+/// subsets, each a run of faces and of the vertices they use, with at most
+/// 26 bones. A vertex two subsets use is written in each.
+///
+/// ```text
+/// header: u16 header size (24), u16 level type (0), u32 vertex count,
+///         u32 face count, u16 level count, u16 bone count,
+///         u32 names' size, u16 subset count, u8 high levels (0), u8 0
+/// envelope: u8 bone[4], u8 weight[4]
+/// bone:   u32 name, u16 parent, u16 level parent, f32 cull distance,
+///         f32 cframe[12]
+/// subset: u32 face start, u32 face count, u32 vertex start,
+///         u32 vertex count, u32 bone count, u16 bone[26]
+/// ```
+pub fn write_skinned(
+    triangles: &[[Corner; 3]],
+    envelopes: &[[Envelope; 3]],
+    bones: &[super::mesh_file::Bone],
+) -> Vec<u8> {
+    use super::mesh_file::SUBSET_BONES;
+
+    let (shared, shared_faces) = vertices_of(triangles, Some(envelopes));
+    // Subsets of faces in order, each of the faces that fit its bones.
+    let mut subsets: Vec<(Vec<usize>, Vec<u16>)> = Vec::new();
+    for (face, corners) in shared_faces.iter().enumerate() {
+        let mut needed: Vec<u16> = Vec::new();
+        for &corner in corners {
+            for &(bone, weight) in &shared[corner as usize].1 {
+                if weight > 0 && !needed.contains(&bone) {
+                    needed.push(bone);
+                }
+            }
+        }
+        let fits = |bones: &Vec<u16>| {
+            let mut joined = bones.clone();
+            joined.extend(needed.iter().filter(|bone| !bones.contains(bone)));
+            joined.len() <= SUBSET_BONES
+        };
+        match subsets.last_mut() {
+            Some((faces, bones)) if fits(bones) => {
+                faces.push(face);
+                for bone in &needed {
+                    if !bones.contains(bone) {
+                        bones.push(*bone);
+                    }
+                }
+            }
+            _ => subsets.push((vec![face], needed)),
+        }
+    }
+    // Each subset's vertices, in the order its faces first use them.
+    let mut vertices: Vec<(Vertex, [u8; 4], [u8; 4])> = Vec::new();
+    let mut faces: Vec<[u32; 3]> = Vec::with_capacity(shared_faces.len());
+    let mut laid: Vec<[u32; 5]> = Vec::new();
+    let mut subset_bones: Vec<Vec<u16>> = Vec::new();
+    for (subset_faces, bones) in &subsets {
+        let first_vertex = vertices.len();
+        let mut index_of: HashMap<u32, u32> = HashMap::new();
+        for &face in subset_faces {
+            faces.push(shared_faces[face].map(|shared_index| {
+                *index_of.entry(shared_index).or_insert_with(|| {
+                    let (vertex, envelope) = &shared[shared_index as usize];
+                    let mut slots = [0u8; 4];
+                    let mut weights = [0u8; 4];
+                    for (slot, &(bone, weight)) in envelope.iter().enumerate() {
+                        if weight > 0 {
+                            slots[slot] = bones.iter().position(|&b| b == bone).unwrap() as u8;
+                            weights[slot] = weight;
+                        }
+                    }
+                    vertices.push((*vertex, slots, weights));
+                    (vertices.len() - 1) as u32
+                })
+            }));
+        }
+        laid.push([
+            (faces.len() - subset_faces.len()) as u32,
+            subset_faces.len() as u32,
+            first_vertex as u32,
+            (vertices.len() - first_vertex) as u32,
+            bones.len() as u32,
+        ]);
+        subset_bones.push(bones.clone());
+    }
+    let plain: Vec<Vertex> = vertices.iter().map(|(vertex, _, _)| *vertex).collect();
+    let tangents = tangents(&plain, &faces);
+
+    let mut names: Vec<u8> = Vec::new();
+    let mut name_at = Vec::with_capacity(bones.len());
+    for bone in bones {
+        name_at.push(names.len() as u32);
+        names.extend_from_slice(bone.name.as_bytes());
+        names.push(0);
+    }
+
+    let mut bytes = SKINNED_VERSION.to_vec();
+    bytes.extend_from_slice(&SKINNED_HEADER_SIZE.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&(vertices.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&(faces.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&2u16.to_le_bytes());
+    bytes.extend_from_slice(&(bones.len() as u16).to_le_bytes());
+    bytes.extend_from_slice(&(names.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&(laid.len() as u16).to_le_bytes());
+    bytes.extend_from_slice(&[0, 0]);
+    for ((vertex, _, _), tangent) in vertices.iter().zip(&tangents) {
+        push_vertex(&mut bytes, vertex, tangent);
+    }
+    if !bones.is_empty() {
+        for (_, slots, weights) in &vertices {
+            bytes.extend_from_slice(slots);
+            bytes.extend_from_slice(weights);
+        }
+    }
+    push_faces(&mut bytes, &faces);
+    for offset in [0, faces.len() as u32] {
+        bytes.extend_from_slice(&offset.to_le_bytes());
+    }
+    for (bone, &at) in bones.iter().zip(&name_at) {
+        let parent = bone.parent.unwrap_or(u16::MAX);
+        bytes.extend_from_slice(&at.to_le_bytes());
+        bytes.extend_from_slice(&parent.to_le_bytes());
+        bytes.extend_from_slice(&parent.to_le_bytes());
+        bytes.extend_from_slice(&bone.cull_distance.to_le_bytes());
+        for value in bone.cframe {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
-        bytes.extend(tangent.map(|value| value as u8));
-        bytes.extend_from_slice(&vertex.colour);
     }
-    for face in &faces {
-        for index in face {
-            bytes.extend_from_slice(&index.to_le_bytes());
+    bytes.extend_from_slice(&names);
+    for (layout, bones) in laid.iter().zip(&subset_bones) {
+        for value in layout {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        for slot in 0..SUBSET_BONES {
+            let bone = bones.get(slot).copied().unwrap_or(u16::MAX);
+            bytes.extend_from_slice(&bone.to_le_bytes());
         }
     }
     bytes

@@ -9,6 +9,9 @@ use anyhow::{Context, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use walkdir::WalkDir;
 
+mod delivery;
+mod tree_commands;
+
 #[derive(Parser)]
 #[command(
     version,
@@ -92,6 +95,83 @@ enum Command {
         #[arg(long, value_name = "PREFIX")]
         mesh_prefix: Option<String>,
     },
+    /// Export a Roblox model's tree as an FBX that Blender opens
+    ///
+    /// Every instance becomes a node with its class and every property as
+    /// custom properties; parts are meshes and joints bones, as
+    /// docs/mapping.md says. A MeshPart's or file mesh's mesh and each
+    /// image a material holds are read from the assets folder by asset id,
+    /// <ID>.mesh and <ID>.png (or .jpg, .tga, .bmp), or downloaded with your
+    /// Open Cloud API key and saved there, and so is each layered clothing
+    /// cage's mesh; a part's mesh neither gives is a placeholder box, and a
+    /// cage or an image keeps its URI.
+    Export {
+        /// An .rbxm or .rbxmx file
+        input: PathBuf,
+
+        /// The .fbx to write; beside the input without it
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+
+        /// The folder of assets by asset id, <ID>.mesh and <ID>.png (or
+        /// .jpg, .tga, .bmp), which an asset downloaded is saved into; a
+        /// download that is no image is kept as <ID>.bin
+        #[arg(long, value_name = "DIR")]
+        assets: Option<PathBuf>,
+
+        /// The Open Cloud API key to download meshes and images with, which
+        /// needs legacy-asset manage; RBX_FBX_API_KEY without it, which keeps
+        /// the key out of the command line. Without either, nothing is
+        /// downloaded.
+        #[arg(long, value_name = "KEY")]
+        api_key: Option<String>,
+
+        /// Print the URI of each asset the tree asks for, one a line, and
+        /// write nothing
+        #[arg(long)]
+        list_assets: bool,
+
+        /// Write each union (UnionOperation, IntersectOperation) as a
+        /// MeshPart of its solved shape, in its place with its properties
+        /// that a MeshPart has, whose mesh import writes as a new file;
+        /// without it a union is a mesh of its shape that comes back a union
+        #[arg(long = "unions-as-meshparts")]
+        unions_as_mesh_parts: bool,
+    },
+    /// Build a Roblox model from an FBX that export wrote, or any FBX
+    ///
+    /// Writes the .rbxm and, for each mesh and image the FBX holds, a file
+    /// named after its instance's id and property (12.MeshContent.mesh,
+    /// 40.ColorMapContent.png), the property left empty, with files.json: each file's instance, property,
+    /// previous URI and whether it is unchanged, for a tool to fill the ids
+    /// from.
+    Import {
+        /// An .fbx file
+        input: PathBuf,
+
+        /// The .rbxm to write; beside the input without it
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+
+        /// The folder to write the files and files.json into; the output's
+        /// name with .files without it
+        #[arg(long, value_name = "DIR")]
+        files: Option<PathBuf>,
+    },
+    /// Compare a built model with the one it replaces
+    ///
+    /// Both are .rbxm or .rbxmx files holding one model. Prints each
+    /// instance, property, attribute or tag of the built model that isn't the
+    /// expected model's, within 0.001 studs, 0.1 degrees and 0.000001 for any
+    /// other number, and exits with 1 if there is any. The meshes' shapes
+    /// aren't compared, and neither are the properties of a mesh's upload.
+    Compare {
+        /// The model that is right
+        expected: PathBuf,
+
+        /// The model to check, such as one `to-model` wrote
+        built: PathBuf,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -123,11 +203,13 @@ impl Format {
 }
 
 fn main() -> ExitCode {
-    env_logger::Builder::new()
+    let logger = env_logger::Builder::new()
         .filter_level(log::LevelFilter::Warn)
         .parse_default_env()
         .format_timestamp(None)
-        .init();
+        .build();
+    log::set_max_level(logger.filter());
+    log::set_boxed_logger(Box::new(delivery::KeyOut(logger))).expect("no logger is set before");
 
     let Cli { command } = Cli::parse();
     let result = match command {
@@ -147,6 +229,46 @@ fn main() -> ExitCode {
             meshes,
             mesh_prefix,
         } => to_model(&input, output.as_deref(), &meshes, mesh_prefix.as_deref()),
+        Command::Export {
+            input,
+            output,
+            assets,
+            api_key,
+            list_assets,
+            unions_as_mesh_parts,
+        } => {
+            if list_assets {
+                tree_commands::list_assets(&input).map(|uris| {
+                    for uri in uris {
+                        println!("{uri}");
+                    }
+                })
+            } else {
+                let key = tree_commands::api_key(api_key);
+                tree_commands::export(
+                    &tree_commands::Export {
+                        input: &input,
+                        output: output.as_deref(),
+                        assets: assets.as_deref(),
+                        key: key.as_deref(),
+                        unions_as_mesh_parts,
+                    },
+                    &delivery::Delivery::new(),
+                )
+                .map(|_| ())
+            }
+        }
+        Command::Import {
+            input,
+            output,
+            files,
+        } => tree_commands::import(&tree_commands::Import {
+            input: &input,
+            output: output.as_deref(),
+            files: files.as_deref(),
+        })
+        .map(|_| ()),
+        Command::Compare { expected, built } => compare(&expected, &built),
     };
 
     match result {
@@ -399,4 +521,56 @@ fn to_model(
         meshes.display()
     );
     Ok(())
+}
+
+fn compare(expected: &Path, built: &Path) -> anyhow::Result<()> {
+    let read =
+        |path: &Path| fs::read(path).with_context(|| format!("Failed to read {}", path.display()));
+    let comparison =
+        rbx_fbx::compare_model_files(&read(expected)?, &read(built)?).with_context(|| {
+            format!(
+                "Failed to compare {} with {}",
+                expected.display(),
+                built.display()
+            )
+        })?;
+
+    println!(
+        "compared {} instances of {} with {}: {} properties, attributes and tags",
+        comparison.instances,
+        expected.display(),
+        built.display(),
+        comparison.values
+    );
+    println!("not compared: the meshes' shapes, and the properties");
+    let mut skipped: Vec<String> = rbx_fbx::SKIPPED
+        .iter()
+        .map(|(name, reason)| format!("{name} ({reason})"))
+        .chain(
+            rbx_fbx::SKIPPED_PREFIXES
+                .iter()
+                .map(|(prefix, reason)| format!("{prefix}* ({reason})")),
+        )
+        .collect();
+    skipped.sort();
+    for line in skipped {
+        println!("  {line}");
+    }
+    let furthest = comparison.furthest;
+    println!(
+        "furthest off: {:.6} studs, {:.4} degrees, {:.7} in a number or colour",
+        furthest.position, furthest.angle, furthest.value
+    );
+    if comparison.is_match() {
+        println!("no differences past the tolerances");
+        return Ok(());
+    }
+    println!("{} differences:", comparison.differences.len());
+    for difference in &comparison.differences {
+        println!("  {difference}");
+    }
+    bail!(
+        "{} differences past the tolerances",
+        comparison.differences.len()
+    )
 }
