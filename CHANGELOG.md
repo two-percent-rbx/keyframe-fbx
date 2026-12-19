@@ -35,9 +35,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   read. A move of a face bone past the level along any axis of a pose is read
   along all three. A turn kept within the gimbal noise for a bone edited
   elsewhere warns. A second rig take on a head's armature is left out with a
-  warning, the rig being the take named for the head, else the first in the
-  file. A head with no rig keeps its FACS data, scaled to the part, in a new
-  mesh file too.
+  warning, the rig being the take named for the head, else the first by
+  name. A head with no rig keeps its FACS data, scaled to the part, in a new
+  mesh file too, but for the rows of bones its skin hasn't. A head whose FACS
+  data is at rest, whose rig's take moves no bone (and which Blender's export
+  leaves out), comes back quietly as it was, in place of two warnings.
 - A take's bone whose `Lcl Rotation` is plain XYZ Euler angles plays its
   stored sequence or clip within Blender's float32 noise near their gimbal
   lock too, as a model's turn agrees, up to 0.001 radians over the unedited

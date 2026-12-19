@@ -88,9 +88,15 @@ fn armature_of(objects: &Objects, mut index: usize) -> Option<usize> {
 /// head's rig through Blender is that head's rig on the head's armature,
 /// and Blender's copy of it on another armature, which is left out. Where
 /// two on the head's armature are named so, the rig is the one named as the
-/// head's rig itself, else the first in the file, and the other is left out
-/// with a warning.
-pub(super) fn split(takes: Vec<TakeIn>, objects: &Objects) -> (Vec<TakeIn>, Vec<RigIn>) {
+/// head's rig itself, else the first by name (the takes' order), and the
+/// other is left out with a warning. `still` are the stacks that move no
+/// bone: those named as a head's rig are its rig at rest (the heads given
+/// back third), and every other is warned of and left out.
+pub(super) fn split(
+    takes: Vec<TakeIn>,
+    still: &[String],
+    objects: &Objects,
+) -> (Vec<TakeIn>, Vec<RigIn>, Vec<usize>) {
     let heads: Vec<(usize, String, Option<usize>)> = objects
         .objects
         .iter()
@@ -104,8 +110,20 @@ pub(super) fn split(takes: Vec<TakeIn>, objects: &Objects) -> (Vec<TakeIn>, Vec<
             Some((index, named.take, armature))
         })
         .collect();
+    let mut still_rigs = Vec::new();
+    for name in still {
+        let head = heads.iter().find(|(_, take, armature)| {
+            let armature_name = armature.map_or("", |armature| &objects.objects[armature].name);
+            is_named_through_blender(take, armature_name, name)
+        });
+        match head {
+            Some(&(head, _, _)) if !still_rigs.contains(&head) => still_rigs.push(head),
+            Some(_) => {}
+            None => warn!("The take {name} moves no bone of an armature, so it's left out"),
+        }
+    }
     let mut kept = Vec::new();
-    // Each head's takes on its armature, in the file's order.
+    // Each head's takes on its armature, by name.
     let mut found_of: Vec<(usize, Vec<TakeIn>)> = Vec::new();
     for take in takes {
         let armature_name = &objects.objects[take.armature].name;
@@ -135,7 +153,7 @@ pub(super) fn split(takes: Vec<TakeIn>, objects: &Objects) -> (Vec<TakeIn>, Vec<
             let left: Vec<&str> = list.iter().map(|other| other.name.as_str()).collect();
             warn!(
                 "{}'s face rig has the takes {} too on its armature, which are left out: its \
-                 rig is {}, the take named for it or else the first in the file",
+                 rig is {}, the take named for it or else the first by name",
                 objects.objects[head].name,
                 left.join(", "),
                 take.name
@@ -143,7 +161,7 @@ pub(super) fn split(takes: Vec<TakeIn>, objects: &Objects) -> (Vec<TakeIn>, Vec<
         }
         rigs.push(RigIn { head, take });
     }
-    (kept, rigs)
+    (kept, rigs, still_rigs)
 }
 
 /// A head's FACS data coming back.
@@ -152,9 +170,9 @@ pub struct FaceOut {
     /// Whether it is the data the FBX was written with.
     pub is_unchanged: bool,
     /// The scale of the file's vertices on the part, and each face bone's
-    /// axes in the part's space.
+    /// axes in the part's space, where the skin has the bone.
     scale: Vec3,
-    rotations: Vec<Mat3>,
+    rotations: Vec<Option<Mat3>>,
 }
 
 impl FaceOut {
@@ -166,7 +184,12 @@ impl FaceOut {
             return facs::write(&self.facs);
         }
         let mut set = Vec::new();
+        // A bone the skin hasn't has no axes to scale along, so its row is
+        // as stored.
         for (bone, rotation) in self.rotations.iter().enumerate() {
+            let Some(rotation) = rotation else {
+                continue;
+            };
             for pose in 0..self.facs.pose_count() {
                 let [moved, _] = self.facs.own(bone, pose);
                 let scaled = face_rig::scaled(&moved, rotation, &self.scale);
@@ -174,6 +197,28 @@ impl FaceOut {
             }
         }
         facs::write(&self.facs.with_values(&set))
+    }
+}
+
+impl FaceOut {
+    /// Whether every pose's frame shows each face bone at its bind, within
+    /// the unedited level: a rig whose take then moves no bone.
+    fn is_at_rest(&self) -> bool {
+        (0..self.facs.bones.len()).all(|bone| {
+            (0..self.facs.pose_count()).all(|pose| {
+                let [moved, turned] = self.facs.shown_at(bone, pose);
+                let moved = face_rig::scaled(
+                    &moved,
+                    &self.rotations[bone].unwrap_or(math::IDENTITY),
+                    &self.scale,
+                );
+                math::length(&moved) <= fit::TRANSLATION_TOLERANCE
+                    && math::angle_between(
+                        &math::quat_from_mat(&facs::turn(&turned)),
+                        &math::quat_from_mat(&math::IDENTITY),
+                    ) <= fit::ROTATION_TOLERANCE
+            })
+        })
     }
 }
 
@@ -216,7 +261,7 @@ pub fn read(matched: &Matched, objects: &Objects) -> HashMap<usize, FaceOut> {
             Some(Raw::Text(text)) => skins::read_stored(&text),
             _ => None,
         };
-        let rotations: Vec<Mat3> = facs
+        let rotations: Vec<Option<Mat3>> = facs
             .bones
             .iter()
             .map(|name| {
@@ -224,9 +269,7 @@ pub fn read(matched: &Matched, objects: &Objects) -> HashMap<usize, FaceOut> {
                     .iter()
                     .flatten()
                     .find(|bone| bone.name == *name)
-                    .map_or(math::IDENTITY, |bone| {
-                        skins::stored_frame(&bone.record).rotation
-                    })
+                    .map(|bone| skins::stored_frame(&bone.record).rotation)
             })
             .collect();
         let scale = setting(object, SCALE)
@@ -244,6 +287,26 @@ pub fn read(matched: &Matched, objects: &Objects) -> HashMap<usize, FaceOut> {
             (Some(named), Some(rig)) => {
                 check_face_map(object, named, &out.facs);
                 read_rig(matched, objects, rig, named, &mut out);
+            }
+            // A rig whose every pose is at rest has a take that moves no
+            // bone, which Blender's export leaves out: no take is then its
+            // take unedited, as an edit would have moved a bone.
+            (Some(named), None) if out.is_at_rest() => {
+                check_face_map(object, named, &out.facs);
+                debug!(
+                    "{}'s face rig's take {} moves no bone or is gone, as its FACS data is at \
+                     rest, so its FACS data is as it was",
+                    object.name, named.take
+                );
+            }
+            (Some(named), None) if matched.still_rigs.contains(&index) => {
+                check_face_map(object, named, &out.facs);
+                warn!(
+                    "{}'s face rig's take {} moves no bone, though its FACS data's poses move \
+                     its face bones: a take with every key taken out isn't read, so its FACS \
+                     data is as it was",
+                    object.name, named.take
+                );
             }
             (Some(named), None) => warn!(
                 "{}'s face rig's take {} is gone, so its FACS data is as it was",
@@ -426,7 +489,11 @@ fn read_rig(matched: &Matched, objects: &Objects, rig: &RigIn, named: &Named, ou
                 .map(|pose| {
                     let [moved, turned] = facs.shown_at(bone, pose);
                     [
-                        face_rig::scaled(&moved, &out.rotations[bone], &out.scale),
+                        face_rig::scaled(
+                            &moved,
+                            &out.rotations[bone].unwrap_or(math::IDENTITY),
+                            &out.scale,
+                        ),
                         turned,
                     ]
                 })
@@ -626,7 +693,11 @@ fn read_rig(matched: &Matched, objects: &Objects, rig: &RigIn, named: &Named, ou
             if edit[..3].iter().any(Option::is_some) {
                 let fbx: Vec3 =
                     [0, 1, 2].map(|axis| edit[axis].unwrap_or(stored[bone][pose][0][axis]));
-                let in_file = face_rig::unscaled(&fbx, &out.rotations[bone], &out.scale);
+                let in_file = face_rig::unscaled(
+                    &fbx,
+                    &out.rotations[bone].unwrap_or(math::IDENTITY),
+                    &out.scale,
+                );
                 for axis in 0..3 {
                     if edit[axis].is_some() {
                         shown[axis] = in_file[axis];

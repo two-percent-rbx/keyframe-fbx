@@ -933,6 +933,9 @@ pub struct Matched {
     last: Option<usize>,
     /// The heads' face rigs' takes, matched to no empty.
     rigs: Vec<face_rig::RigIn>,
+    /// The heads, by index among the objects, whose face rig's take is in
+    /// the file but moves no bone, as a rig of FACS data at rest writes it.
+    still_rigs: Vec<usize>,
 }
 
 impl Matched {
@@ -945,7 +948,8 @@ impl Matched {
 /// were, in the order `docs/mapping.md` gives (Animations): by id, through
 /// Blender's naming, by play, by name, and the last one left.
 pub fn matched(nodes: &[ReaderNode], objects: &Objects) -> anyhow::Result<Matched> {
-    let (takes, rigs) = face_rig::split(read_takes(nodes, objects)?, objects);
+    let (takes, still) = read_takes(nodes, objects)?;
+    let (takes, rigs, still_rigs) = face_rig::split(takes, &still, objects);
     // A file has one frame rate, at which a curve clip's take was written.
     let rate = takes
         .first()
@@ -1039,6 +1043,7 @@ pub fn matched(nodes: &[ReaderNode], objects: &Objects) -> anyhow::Result<Matche
         take_of,
         last,
         rigs,
+        still_rigs,
     })
 }
 
@@ -1368,10 +1373,14 @@ fn plays_alike(scene: &Scene, other: &Scene) -> bool {
 }
 
 /// The takes of the file: each animation stack on the bones of one
-/// armature, in name order. A stack on no bone is left out.
-fn read_takes(nodes: &[ReaderNode], objects: &Objects) -> anyhow::Result<Vec<TakeIn>> {
+/// armature, in name order; and the names of the stacks on no bone, which
+/// are left out (`face_rig::split` warns of those that are no face rig's).
+fn read_takes(
+    nodes: &[ReaderNode],
+    objects: &Objects,
+) -> anyhow::Result<(Vec<TakeIn>, Vec<String>)> {
     let Some(file_objects) = nodes.iter().find(|node| node.name == "Objects") else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     };
     let name_of = |node: &ReaderNode| {
         let name = node
@@ -1388,7 +1397,7 @@ fn read_takes(nodes: &[ReaderNode], objects: &Objects) -> anyhow::Result<Vec<Tak
         .filter_map(|node| Some((id_of(node)?, name_of(node))))
         .collect();
     if stacks.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let mut layers: HashMap<i64, Vec<i64>> = HashMap::new();
     let mut layer_nodes: HashMap<i64, Vec<i64>> = HashMap::new();
@@ -1440,6 +1449,7 @@ fn read_takes(nodes: &[ReaderNode], objects: &Objects) -> anyhow::Result<Vec<Tak
     };
     let placed = objects.placed().ok();
     let mut takes = Vec::new();
+    let mut still = Vec::new();
     for (stack, name) in stacks {
         let stack_layers = layers.get(&stack).cloned().unwrap_or_default();
         let mut armatures: Vec<usize> = stack_layers
@@ -1453,7 +1463,7 @@ fn read_takes(nodes: &[ReaderNode], objects: &Objects) -> anyhow::Result<Vec<Tak
         armatures.sort_unstable();
         armatures.dedup();
         let Some(&armature) = armatures.first() else {
-            warn!("The take {name} moves no bone of an armature, so it's left out");
+            still.push(name);
             continue;
         };
         if armatures.len() > 1 {
@@ -1547,7 +1557,7 @@ fn read_takes(nodes: &[ReaderNode], objects: &Objects) -> anyhow::Result<Vec<Tak
         }
     }
     takes.sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
-    Ok(takes)
+    Ok((takes, still))
 }
 
 /// The empties that store a sequence or a curve clip, by id, a curve clip

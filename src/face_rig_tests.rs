@@ -1125,6 +1125,23 @@ fn roblox_s_own_heads_come_back_as_they_were_from_blender() {
                 .map_or(0, |facs| facs.pose_count() * facs.bones.len())
         }));
     }
+    // And every head whose FACS data is at rest, whose rig's take moves no
+    // bone.
+    for head in &heads {
+        let is_at_rest = mesh_file::read(&head.1)
+            .ok()
+            .and_then(|file| file.facs)
+            .is_some_and(|facs| {
+                facs.matrices.iter().all(|matrix| {
+                    (0..facs.bones.len()).all(|bone| {
+                        (0..facs.pose_count()).all(|pose| matrix.value(bone, pose).abs() < 1e-30)
+                    })
+                })
+            });
+        if is_at_rest && has_every_face_bone(&head.1) && !chosen.contains(&head) {
+            chosen.push(head);
+        }
+    }
     assert!(!chosen.is_empty(), "no head with FACS data");
     for (path, bytes) in chosen {
         for origin in [[0.0; 3], [5000.0, 50.0, 3500.0]] {
@@ -1331,4 +1348,123 @@ fn a_second_rig_take_on_the_head_s_armature_is_left_out_with_a_warning() {
         "{found:?}"
     );
     assert!(head_file(&tree).is_unchanged);
+}
+
+/// The head's FACS data at rest throughout, as some of Roblox's own heads
+/// have it (every value about 1e-38, on bones whose records aren't
+/// turned): its rig's take moves no bone.
+fn still_facs() -> Facs {
+    let mut facs = head_facs();
+    for matrix in &mut facs.matrices {
+        *matrix = Matrix::Raw {
+            rows: BONES.len() as u32,
+            columns: POSES as u32,
+            values: vec![0.0; BONES.len() * POSES],
+        };
+    }
+    facs
+}
+
+/// The avatar of `head()` with its head named `StillHead`, its mesh's FACS
+/// data `facs`.
+fn still_head(facs: &Facs) -> (WeakDom, Ref, Assets) {
+    let (mut dom, model, assets) = avatar([0.0; 3], [1.2; 3], head_mesh_with(&facs::write(facs)));
+    let head = dom
+        .descendants()
+        .find(|instance| instance.name == "Head" && instance.class == "MeshPart")
+        .unwrap()
+        .referent();
+    dom.get_by_ref_mut(head).unwrap().name = "StillHead".to_owned();
+    (dom, model, assets)
+}
+
+fn still_file(tree: &Tree) -> &super::TreeFile {
+    tree.files()
+        .iter()
+        .find(|file| tree.dom().get_by_ref(file.instance).unwrap().name == "StillHead")
+        .expect("the head's mesh file")
+}
+
+#[test]
+fn a_face_rig_at_rest_comes_back_quietly_and_its_poses_edited_are_read() {
+    let _ = log::set_logger(&Capture);
+    log::set_max_level(log::LevelFilter::Warn);
+    let (dom, model, assets) = still_head(&still_facs());
+    let nodes = generic::nodes_with_assets(&dom, &[model], &assets, bundled()).unwrap();
+    // The rig's take is in the file, and moves no bone.
+    assert_eq!(take_names(&writer::write(&nodes)), ["StillHead"]);
+    assert!(curves_of(&nodes, "StillHead").is_empty());
+    let fbx = writer::write(&nodes);
+    let tree = fbx_to_tree(&fbx, &BTreeMap::new(), "unused").unwrap();
+    assert!(still_file(&tree).is_unchanged);
+    let found = warnings_about("StillHead");
+    assert!(found.is_empty(), "{found:?}");
+
+    // Its take gone, as Blender's export leaves out a take that moves
+    // nothing: as it was, quietly, as an edit would have moved a bone.
+    let without_take = |nodes: &[Node]| {
+        let mut nodes = nodes.to_vec();
+        objects(&mut nodes)
+            .children
+            .retain(|node| node.name != "AnimationStack");
+        read_tree(
+            &writer::write(&nodes),
+            &BTreeMap::new(),
+            "unused",
+            bundled(),
+        )
+        .unwrap()
+    };
+    let tree = without_take(&nodes);
+    assert!(still_file(&tree).is_unchanged);
+    let found = warnings_about("StillHead");
+    assert!(found.is_empty(), "{found:?}");
+
+    // Its poses edited: a take of `head_facs()`'s poses on the same head is
+    // read into the new file's data.
+    let (posed_dom, posed_model, posed_assets) = still_head(&head_facs());
+    let mut posed =
+        generic::nodes_with_assets(&posed_dom, &[posed_model], &posed_assets, bundled()).unwrap();
+    let posed_clean = posed.clone();
+    let data = super::face_rig::data(&still_facs());
+    let super::encoding::Custom::Text(data) = data else {
+        panic!("the data is text")
+    };
+    for node in objects_mut(&mut posed) {
+        if let Some(list) = node
+            .children
+            .iter_mut()
+            .find(|child| child.name == "Properties70")
+        {
+            for property in &mut list.children {
+                if matches!(&property.props[0], Value::String(name) if name == face_rig::DATA.as_bytes())
+                {
+                    property.props[4] = Value::from(data.as_str());
+                }
+            }
+        }
+    }
+    let tree = read_tree(
+        &writer::write(&posed),
+        &BTreeMap::new(),
+        "unused",
+        bundled(),
+    )
+    .unwrap();
+    let file = still_file(&tree);
+    assert!(!file.is_unchanged);
+    let back = facs_of(&file.bytes);
+    let jaw_drop_y = back.own(0, 0)[0][1];
+    assert!((jaw_drop_y + 0.1).abs() < 1e-4, "{jaw_drop_y}");
+    assert!(warnings_about("StillHead").is_empty());
+
+    // A posed head's take deleted is warned of, its data as it was.
+    let tree = without_take(&posed_clean);
+    assert!(still_file(&tree).is_unchanged);
+    let found = warnings_about("StillHead's face rig's take StillHead is gone");
+    assert_eq!(found.len(), 1, "{found:?}");
+}
+
+fn objects_mut(nodes: &mut [Node]) -> impl Iterator<Item = &mut Node> {
+    objects(nodes).children.iter_mut()
 }

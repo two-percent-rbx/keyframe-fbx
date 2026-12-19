@@ -2527,6 +2527,17 @@ pub fn read(
                 }),
         };
     }
+    // How far a bone's own bind may come back turned through Blender, in
+    // radians, past the unedited level: Blender rebuilds each bone from its
+    // own head and tail in float32, whatever its ancestors' noise.
+    let own_turn = |index: usize| {
+        if objects[index].kind == Kind::Bone {
+            bone_noise(scales[index].scale, bone_lengths[index])
+                + euler_noise(&objects[index].local.linear)
+        } else {
+            0.0
+        }
+    };
     let is_instance = |index: usize| infos[index].class.is_some();
     let class_of = |index: usize| infos[index].class.as_deref().unwrap_or_default();
     // A mesh is a part's only where its class is a part's.
@@ -2939,7 +2950,7 @@ pub fn read(
                     &skins::stored_frame(&record.record),
                     &mesh.frame.inverse().mul(bind),
                     scales[index].scale,
-                    scales[cluster.bone].turn,
+                    own_turn(cluster.bone),
                 )
             {
                 is_bind_stored.insert(cluster.bone);
@@ -3333,7 +3344,7 @@ pub fn read(
                         .get(&cluster.bone)
                         .copied()
                         .unwrap_or(worlds[cluster.bone]),
-                    turn: scales[cluster.bone].turn,
+                    turn: own_turn(cluster.bone),
                     weights: cluster.weights.clone(),
                 }
             })
